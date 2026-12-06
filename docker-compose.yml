@@ -80,15 +80,16 @@ services:
       - "5000"
     restart: unless-stopped
 
-  # Optional MySQL 8.4 backend (`DATABASE_PROVIDER=mysql MYSQL_URL=mysql://openestate:openestate@mysql:3306/openestate docker compose --profile mysql up -d`)
+  # Optional MySQL 8.4 backend (`DATABASE_PROVIDER=mysql MYSQL_USER=openestate MYSQL_PASSWORD=<MYSQL_PASSWORD> MYSQL_URL=mysql://openestate:<MYSQL_PASSWORD>@mysql:3306/openestate docker compose --profile mysql up -d`)
   mysql:
     image: mysql:8.4
     profiles: ["mysql"]
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-openestate}
       MYSQL_USER: ${MYSQL_USER:-openestate}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-openestate}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-openestate-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
+      MYSQL_RANDOM_ROOT_PASSWORD: ${MYSQL_RANDOM_ROOT_PASSWORD:-yes}
     volumes:
       - mysql-data:/var/lib/mysql
     expose:

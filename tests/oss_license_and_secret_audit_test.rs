@@ -256,7 +256,8 @@ fn audit_vendored_assets_and_docker_hygiene() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
     for required in [
-        ".git", ".env", ".env*", "target", ".cache", "data", "reports", "*.db*", "*.pem", "*.key",
+        ".git", ".env", ".env*", ".dev.vars", "target", ".cache", "data", "reports", "*.db*",
+        "*.pem", "*.key",
     ] {
         assert!(
             lines.contains(required),
@@ -285,24 +286,26 @@ fn audit_vendored_assets_and_docker_hygiene() {
         "Dockerfile must default BRAND_NAME to Open Estate"
     );
 
-    // 4. Local .env (if present on developer machine) must never be tracked in git
+    // 4. Local .env / .dev.vars (if present on developer machine) must never be tracked in git
     if root.join(".git").exists() {
         if let Ok(git_out) = Command::new("git")
             .args(["-C"])
             .arg(root)
-            .args(["ls-files", ".env", ".env.*"])
+            .args(["ls-files", ".env", ".env.*", ".dev.vars", ".dev.vars.*"])
             .output()
         {
             if git_out.status.success() {
                 let tracked: Vec<String> = String::from_utf8_lossy(&git_out.stdout)
                     .lines()
                     .map(str::trim)
-                    .filter(|l| !l.is_empty() && *l != ".env.example")
+                    .filter(|l| {
+                        !l.is_empty() && *l != ".env.example" && *l != ".dev.vars.example"
+                    })
                     .map(str::to_string)
                     .collect();
                 assert!(
                     tracked.is_empty(),
-                    "Sensitive .env file(s) tracked by git: {:?}",
+                    "Sensitive .env/.dev.vars file(s) tracked by git: {:?}",
                     tracked
                 );
             }
@@ -330,6 +333,8 @@ fn collect_repo_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             if name_str == ".git"
                 || name_str == ".env"
                 || (name_str.starts_with(".env.") && name_str != ".env.example")
+                || name_str == ".dev.vars"
+                || (name_str.starts_with(".dev.vars.") && name_str != ".dev.vars.example")
             {
                 continue;
             }
@@ -413,6 +418,10 @@ fn audit_zero_secrets_cluster_ips_and_real_street_addresses() {
             Regex::new(r"whsec_[0-9A-Za-z]{15,}").unwrap(),
         ),
         (
+            "Scoped dbk API token",
+            Regex::new(r"dbk_[0-9A-Za-z_-]{16,}").unwrap(),
+        ),
+        (
             "FreeRoute API key",
             Regex::new(r"fro_[0-9a-f]{32,}").unwrap(),
         ),
@@ -437,6 +446,11 @@ fn audit_zero_secrets_cluster_ips_and_real_street_addresses() {
             Regex::new(&format!(r"(?i)\b{}", concat!(r"ts\.", r"net\b"))).unwrap(),
         ),
     ];
+
+    let db_dsn_rx = Regex::new(
+        r"(?i)(?:postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?)://[^/\s:@]+:([^/\s@]+)@",
+    )
+    .unwrap();
 
     // Internal codenames/domains/handles constructed via concat! so this file contains zero raw literals
     let internal_codenames: Vec<(&str, String)> = vec![
@@ -542,6 +556,19 @@ fn audit_zero_secrets_cluster_ips_and_real_street_addresses() {
             for (label, rx) in &secret_pats {
                 if rx.is_match(line) {
                     violations.push(format!("{rel_str}:{lineno}: {label}"));
+                }
+            }
+
+            for cap in db_dsn_rx.captures_iter(line) {
+                let pw = cap[1].trim();
+                let pw_low = pw.to_ascii_lowercase();
+                let is_doc_placeholder = (pw.starts_with('<') && pw.ends_with('>'))
+                    || matches!(
+                        pw_low.as_str(),
+                        "pass" | "password" | "pw" | "placeholder" | "openestate" | "secret"
+                    );
+                if !is_doc_placeholder {
+                    violations.push(format!("{rel_str}:{lineno}: Database URL with credentials"));
                 }
             }
 

@@ -381,17 +381,12 @@ pub fn enforce_allowed_body_keys(body: &Value, allowed: &[&str]) -> Result<(), G
         ));
     };
     let allow_set: HashSet<&str> = allowed.iter().copied().collect();
-    for key in obj.keys() {
-        if !allow_set.contains(key.as_str()) {
-            let preview: String = key.chars().take(40).collect();
-            return Err(GuardrailError::new(
-                "FORBIDDEN_PARAMETER",
-                format!(
-                    "Parameter \"{preview}\" is not permitted on this endpoint. Direct LLM or context overrides are disabled."
-                ),
-                400,
-            ));
-        }
+    if obj.keys().any(|key| !allow_set.contains(key.as_str())) {
+        return Err(GuardrailError::new(
+            "FORBIDDEN_PARAMETER",
+            "Unsupported parameter on this endpoint. Direct LLM or context overrides are disabled.",
+            400,
+        ));
     }
     Ok(())
 }
@@ -1522,9 +1517,23 @@ pub fn scrub_untrusted_document_lines(text: &str) -> (String, usize) {
 
 static SECRET_URL_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)https?://[^\s\x22'<>]+").expect("secret url regex"));
+static SECRET_DSN_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:mysql|postgres(?:ql)?|redis|rediss|mongodb(?:\+srv)?|amqps?|smtps?)://[^\s\x22'<>]+")
+        .expect("secret dsn regex")
+});
 static SECRET_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\b(?:sk|rk|pk|AIza|ghp|xoxb|Bearer\s+|Bearer)[-_a-zA-Z0-9.]{8,}\b")
-        .expect("secret token regex")
+    Regex::new(
+        r"(?i)(?:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}\b|\b(?:(?:sk|rk|GOCSPX)[-_]|(?:pk|ya29)[._-]|(?:dbk|whsec|hlm|hlr|hls|fro|re|ghp|gho|ghu|ghs|ghr|github_pat|dckr_pat)_|xox[baprs]-)[-_a-zA-Z0-9.]{5,}\b|\b(?:AIza|AKIA)[-_a-zA-Z0-9]{10,}\b|\bbearer[-_a-zA-Z0-9.]{8,}\b)",
+    )
+    .expect("secret token regex")
+});
+static SECRET_QUERY_KV_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)([?&](?:access_token|api_key|apikey|client_secret|key|secret|session_token|share_token|token)=)[^\s\x22'<>;&]+")
+        .expect("secret query kv regex")
+});
+static SECRET_KV_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(access_token|refresh_token|api[_-]?key|apikey|client_secret|secret_access_key|private_key(?:_pem)?|password|passwd|smtp_pass|webhook_secret|session_?token|share_?token|ops_?token|admin_?token|auth_?token|bearer(?:_?token)?)(\s*[:=]\s*)([^\s\x22'<>;&,]+)")
+        .expect("secret kv regex")
 });
 static SECRET_BACKEND_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\bllm-(?:proxy|gateway)[^\s\x22'<>]*").expect("secret backend regex"));
@@ -1532,14 +1541,52 @@ static INTERNAL_PATH_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?:/home/[^\s:]+|/Users/[^\s:]+|[A-Za-z]:\\[^\s:]+)").expect("internal path regex")
 });
 
-/// Scrub internal URLs, API keys, Bearer tokens, backend hostnames, and filesystem paths from strings.
+/// Masks a sensitive secret string as `***{last <=1/4 chars}` (never exposing more than 4 trailing
+/// characters or any characters from short secrets < 8 chars).
+pub fn mask_secret_keep_tail(secret: &str) -> String {
+    let trimmed = secret.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let n = chars.len();
+    if n < 8 {
+        return "***".to_string();
+    }
+    let keep = (n / 4).min(4);
+    let tail: String = chars[n - keep..].iter().collect();
+    format!("***{tail}")
+}
+
+/// Scrub internal URLs, DSNs, API keys, Bearer/Basic tokens, key=value secrets, backend hostnames,
+/// and filesystem paths from strings.
 pub fn scrub_sensitive_text(raw: &str) -> String {
-    let first_line = raw.lines().next().unwrap_or(raw);
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(raw);
     let s1 = SECRET_URL_RE.replace_all(first_line, "[redacted-url]");
-    let s2 = SECRET_TOKEN_RE.replace_all(&s1, "[redacted-secret]");
-    let s3 = SECRET_BACKEND_RE.replace_all(&s2, "[ai-backend]");
+    let s1b = SECRET_DSN_RE.replace_all(&s1, "[redacted-url]");
+    let s1q = SECRET_QUERY_KV_RE.replace_all(&s1b, "${1}[redacted-secret]");
+    let s2 = SECRET_TOKEN_RE.replace_all(&s1q, "[redacted-secret]");
+    let s2k = SECRET_KV_RE.replace_all(&s2, |caps: &regex::Captures| {
+        let val = &caps[3];
+        if val.starts_with("[redacted") {
+            caps[0].to_string()
+        } else {
+            format!("{}{}{}", &caps[1], &caps[2], mask_secret_keep_tail(val))
+        }
+    });
+    let s3 = SECRET_BACKEND_RE.replace_all(&s2k, "[ai-backend]");
     let s4 = INTERNAL_PATH_RE.replace_all(&s3, "[internal-path]");
     s4.chars().take(240).collect()
+}
+
+/// Sanitizes any error or warning string before persisting it to database columns (`last_error`, etc.).
+pub fn sanitize_persisted_error(raw: &str, max_chars: usize) -> String {
+    scrub_sensitive_text(raw)
+        .trim()
+        .chars()
+        .take(max_chars.max(1))
+        .collect()
 }
 
 /// Sanitizes any `anyhow::Error` for public HTTP JSON output — never leaks internal stack traces,
@@ -3119,5 +3166,44 @@ impl HttpDefenseShield {
             "spoofed_xff_ignored": spoofed_xff,
             "malformed_blocked_total": malformed_blocked,
         })
+    }
+}
+
+#[cfg(test)]
+mod secret_hardening_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_and_persist_helpers_redact_tokens_dsns_urls_and_paths() {
+        let dbk = format!("{}{}", "dbk_", "canarySecretToken998877");
+        let whsec = format!("{}{}", "whsec_", "canaryWebhookSecret12345");
+        let bearer = format!("{}{}", "sk-", "liveCanaryToken9988776655");
+        let dsn = format!("{}user99:topPass!@db.internal:5432/prod_db", "postgres://");
+
+        let raw = format!(
+            "request_failed on redirect_uri upstream failure at {dsn} and https://internal.example.org/v1/hooks?api_key={dbk}&token={whsec}\nAuthorization: Bearer {bearer} at /var/lib/service/config.toml"
+        );
+        let scrubbed = scrub_sensitive_text(&raw);
+        assert!(scrubbed.contains("request_failed on redirect_uri"), "normal word mangled: {scrubbed}");
+        assert!(!scrubbed.contains(&dbk), "dbk token leaked: {scrubbed}");
+        assert!(!scrubbed.contains(&whsec), "whsec token leaked: {scrubbed}");
+        assert!(!scrubbed.contains(&bearer), "bearer leaked: {scrubbed}");
+        assert!(!scrubbed.contains("topPass!"), "DSN password leaked: {scrubbed}");
+        assert!(!scrubbed.contains("internal.example.org"), "URL host leaked: {scrubbed}");
+        assert!(!scrubbed.contains("/var/lib/service"), "internal path leaked: {scrubbed}");
+        assert!(scrubbed.contains("[redacted-url]"), "missing url/dsn redaction: {scrubbed}");
+
+        assert_eq!(mask_secret_keep_tail("short"), "***");
+        assert_eq!(mask_secret_keep_tail("abcdefgh1234"), "***234");
+        assert_eq!(mask_secret_keep_tail("abcdefghijkl1234"), "***1234");
+
+        let persisted = sanitize_persisted_error(
+            &format!("sync failed against {dsn} with password=superSecret99 token={dbk} — {}", "é".repeat(40)),
+            120,
+        );
+        assert!(!persisted.contains("topPass!"), "persisted leaked dsn: {persisted}");
+        assert!(!persisted.contains("superSecret99"), "persisted leaked kv: {persisted}");
+        assert!(!persisted.contains(&dbk), "persisted leaked token: {persisted}");
+        assert!(persisted.chars().count() <= 120);
     }
 }

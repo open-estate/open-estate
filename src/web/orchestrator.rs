@@ -3006,11 +3006,11 @@ impl ReportJobManager {
 
             match res {
                 Ok(rep) if rep.get("error").is_some() => {
-                    let err_str = rep
+                    let raw_err_str = rep
                         .get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("ADDRESS_NOT_FOUND")
-                        .to_string();
+                        .unwrap_or("ADDRESS_NOT_FOUND");
+                    let err_str = crate::guardrails::sanitize_persisted_error(raw_err_str, 500);
                     if let Ok(mut lr) = h_task.latest_report.write() {
                         *lr = Some(rep);
                     }
@@ -3102,7 +3102,7 @@ impl ReportJobManager {
                     completed_slugs.push(final_slug);
                 }
                 Err(e) => {
-                    let msg = e.to_string();
+                    let msg = crate::guardrails::sanitize_persisted_error(&e.to_string(), 500);
                     if let Ok(mut st) = h_task.state.write() {
                         st.error = Some(msg.clone());
                         st.done = true;
@@ -3247,7 +3247,10 @@ impl ReportJobManager {
                             step: Some("complete".into()),
                             ai_requested: true,
                             increment_attempts: false,
-                            last_error: Some(e.to_string()),
+                            last_error: Some(crate::guardrails::sanitize_persisted_error(
+                                &e.to_string(),
+                                500,
+                            )),
                         })
                         .await;
                 }

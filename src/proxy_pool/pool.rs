@@ -851,7 +851,10 @@ impl ProxyPool {
                             entry.last_error = None;
                         }
                     }
-                    FetchOutcome::Failed { error, .. } => entry.last_error = Some(error),
+                    FetchOutcome::Failed { error, .. } => {
+                        entry.last_error =
+                            Some(crate::guardrails::sanitize_persisted_error(&error, 240))
+                    }
                 }
             }
             st.registry.last_refresh_at = now;
@@ -1057,7 +1060,8 @@ impl ProxyPool {
                             src.failures += 1;
                             src.consecutive_failures = src.consecutive_failures.saturating_add(1);
                             src.last_status = status;
-                            src.last_error = Some(error);
+                            src.last_error =
+                                Some(crate::guardrails::sanitize_persisted_error(&error, 240));
                             self.counters.source_failures.fetch_add(1, Ordering::Relaxed);
                             let backoff = base
                                 .saturating_mul(1_i64 << src.consecutive_failures.min(7))
