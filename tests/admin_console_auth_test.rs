@@ -1152,3 +1152,113 @@ async fn admin_subscriptions_crud_frequency_retranslate_delivery_logs_and_csv() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_errors_and_persisted_last_errors_scrub_secrets_and_urls() {
+    let token = "sec-audit-admin-secret";
+    let mut env = HashMap::new();
+    env.insert("OPEN_ESTATE_OPS_TOKEN".into(), token.into());
+    let (dir, state, app) = setup_admin_test_app(env).await;
+    let auth_hdr = format!("Bearer {token}");
+    let hdrs = [("Authorization", auth_hdr.as_str())];
+
+    let canary_dbk = format!("{}{}", "dbk_", "canarySecretToken11223344");
+    let canary_dsn = format!("{}svc:canaryPass!@internal.db.local:5432/app", "postgres://");
+
+    // 1. Extension install failure must never reflect raw secrets/DSNs in HTTP JSON error
+    let (st_ext, _, ext_body) = send_json_req(
+        &app,
+        "POST",
+        "/api/admin/extensions/install",
+        &hdrs,
+        Some(json!({
+            "manifest": {
+                "id": format!("bad id with {canary_dbk} and {canary_dsn}"),
+                "name": "Bad Extension",
+                "version": "1.0.0"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_ext, StatusCode::BAD_REQUEST, "ext resp: {ext_body}");
+    let ext_err = ext_body["error"].as_str().unwrap_or("");
+    assert!(!ext_err.contains(&canary_dbk), "leaked dbk token: {ext_body}");
+    assert!(!ext_err.contains("canaryPass!"), "leaked DSN pass: {ext_body}");
+
+    // 2. Unknown extension test with canary token in ID must return sanitized 502/error
+    let (st_test, _, test_body) = send_json_req(
+        &app,
+        "POST",
+        &format!("/api/admin/extensions/{canary_dbk}/test"),
+        &hdrs,
+        Some(json!({ "zip": "95014" })),
+    )
+    .await;
+    assert_eq!(st_test, StatusCode::BAD_GATEWAY, "test ext resp: {test_body}");
+    let test_err = test_body["error"].as_str().unwrap_or("");
+    assert!(
+        !test_err.contains(&canary_dbk),
+        "extension test error leaked dbk token: {test_body}"
+    );
+
+    // 3. LazyStore persisted `last_error` must scrub DSNs & tokens before SQLite write
+    let raw_reason = format!(
+        "Failed calling https://secret-upstream.example.org/hook?api_key={canary_dbk} via {canary_dsn}"
+    );
+    let job = state
+        .db
+        .record_lazy_job_policy_state(
+            "synth-slug-sec",
+            "hoa_packet",
+            "hoa",
+            "awaiting_approval",
+            None,
+            "manual",
+            Some(raw_reason.as_str()),
+        )
+        .await
+        .expect("record_lazy_job_policy_state");
+    let stored_policy_err = job.last_error.as_deref().unwrap_or("");
+    assert!(
+        !stored_policy_err.contains(&canary_dbk),
+        "policy last_error leaked dbk: {stored_policy_err}"
+    );
+    assert!(
+        !stored_policy_err.contains("canaryPass!"),
+        "policy last_error leaked dsn: {stored_policy_err}"
+    );
+    assert!(
+        !stored_policy_err.contains("secret-upstream.example.org"),
+        "policy last_error leaked upstream url: {stored_policy_err}"
+    );
+
+    let failed = state
+        .db
+        .fail_lazy_job(&job.id, &raw_reason, 10, 60)
+        .await
+        .expect("fail_lazy_job")
+        .expect("updated lazy job");
+    let stored_fail_err = failed.last_error.as_deref().unwrap_or("");
+    assert!(
+        !stored_fail_err.contains(&canary_dbk),
+        "failed last_error leaked dbk: {stored_fail_err}"
+    );
+    assert!(
+        !stored_fail_err.contains("canaryPass!"),
+        "failed last_error leaked dsn: {stored_fail_err}"
+    );
+
+    let key_err = open_estate::guardrails::enforce_allowed_body_keys(
+        &json!({ format!("bad_field_{canary_dbk}"): "x" }),
+        &["allowed"],
+    )
+    .unwrap_err();
+    assert_eq!(key_err.code, "FORBIDDEN_PARAMETER");
+    assert!(
+        !key_err.message.contains(&canary_dbk) && !key_err.message.contains("bad_field_"),
+        "enforce_allowed_body_keys echoed untrusted key name: {}",
+        key_err.message
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -13,8 +13,8 @@ use crate::db::{
     InstalledExtensionRow, SqlParam, SubscriptionRow,
 };
 use crate::guardrails::{
-    apply_security_headers, constant_time_eq, enforce_allowed_body_keys, validate_slug_param,
-    GuardrailError,
+    apply_security_headers, constant_time_eq, enforce_allowed_body_keys, scrub_sensitive_text,
+    validate_slug_param, GuardrailError,
 };
 use crate::property::{geocode_address, validate_ssrf_safe_public_url};
 use crate::search::{
@@ -1448,13 +1448,18 @@ async fn execute_extension_test_fetch(
                 }
             }
         }
+        let mut secret_to_scrub: Option<String> = None;
         if let Some(ref env_var) = parsed.auth_env_var {
             if let Some(secret_val) = state.env.get(env_var) {
+                let trimmed_sec = secret_val.trim();
+                if !trimmed_sec.is_empty() {
+                    secret_to_scrub = Some(trimmed_sec.to_string());
+                }
                 match parsed.auth_mode.as_str() {
                     "bearer" => {
                         hdrs.insert(
                             "Authorization".to_string(),
-                            format!("Bearer {}", secret_val.trim()),
+                            format!("Bearer {}", trimmed_sec),
                         );
                     }
                     "header" => {
@@ -1463,7 +1468,7 @@ async fn execute_extension_test_fetch(
                             .pointer("/auth/header_name")
                             .and_then(Value::as_str)
                             .unwrap_or("X-API-Key");
-                        hdrs.insert(hdr_name.to_string(), secret_val.trim().to_string());
+                        hdrs.insert(hdr_name.to_string(), trimmed_sec.to_string());
                     }
                     _ => {}
                 }
@@ -1490,7 +1495,11 @@ async fn execute_extension_test_fetch(
                     .db
                     .update_installed_extension_health(&row.extension_id, "degraded", &now_iso())
                     .await;
-                return Err(anyhow!("Upstream REST request failed: {e}"));
+                let mut clean_err = format!("Upstream REST request failed: {e}");
+                if let Some(ref sec) = secret_to_scrub {
+                    clean_err = clean_err.replace(sec, "[redacted-secret]");
+                }
+                return Err(anyhow!("{}", scrub_sensitive_text(&clean_err)));
             }
         };
 
@@ -3121,7 +3130,7 @@ pub async fn handle_admin_extension_install(
             json!({
                 "ok": false,
                 "code": "INVALID_EXTENSION_PACKAGE",
-                "error": e.to_string(),
+                "error": scrub_sensitive_text(&e.to_string()),
             }),
         ),
     }
@@ -3329,7 +3338,7 @@ pub async fn handle_admin_extension_patch(
                 Err(e) => {
                     return admin_no_store_json(
                         StatusCode::BAD_REQUEST,
-                        json!({ "ok": false, "code": "INVALID_EXTENSION_PACKAGE", "error": e.to_string() }),
+                        json!({ "ok": false, "code": "INVALID_EXTENSION_PACKAGE", "error": scrub_sensitive_text(&e.to_string()) }),
                     )
                 }
             }
@@ -3419,7 +3428,7 @@ pub async fn handle_admin_extension_test(
             json!({
                 "ok": false,
                 "code": "EXTENSION_TEST_FAILED",
-                "error": e.to_string(),
+                "error": scrub_sensitive_text(&e.to_string()),
             }),
         ),
     }
@@ -4881,9 +4890,19 @@ pub async fn handle_admin_user_create(
     };
 
     if let Err(e) = upsert_admin_app_user(&state.db, &row).await {
+        let raw_msg = e.to_string();
+        let low = raw_msg.to_ascii_lowercase();
+        if low.contains("sql")
+            || low.contains("database")
+            || low.contains("sqlite")
+            || low.contains("mysql")
+            || low.contains("constraint")
+        {
+            return map_anyhow(e);
+        }
         return admin_no_store_json(
             StatusCode::BAD_REQUEST,
-            json!({ "ok": false, "code": "USER_CREATE_FAILED", "error": e.to_string() }),
+            json!({ "ok": false, "code": "USER_CREATE_FAILED", "error": scrub_sensitive_text(&raw_msg) }),
         );
     }
 
@@ -5051,9 +5070,19 @@ pub async fn handle_admin_user_update(
     row.updated_at = now_iso();
 
     if let Err(e) = upsert_admin_app_user(&state.db, &row).await {
+        let raw_msg = e.to_string();
+        let low = raw_msg.to_ascii_lowercase();
+        if low.contains("sql")
+            || low.contains("database")
+            || low.contains("sqlite")
+            || low.contains("mysql")
+            || low.contains("constraint")
+        {
+            return map_anyhow(e);
+        }
         return admin_no_store_json(
             StatusCode::BAD_REQUEST,
-            json!({ "ok": false, "code": "USER_UPDATE_FAILED", "error": e.to_string() }),
+            json!({ "ok": false, "code": "USER_UPDATE_FAILED", "error": scrub_sensitive_text(&raw_msg) }),
         );
     }
 

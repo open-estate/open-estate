@@ -2978,6 +2978,24 @@ async fn handle_job_step(
     }
 }
 
+pub(crate) fn resolve_public_street_view_embed_key(env: &EnvConfig) -> Option<&str> {
+    let server_gm_key = env
+        .get("GOOGLE_MAPS_API_KEY")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let sv_key = env
+        .get("GOOGLE_MAPS_EMBED_KEY")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if server_gm_key == Some(sv_key) {
+        tracing::warn!(
+            "Refusing to expose GOOGLE_MAPS_EMBED_KEY in report metadata because it matches server GOOGLE_MAPS_API_KEY"
+        );
+        return None;
+    }
+    Some(sv_key)
+}
+
 // Attach live refresh cooldown metadata & cross-platform engagement to served reports.
 async fn attach_live_report_ux_fields(
     db: &DbStore,
@@ -3000,11 +3018,7 @@ async fn attach_live_report_ux_fields(
             );
         }
     }
-    if let Some(sv_key) = env
-        .get("GOOGLE_MAPS_EMBED_KEY")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(sv_key) = resolve_public_street_view_embed_key(env) {
         if let Some(mobj) = report.get_mut("meta").and_then(Value::as_object_mut) {
             mobj.insert("streetViewEmbedKey".into(), json!(sv_key));
         }
@@ -7815,5 +7829,27 @@ mod tests {
         assert_eq!(prof_json["profile"]["budget"]["maxPrice"], 1_500_000.0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_public_street_view_embed_key_rejects_server_api_key_reuse() {
+        let mut same = HashMap::new();
+        same.insert("GOOGLE_MAPS_API_KEY".into(), "shared-maps-secret-key".into());
+        same.insert("GOOGLE_MAPS_EMBED_KEY".into(), " shared-maps-secret-key ".into());
+        assert_eq!(
+            resolve_public_street_view_embed_key(&EnvConfig::from_map(same)),
+            None
+        );
+
+        let mut distinct = HashMap::new();
+        distinct.insert("GOOGLE_MAPS_API_KEY".into(), "server-only-maps-key".into());
+        distinct.insert("GOOGLE_MAPS_EMBED_KEY".into(), "browser-embed-restricted".into());
+        assert_eq!(
+            resolve_public_street_view_embed_key(&EnvConfig::from_map(distinct)),
+            Some("browser-embed-restricted")
+        );
+
+        let unset = EnvConfig::from_map(HashMap::new());
+        assert_eq!(resolve_public_street_view_embed_key(&unset), None);
     }
 }

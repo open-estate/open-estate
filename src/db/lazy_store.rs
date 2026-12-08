@@ -396,7 +396,12 @@ impl DbStore {
                     ("requested_by_user_id", requested_by_user_id.into()),
                     ("trigger_kind", trigger_kind.into()),
                     ("query_json", SqlParam::Null),
-                    ("last_error", reason.into()),
+                    (
+                        "last_error",
+                        reason
+                            .map(|r| crate::guardrails::sanitize_persisted_error(r, 500))
+                            .into(),
+                    ),
                     ("started_at", SqlParam::Null),
                     ("finished_at", SqlParam::Null),
                     ("created_at", now_str.clone().into()),
@@ -412,7 +417,9 @@ impl DbStore {
                  WHERE slug = ? AND extension_id = ? AND status IN ('awaiting_approval', 'not_enabled')",
                 &[
                     policy_status.into(),
-                    reason.into(),
+                    reason
+                        .map(|r| crate::guardrails::sanitize_persisted_error(r, 500))
+                        .into(),
                     now_str.into(),
                     clean_slug.into(),
                     clean_ext.into(),
@@ -569,7 +576,7 @@ impl DbStore {
         let next_attempts = existing.attempts + 1;
         let now_secs = now_unix_secs();
         let now_str = now_iso();
-        let err_short: String = error_msg.trim().chars().take(1_000).collect();
+        let err_short = crate::guardrails::sanitize_persisted_error(error_msg, 1_000);
 
         if next_attempts >= existing.max_attempts.max(1) {
             self.execute_params(

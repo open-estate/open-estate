@@ -157,7 +157,12 @@ pub async fn handle_admin_setting_update(
     };
     let clean_val = match validate_admin_setting_value(&key, &raw_val) {
         Ok(v) => v,
-        Err(err) => return setting_validation_error("INVALID_SETTING_VALUE", err.to_string()),
+        Err(err) => {
+            return setting_validation_error(
+                "INVALID_SETTING_VALUE",
+                crate::guardrails::scrub_sensitive_text(&err.to_string()),
+            )
+        }
     };
     match state
         .db
