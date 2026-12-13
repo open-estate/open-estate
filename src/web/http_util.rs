@@ -84,17 +84,87 @@ pub fn req_host_str(headers: &HeaderMap) -> &str {
         .unwrap_or("localhost")
 }
 
+fn is_safe_http_host_header(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('@')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let without_port = if lower.starts_with('[') {
+        lower.split(']').next().unwrap_or(&lower).trim_start_matches('[')
+    } else {
+        lower.split(':').next().unwrap_or(&lower)
+    };
+    matches!(without_port, "localhost" | "127.0.0.1" | "::1")
+}
+
 pub fn resolve_base_origin_with_env(env: &EnvConfig, headers: &HeaderMap) -> String {
-    if let Some(pub_url) = env.get("PUBLIC_BASE_URL") {
+    if let Some(pub_url) = env
+        .get("PUBLIC_BASE_URL")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return pub_url.trim_end_matches('/').to_string();
     }
-    let host = req_host_str(headers);
-    let scheme = headers
-        .get("x-forwarded-proto")
+    let trust_proxy = env
+        .get("OPEN_ESTATE_TRUST_PROXY")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    let raw_host = headers
+        .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| *s == "https" || *s == "http")
-        .unwrap_or("http");
+        .filter(|s| is_safe_http_host_header(s));
+    let host = match raw_host {
+        Some(h) if is_loopback_host(h) || trust_proxy => h,
+        Some(h) => {
+            let allowed = env.get("ALLOWED_ORIGINS").unwrap_or("");
+            let matched = allowed.split(',').map(str::trim).any(|orig| {
+                url::Url::parse(orig)
+                    .ok()
+                    .and_then(|u| {
+                        let host_str = u.host_str()?.to_ascii_lowercase();
+                        Some(match u.port() {
+                            Some(p) => format!("{host_str}:{p}"),
+                            None => host_str,
+                        })
+                    })
+                    .is_some_and(|ah| ah.eq_ignore_ascii_case(h))
+            });
+            if matched {
+                h
+            } else {
+                "localhost"
+            }
+        }
+        None => "localhost",
+    };
+    let scheme = if trust_proxy {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| *s == "https" || *s == "http")
+            .unwrap_or_else(|| if is_loopback_host(host) { "http" } else { "https" })
+    } else if is_loopback_host(host) {
+        "http"
+    } else {
+        "https"
+    };
     format!("{scheme}://{host}")
 }
 
@@ -156,7 +226,7 @@ pub fn report_not_found_html(brand_name: &str) -> String {
     let fav = crate::web::favicon::FAVICON_HEAD_TAGS.as_str();
     let mark = crate::web::favicon::logo_mark_img(32);
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{brand} — Report Not Found</title>{fav}<style>:root,html[data-theme="light"]{{color-scheme:light;--bg:#f5f6f8;--surface:#ffffff;--ink:#111827;--muted:#4b5563;--line:#e5e7eb;--brand:#0f766e;--brand-solid:#0f766e;--brand-hover:#0d655e;--shadow:0 12px 32px -18px rgba(17,24,39,.18)}}@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#cbd5e1;--line:#334155;--brand:#14b8a6;--brand-solid:#0f766e;--brand-hover:#0d9488;--shadow:0 16px 36px -16px rgba(0,0,0,.65)}}}}html[data-theme="dark"]{{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#cbd5e1;--line:#334155;--brand:#14b8a6;--brand-solid:#0f766e;--brand-hover:#0d9488;--shadow:0 16px 36px -16px rgba(0,0,0,.65)}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;padding:20px}}.card{{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:500px;width:100%;box-shadow:var(--shadow)}}.logo{{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:19px;margin-bottom:16px;color:var(--ink);text-decoration:none}}.logo .logo-mark{{width:32px;height:32px;flex:0 0 32px;display:block}}.logo b{{color:var(--brand)}}h1{{font-size:21px;margin:0 0 8px}}.msg{{color:var(--muted);margin:0 0 18px;font-size:14.5px}}.btn{{display:inline-block;background:var(--brand-solid);color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:10px;text-decoration:none}}.btn:hover{{background:var(--brand-hover)}}</style></head><body><main class="card"><a class="logo" href="/">{mark}<span>{brand_wordmark}</span></a><h1>Report not found</h1><p class="msg">The requested property report is unavailable or no longer cached.</p><p style="margin:0"><a class="btn" href="/">Back to {brand}</a></p></main></body></html>"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{brand} — Report Not Found</title>{fav}<style>:root,html[data-theme="light"]{{color-scheme:light;--bg:#f5f6f8;--surface:#ffffff;--ink:#111827;--muted:#4b5563;--line:#e5e7eb;--brand:#0f766e;--brand-solid:#0f766e;--brand-hover:#0d655e;--shadow:0 12px 32px -18px rgba(17,24,39,.18)}}@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#cbd5e1;--line:#334155;--brand:#14b8a6;--brand-solid:#0f766e;--brand-hover:#0d9488;--shadow:0 16px 36px -16px rgba(0,0,0,.65)}}}}html[data-theme="dark"]{{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#cbd5e1;--line:#334155;--brand:#14b8a6;--brand-solid:#0f766e;--brand-hover:#0d9488;--shadow:0 16px 36px -16px rgba(0,0,0,.65)}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;padding:20px}}.card{{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:500px;width:100%;box-shadow:var(--shadow)}}.logo{{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:19px;margin-bottom:16px;color:var(--ink);text-decoration:none}}.logo .logo-mark{{width:32px;height:32px;flex:0 0 32px;display:block}}.logo b{{color:var(--brand)}}h1{{font-size:21px;margin:0 0 8px}}.msg{{color:var(--muted);margin:0 0 18px;font-size:14.5px}}.btn{{display:inline-block;background:var(--brand-solid);color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:10px;text-decoration:none}}.btn:hover{{background:var(--brand-hover)}}</style></head><body><main class="card"><a class="logo" href="/">{mark}<span>{brand_wordmark}</span></a><h1>Report not found</h1><p class="msg">The requested property report is currently unavailable. Search the address on the home page to generate a fresh report.</p><p style="margin:0"><a class="btn" href="/">Back to {brand}</a></p></main></body></html>"#
     )
 }
 

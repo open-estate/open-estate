@@ -4,8 +4,8 @@
 
 use crate::ai::run_ai_analyst_with_prompt;
 use crate::db::{
-    extract_section_json, report_has_osrm_router_down, BuildQueueJobInput, DbStore,
-    ReportHeaderProto, ReportSectionEnvelopeProto, ReportSectionKind,
+    extract_section_json, report_has_osrm_router_down, BuildQueueJobInput, BuildQueueJobView,
+    DbStore, ReportHeaderProto, ReportSectionEnvelopeProto, ReportSectionKind,
 };
 use crate::modules::{
     access::{find_city_hall, run_access_with_env_and_hub},
@@ -30,9 +30,10 @@ use crate::property::{
 };
 use crate::search::ingest_report_into_db;
 use crate::shared::{
-    bbox_around, haversine_mi, humanize_progress_step, now_iso, now_unix_secs, round_n,
-    sanitize_user_warning, sanitize_user_warnings, slugify, EnvConfig, HttpClient, ModuleOutput,
-    SourceItem,
+    bbox_around, compute_build_progress_pct, encode_build_queue_progress_msg, haversine_mi,
+    now_iso, now_unix_secs, process_worker_id, round_n, sanitize_user_warning,
+    sanitize_user_warnings, slugify, EnvConfig, HttpClient, JobStageStatus, ModuleOutput,
+    SourceItem, REPORT_BUILD_STAGE_CATALOG,
 };
 use crate::web::{
     hooks::RentalResearchData,
@@ -68,6 +69,67 @@ fn dedupe_sources(sources: Vec<SourceItem>) -> Vec<SourceItem> {
         }
     }
     out
+}
+
+async fn fetch_water_origin_via_hub(
+    http: &HttpClient,
+    env: &EnvConfig,
+    lat: f64,
+    lon: f64,
+    geo: &Value,
+) -> Option<Value> {
+    if http.is_offline_external_blocked() {
+        return None;
+    }
+    let pick_str = |k1: &str, k2: &str| -> String {
+        geo.get(k1)
+            .or_else(|| geo.get(k2))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let query = crate::extensions::ExtensionQueryProto {
+        address: pick_str("displayAddress", "matchedAddress"),
+        street: pick_str("street", "streetAddress"),
+        city: pick_str("city", "place"),
+        state: pick_str("state", "stateAbbr"),
+        zip: pick_str("zip", "zipCode"),
+        county_fips: pick_str("countyFips", "county_fips"),
+        county_name: geo
+            .get("county")
+            .or_else(|| geo.get("countyName"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        lat: Some(lat),
+        lon: Some(lon),
+        ..Default::default()
+    };
+    let hub = crate::extensions::ExtensionHub::global();
+    let envs = match hub
+        .execute_enabled_extension("water_origin", &query, http, env)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "orchestrator: water_origin extension fetch unavailable");
+            return None;
+        }
+    };
+    for env_msg in envs {
+        if env_msg.extension_id != "water_origin" {
+            continue;
+        }
+        if let Some(crate::extensions::proto::extension_envelope_proto::Payload::RawJson(raw)) =
+            env_msg.payload
+        {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                return Some(val);
+            }
+        }
+    }
+    None
 }
 
 async fn fetch_nasa_solar(http: &HttpClient, lat: f64, lon: f64) -> Option<f64> {
@@ -123,6 +185,272 @@ where
     .await
 }
 
+struct ProgressStageSlot {
+    state: char, // 's' skipped, '.' pending, 'r' running, 'd' done, 'e' error
+    duration_ms: Option<u64>,
+}
+
+struct BuildProgressInner {
+    slots: Vec<ProgressStageSlot>,
+    seq: u64,
+    ready: bool,
+    done: bool,
+}
+
+/// Thread-safe live build progress tracker shared across every concurrent Tokio task inside
+/// `build_full_report_with_tracker`. Updates both the in-memory `ActiveJobHandle` AND sends
+/// compact encoded progress updates over a `watch::Sender` for ordered DB persistence.
+struct BuildProgressTracker<'a> {
+    inner: Mutex<BuildProgressInner>,
+    handle: Option<Arc<ActiveJobHandle>>,
+    db_tx: Option<tokio::sync::watch::Sender<String>>,
+    on_step: Option<Mutex<Box<dyn FnMut(&str) + Send + 'a>>>,
+}
+
+impl<'a> BuildProgressTracker<'a> {
+    fn new(
+        enabled_stage_ids: &HashSet<&'static str>,
+        handle: Option<Arc<ActiveJobHandle>>,
+        db_tx: Option<tokio::sync::watch::Sender<String>>,
+        on_step: Option<Box<dyn FnMut(&str) + Send + 'a>>,
+    ) -> Arc<Self> {
+        let slots = REPORT_BUILD_STAGE_CATALOG
+            .iter()
+            .map(|(id, _)| ProgressStageSlot {
+                state: if enabled_stage_ids.contains(id) {
+                    '.'
+                } else {
+                    's'
+                },
+                duration_ms: None,
+            })
+            .collect();
+        let initial_seq = handle
+            .as_ref()
+            .map(|h| h.snapshot().seq.max(1))
+            .unwrap_or(1);
+        Arc::new(Self {
+            inner: Mutex::new(BuildProgressInner {
+                slots,
+                seq: initial_seq,
+                ready: false,
+                done: false,
+            }),
+            handle,
+            db_tx,
+            on_step: on_step.map(Mutex::new),
+        })
+    }
+
+    fn stage_index(stage_id: &str) -> Option<usize> {
+        REPORT_BUILD_STAGE_CATALOG
+            .iter()
+            .position(|(id, _)| *id == stage_id)
+    }
+
+    fn start(&self, stage_id: &str) {
+        self.transition(stage_id, 'r', None);
+    }
+
+    fn finish(&self, stage_id: &str, ok: bool, duration_ms: Option<u64>) {
+        self.transition(stage_id, if ok { 'd' } else { 'e' }, duration_ms);
+    }
+
+    fn mark_done_immediate(&self, stage_id: &str) {
+        self.transition(stage_id, 'd', Some(0));
+    }
+
+    fn mark_deterministic_ready(&self, ai_pending: bool) {
+        let (step, pct, completed, total, active, stages, seq, encoded) = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for ((id, _), slot) in REPORT_BUILD_STAGE_CATALOG.iter().zip(g.slots.iter_mut()) {
+                if *id == "ai_analyst" {
+                    if ai_pending && slot.state != 's' {
+                        slot.state = 'r';
+                    }
+                } else if slot.state == '.' || slot.state == 'r' {
+                    slot.state = 'd';
+                }
+            }
+            g.ready = true;
+            g.done = !ai_pending;
+            g.seq += 1;
+            Self::compute_view_locked(&g, ai_pending)
+        };
+        self.publish(&step, pct, completed, total, active, stages, seq, &encoded);
+    }
+
+    fn transition(&self, stage_id: &str, new_state: char, duration_ms: Option<u64>) {
+        let Some(idx) = Self::stage_index(stage_id) else {
+            return;
+        };
+        let (step, pct, completed, total, active, stages, seq, encoded) = {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if g.slots[idx].state == 's' {
+                return;
+            }
+            g.slots[idx].state = new_state;
+            if duration_ms.is_some() {
+                g.slots[idx].duration_ms = duration_ms;
+            }
+            g.seq += 1;
+            let ai_pend = g.ready && !g.done;
+            Self::compute_view_locked(&g, ai_pend)
+        };
+        self.publish(&step, pct, completed, total, active, stages, seq, &encoded);
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn compute_view_locked(
+        g: &BuildProgressInner,
+        ai_pending: bool,
+    ) -> (
+        String,
+        u8,
+        u16,
+        u16,
+        Vec<String>,
+        Vec<JobStageStatus>,
+        u64,
+        String,
+    ) {
+        let mut stages = Vec::with_capacity(g.slots.len());
+        let mut active_stages = Vec::new();
+        let mut active_ids = Vec::new();
+        let mut next_pending: Option<&str> = None;
+        let mut stage_codes = String::with_capacity(g.slots.len());
+        let mut completed_all = 0usize;
+        let mut total_all = 0usize;
+        let mut completed_det = 0usize;
+        let mut running_det = 0usize;
+        let mut total_det = 0usize;
+
+        for ((id, label), slot) in REPORT_BUILD_STAGE_CATALOG.iter().zip(g.slots.iter()) {
+            stage_codes.push(slot.state);
+            if slot.state == 's' {
+                continue;
+            }
+            total_all += 1;
+            let state_str = match slot.state {
+                'r' => "running",
+                'd' => "done",
+                'e' => "error",
+                _ => "pending",
+            };
+            if slot.state == 'd' || slot.state == 'e' {
+                completed_all += 1;
+            } else if slot.state == 'r' {
+                active_stages.push((*label).to_string());
+                active_ids.push(*id);
+            } else if next_pending.is_none() && *id != "ai_analyst" {
+                next_pending = Some(*label);
+            }
+            if *id != "ai_analyst" {
+                total_det += 1;
+                if slot.state == 'd' || slot.state == 'e' {
+                    completed_det += 1;
+                } else if slot.state == 'r' {
+                    running_det += 1;
+                }
+            }
+            stages.push(JobStageStatus {
+                id: (*id).to_string(),
+                label: (*label).to_string(),
+                state: state_str.to_string(),
+                duration_ms: slot.duration_ms,
+            });
+        }
+
+        let step = if g.done {
+            "Opening your property report…".to_string()
+        } else if g.ready && ai_pending {
+            "Synthesizing AI analyst insights…".to_string()
+        } else if active_stages.len() == 1 {
+            if active_ids[0] == "geocode" {
+                "Verifying street address & parcel location…".to_string()
+            } else if active_ids[0] == "ai_analyst" {
+                "Synthesizing AI analyst insights…".to_string()
+            } else {
+                format!("{}…", active_stages[0])
+            }
+        } else if active_stages.len() == 2 {
+            format!("{} & {}…", active_stages[0], active_stages[1])
+        } else if active_stages.len() > 2 {
+            format!(
+                "{}, {} (+{} more)…",
+                active_stages[0],
+                active_stages[1],
+                active_stages.len() - 2
+            )
+        } else if let Some(next_lbl) = next_pending {
+            format!("Preparing {next_lbl}…")
+        } else {
+            "Finalizing property report…".to_string()
+        };
+
+        let progress_pct =
+            compute_build_progress_pct(completed_det, running_det, total_det, g.ready, g.done);
+        let encoded = encode_build_queue_progress_msg(
+            completed_all as u16,
+            total_all as u16,
+            g.seq,
+            &stage_codes,
+            &step,
+        );
+        (
+            step,
+            progress_pct,
+            completed_all as u16,
+            total_all as u16,
+            active_stages,
+            stages,
+            g.seq,
+            encoded,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        &self,
+        step: &str,
+        progress_pct: u8,
+        completed_stages: u16,
+        total_stages: u16,
+        active_stages: Vec<String>,
+        stages: Vec<JobStageStatus>,
+        seq: u64,
+        encoded: &str,
+    ) {
+        if let Some(ref handle) = self.handle {
+            if let Ok(mut st) = handle.state.write() {
+                if seq >= st.seq {
+                    st.step = step.to_string();
+                    st.progress_pct = progress_pct;
+                    st.completed_stages = completed_stages;
+                    st.total_stages = total_stages;
+                    st.active_stages = active_stages;
+                    st.stages = stages;
+                    st.seq = seq;
+                }
+            }
+        }
+        if let Some(ref tx) = self.db_tx {
+            let _ = tx.send(encoded.to_string());
+        }
+        if let Some(ref cb) = self.on_step {
+            if let Ok(mut f) = cb.lock() {
+                f(step);
+            }
+        }
+    }
+}
+
 /// Variant of `build_full_report` that invokes optional `ServerExtensionHooks` on `app_state`
 /// (e.g. live rental market research for house-hack room/ADU calibration).
 pub async fn build_full_report_with_hooks<P, D, DFut>(
@@ -131,11 +459,41 @@ pub async fn build_full_report_with_hooks<P, D, DFut>(
     db: &DbStore,
     opts: BuildReportOptions,
     app_state: Option<&AppState>,
-    mut on_progress: P,
-    mut on_deterministic_ready: D,
+    on_progress: P,
+    on_deterministic_ready: D,
 ) -> Result<Value>
 where
     P: FnMut(&str) + Send,
+    D: FnMut(Value) -> DFut + Send,
+    DFut: std::future::Future<Output = ()> + Send,
+{
+    Box::pin(build_full_report_with_tracker(
+        http,
+        env,
+        db,
+        opts,
+        app_state,
+        Some(Box::new(on_progress)),
+        None,
+        None,
+        on_deterministic_ready,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_full_report_with_tracker<'a, D, DFut>(
+    http: &HttpClient,
+    env: &EnvConfig,
+    db: &DbStore,
+    opts: BuildReportOptions,
+    app_state: Option<&AppState>,
+    on_step: Option<Box<dyn FnMut(&str) + Send + 'a>>,
+    job_handle: Option<Arc<ActiveJobHandle>>,
+    db_progress_tx: Option<tokio::sync::watch::Sender<String>>,
+    mut on_deterministic_ready: D,
+) -> Result<Value>
+where
     D: FnMut(Value) -> DFut + Send,
     DFut: std::future::Future<Output = ()> + Send,
 {
@@ -181,19 +539,70 @@ where
     let diligence_on = is_mod_on("buyer_diligence");
     let ai_on = is_mod_on("ai_analyst");
     let house3d_on = is_mod_on("house_3d_lidar");
+    let water_origin_on = hazards_on && hub_snap.is_extension_enabled("water_origin");
+    let will_run_ai_planned = opts.run_ai && env.llm_configured() && ai_on;
 
-    on_progress("Verifying street address & parcel location…");
-    let tg = Instant::now();
-    let mut geo_out = match opts.pre_geocoded {
-        Some(g)
-            if g.data
-                .get("matched")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false) =>
-        {
-            g
+    let tracker = {
+        let mut enabled_stages: HashSet<&'static str> = HashSet::new();
+        enabled_stages.insert("geocode");
+        enabled_stages.insert("rooftop");
+        if market_on {
+            enabled_stages.insert("market");
         }
-        _ => geocode_address(http, &opts.address).await?,
+        if livability_on {
+            enabled_stages.insert("civic");
+            enabled_stages.insert("amenities");
+            enabled_stages.insert("drive_times");
+        }
+        if facts_on {
+            enabled_stages.insert("facts");
+        }
+        if hazards_on {
+            enabled_stages.insert("hazards");
+        }
+        if env_on {
+            enabled_stages.insert("environment");
+        }
+        if water_origin_on {
+            enabled_stages.insert("water_origin");
+        }
+        enabled_stages.insert("open_data_permits");
+        enabled_stages.insert("permits_condition");
+        if fengshui_on {
+            enabled_stages.insert("fengshui");
+        }
+        if app_state.is_some() {
+            enabled_stages.insert("rental_market");
+        }
+        enabled_stages.insert("insurance");
+        if valuation_on {
+            enabled_stages.insert("valuation");
+        }
+        if diligence_on {
+            enabled_stages.insert("diligence");
+        }
+        enabled_stages.insert("deep_research");
+        enabled_stages.insert("remodel");
+        enabled_stages.insert("title_living");
+        enabled_stages.insert("assembly");
+        if will_run_ai_planned {
+            enabled_stages.insert("ai_analyst");
+        }
+        BuildProgressTracker::new(&enabled_stages, job_handle, db_progress_tx, on_step)
+    };
+
+    let pre_geo_matched = opts
+        .pre_geocoded
+        .as_ref()
+        .and_then(|g| g.data.get("matched").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    let tg = Instant::now();
+    let mut geo_out = if pre_geo_matched {
+        tracker.mark_done_immediate("geocode");
+        opts.pre_geocoded.unwrap()
+    } else {
+        tracker.start("geocode");
+        geocode_address(http, &opts.address).await?
     };
     if !geo_out
         .data
@@ -276,7 +685,8 @@ where
             }
         }
     }
-    timings.insert("geocode".into(), json!(tg.elapsed().as_millis() as u64));
+    let geo_ms = tg.elapsed().as_millis() as u64;
+    timings.insert("geocode".into(), json!(geo_ms));
     sources.extend(geo_out.sources);
     warnings.extend(geo_out.warnings);
 
@@ -286,11 +696,17 @@ where
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
+        if !pre_geo_matched {
+            tracker.finish("geocode", false, Some(geo_ms));
+        }
         return Ok(json!({
             "error": "ADDRESS_NOT_FOUND",
             "geo": geo_out.data,
             "warnings": warnings,
         }));
+    }
+    if !pre_geo_matched {
+        tracker.finish("geocode", true, Some(geo_ms));
     }
 
     let mut geo = geo_out.data;
@@ -315,8 +731,6 @@ where
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    on_progress("Querying county parcel records, comps & local market trends…");
-
     // Wave 1: Rooftop OSM + Vicinity bbox, Market Trends (clean-room or Zillow), Civic (Schools + FBI Crime), City Hall, NASA Solar
     let t_wave1 = Instant::now();
     let data_dir_ref = opts.data_dir.as_deref();
@@ -329,6 +743,8 @@ where
 
     let (rooftop_and_vic, market_res, civic_res, city_hall, nasa_sun_hours) = tokio::join!(
         Box::pin(async {
+            tracker.start("rooftop");
+            let trt = Instant::now();
             let (s, w, n, e) = bbox_around(base_lat, base_lon, 230.0);
             let (rt, vic) = tokio::join!(
                 fetch_rooftop_building_for(
@@ -340,12 +756,14 @@ where
                 ),
                 http.osm_map_bbox(s, w, n, e)
             );
+            tracker.finish("rooftop", true, Some(trt.elapsed().as_millis() as u64));
             (rt, vic.ok())
         }),
         Box::pin(async {
             if !market_on {
                 return (0, 0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("market");
             let tz = Instant::now();
             // [feat/commercial-saas]
             let zil = if env.is_commercial_strict() || http.is_commercial_strict() {
@@ -358,15 +776,20 @@ where
             let z_ms = tz.elapsed().as_millis() as u64;
             let tm = Instant::now();
             let mk = Box::pin(run_market_trends(http, env, &geo_for_market, &zil)).await;
-            (z_ms, tm.elapsed().as_millis() as u64, mk)
+            let m_ms = tm.elapsed().as_millis() as u64;
+            tracker.finish("market", mk.is_ok(), Some(z_ms + m_ms));
+            (z_ms, m_ms, mk)
         }),
         Box::pin(async {
             if !livability_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("civic");
             let tc = Instant::now();
             let r = Box::pin(run_civic(http, env, base_lat, base_lon, &geo_for_civic)).await;
-            (tc.elapsed().as_millis() as u64, r)
+            let c_ms = tc.elapsed().as_millis() as u64;
+            tracker.finish("civic", r.is_ok(), Some(c_ms));
+            (c_ms, r)
         }),
         Box::pin(find_city_hall(
             http,
@@ -424,25 +847,40 @@ where
         }
     }
 
-    on_progress("Checking FEMA flood, USGS earthquake, EPA environment & nearby amenities…");
-
     // Wave 2: Point-accurate County GIS + MLS Facts, Amenities, Natural Hazards, Environmental Risk
+    let rental_overrides = opts
+        .given_facts
+        .as_ref()
+        .and_then(crate::web::render::extract_renter_overrides_from_value);
+    let facts_given_facts: Option<Value> = opts.given_facts.as_ref().and_then(|gf| {
+        let mut obj = gf.as_object()?.clone();
+        for k in crate::web::render::RENTER_OVERRIDE_KEYS {
+            obj.remove(*k);
+        }
+        if obj.is_empty() {
+            None
+        } else {
+            Some(Value::Object(obj))
+        }
+    });
+
     let vicinity_slice = vicinity_opt.as_deref();
     let mut rooftop_with_vic = rooftop_opt.clone().unwrap_or_else(|| json!({}));
     if let (Some(obj), Some(vic)) = (rooftop_with_vic.as_object_mut(), vicinity_opt.as_ref()) {
         obj.insert("vicinity".into(), Value::Array(vic.clone()));
     }
 
-    let (facts_res, amen_res, haz_res, env_res) = tokio::join!(
+    let (facts_res, amen_res, haz_res, env_res, water_origin_res) = tokio::join!(
         Box::pin(async {
             if !facts_on {
                 return (
                     0,
                     Ok(ModuleOutput::new(
-                        opts.given_facts.clone().unwrap_or_else(|| json!({})),
+                        facts_given_facts.clone().unwrap_or_else(|| json!({})),
                     )),
                 );
             }
+            tracker.start("facts");
             let tf = Instant::now();
             let r = Box::pin(build_facts_and_mls_with_given(
                 http,
@@ -450,34 +888,70 @@ where
                 &opts.address,
                 &geo,
                 rooftop_opt.as_ref(),
-                opts.given_facts.as_ref(),
+                facts_given_facts.as_ref(),
             ))
             .await;
-            (tf.elapsed().as_millis() as u64, r)
+            let f_ms = tf.elapsed().as_millis() as u64;
+            tracker.finish("facts", r.is_ok(), Some(f_ms));
+            (f_ms, r)
         }),
         Box::pin(async {
             if !livability_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("amenities");
             let ta = Instant::now();
             let r = Box::pin(run_amenities(http, env, lat, lon, &geo, vicinity_slice)).await;
-            (ta.elapsed().as_millis() as u64, r)
+            let a_ms = ta.elapsed().as_millis() as u64;
+            tracker.finish("amenities", r.is_ok(), Some(a_ms));
+            (a_ms, r)
         }),
         Box::pin(async {
             if !hazards_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("hazards");
             let th = Instant::now();
-            let r = Box::pin(run_hazards(http, env, lat, lon, &geo)).await;
-            (th.elapsed().as_millis() as u64, r)
+            let http_c = http.clone();
+            let env_c = env.clone();
+            let geo_c = geo.clone();
+            let r = tokio::spawn(async move {
+                Box::pin(run_hazards(&http_c, &env_c, lat, lon, &geo_c)).await
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow!("hazards task panicked: {e}")));
+            let h_ms = th.elapsed().as_millis() as u64;
+            tracker.finish("hazards", r.is_ok(), Some(h_ms));
+            (h_ms, r)
         }),
         Box::pin(async {
             if !env_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("environment");
             let te = Instant::now();
-            let r = Box::pin(run_environment(http, env, lat, lon, &geo)).await;
-            (te.elapsed().as_millis() as u64, r)
+            let http_c = http.clone();
+            let env_c = env.clone();
+            let geo_c = geo.clone();
+            let r = tokio::spawn(async move {
+                Box::pin(run_environment(&http_c, &env_c, lat, lon, &geo_c)).await
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow!("environment task panicked: {e}")));
+            let e_ms = te.elapsed().as_millis() as u64;
+            tracker.finish("environment", r.is_ok(), Some(e_ms));
+            (e_ms, r)
+        }),
+        Box::pin(async {
+            if !water_origin_on {
+                return (0u64, None);
+            }
+            tracker.start("water_origin");
+            let tw = Instant::now();
+            let r = Box::pin(fetch_water_origin_via_hub(http, env, lat, lon, &geo)).await;
+            let w_ms = tw.elapsed().as_millis() as u64;
+            tracker.finish("water_origin", true, Some(w_ms));
+            (w_ms, r)
         }),
     );
 
@@ -485,6 +959,8 @@ where
     timings.insert("amenities".into(), json!(amen_res.0));
     timings.insert("hazards".into(), json!(haz_res.0));
     timings.insert("environment".into(), json!(env_res.0));
+    timings.insert("waterOrigin".into(), json!(water_origin_res.0));
+    let water_origin_opt = water_origin_res.1;
 
     let mut facts = match facts_res.1 {
         Ok(fo) => {
@@ -494,7 +970,7 @@ where
         }
         Err(e) => {
             warnings.push(format!("facts: {}", sanitize_user_warning(&e.to_string())));
-            opts.given_facts.unwrap_or_else(|| json!({}))
+            facts_given_facts.unwrap_or_else(|| json!({}))
         }
     };
 
@@ -925,10 +1401,17 @@ where
 
     // Fetch municipal open-data permits BEFORE Wave 3 so `run_permits_and_condition`, `insurance`,
     // `buyer_diligence`, and `ai` all see Stage-1 open-data + MGO + Shovels permits.
+    tracker.start("open_data_permits");
+    let t_open_data = Instant::now();
     let pre_open_data = Box::pin(
         crate::property::deep_research::fetch_municipal_open_data_stage1(http, env, &geo, &facts),
     )
     .await;
+    tracker.finish(
+        "open_data_permits",
+        true,
+        Some(t_open_data.elapsed().as_millis() as u64),
+    );
     if !pre_open_data.0.is_empty() || !pre_open_data.1.is_empty() {
         let now_year = chrono::Utc::now().year();
         if let Some(fobj) = facts.as_object_mut() {
@@ -975,11 +1458,10 @@ where
         }
     }
 
-    on_progress("Calculating insurance shock, system CapEx, valuation & Feng Shui…");
-
     // Wave 3: 50-State Permits/Zoning + Condition CapEx, Insurance Shock, Valuation, Feng Shui & Drive Times
     let (cond_res, fs_res, acc_res, rental_res) = tokio::join!(
         Box::pin(async {
+            tracker.start("permits_condition");
             let tc = Instant::now();
             let r = Box::pin(run_permits_and_condition(
                 http,
@@ -991,12 +1473,15 @@ where
                 rooftop_opt.as_ref(),
             ))
             .await;
-            (tc.elapsed().as_millis() as u64, r)
+            let c_ms = tc.elapsed().as_millis() as u64;
+            tracker.finish("permits_condition", r.is_ok(), Some(c_ms));
+            (c_ms, r)
         }),
         Box::pin(async {
             if !fengshui_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("fengshui");
             let tfs = Instant::now();
             let r = Box::pin(run_fengshui_full(
                 http,
@@ -1007,12 +1492,15 @@ where
                 market_data_opt,
             ))
             .await;
-            (tfs.elapsed().as_millis() as u64, r)
+            let fs_ms = tfs.elapsed().as_millis() as u64;
+            tracker.finish("fengshui", r.is_ok(), Some(fs_ms));
+            (fs_ms, r)
         }),
         Box::pin(async {
             if !livability_on {
                 return (0, Ok(ModuleOutput::new(Value::Null)));
             }
+            tracker.start("drive_times");
             let tac = Instant::now();
             let r = Box::pin(run_access_with_env_and_hub(
                 http,
@@ -1026,14 +1514,20 @@ where
                 city_hall.as_ref(),
             ))
             .await;
-            (tac.elapsed().as_millis() as u64, r)
+            let ac_ms = tac.elapsed().as_millis() as u64;
+            tracker.finish("drive_times", r.is_ok(), Some(ac_ms));
+            (ac_ms, r)
         }),
         Box::pin(async {
             let tr = Instant::now();
             let r: Option<RentalResearchData> = if let Some(st) = app_state {
-                st.hooks
+                tracker.start("rental_market");
+                let res = st
+                    .hooks
                     .research_rental_market(st, &opts.address, &geo, &facts)
-                    .await
+                    .await;
+                tracker.finish("rental_market", true, Some(tr.elapsed().as_millis() as u64));
+                res
             } else {
                 None
             };
@@ -1087,6 +1581,7 @@ where
         .pointer("/estimate/value")
         .and_then(|v| v.as_i64());
 
+    tracker.start("insurance");
     let tins = Instant::now();
     let ins_out = Box::pin(run_insurance_with_fire_protection(
         http,
@@ -1100,17 +1595,23 @@ where
         est_market_usd,
     ))
     .await;
-    timings.insert("insurance".into(), json!(tins.elapsed().as_millis() as u64));
+    let ins_ms = tins.elapsed().as_millis() as u64;
+    timings.insert("insurance".into(), json!(ins_ms));
+    tracker.finish("insurance", true, Some(ins_ms));
 
     let val_out = if valuation_on {
-        run_valuation_with_rental(
+        tracker.start("valuation");
+        let tv_final = Instant::now();
+        let out = run_valuation_with_rental(
             &facts,
             market_data_opt.unwrap_or(&empty_obj),
             &geo,
             Some(&ins_out.data),
             cond_data_opt,
             rental_research.as_ref(),
-        )
+        );
+        tracker.finish("valuation", true, Some(tv_final.elapsed().as_millis() as u64));
+        out
     } else {
         ModuleOutput::new(Value::Null)
     };
@@ -1191,6 +1692,36 @@ where
     collect_mod("fengshui", fs_res.1);
     collect_mod("access", acc_res.1);
 
+    if let Some(ref wo_val) = water_origin_opt {
+        if let Some(hz_data) = modules
+            .get_mut("hazards")
+            .and_then(|h| h.get_mut("data"))
+            .and_then(Value::as_object_mut)
+        {
+            hz_data.insert("waterOrigin".into(), wo_val.clone());
+        }
+        if let Some(wo_srcs) = wo_val.get("sources").and_then(Value::as_array) {
+            for s in wo_srcs {
+                let Some(name) = s
+                    .get("name")
+                    .or_else(|| s.get("sourceName"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                else {
+                    continue;
+                };
+                let url = s
+                    .get("url")
+                    .or_else(|| s.get("sourceUrl"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                sources.push(SourceItem::new(name, url));
+            }
+        }
+    }
+
     backfill_facts_schools(
         &mut facts,
         modules.get("civic").and_then(|c| c.get("data")),
@@ -1261,8 +1792,13 @@ where
 
     let df = build_decision_factors(&report, nasa_sun_hours);
     report["decisionFactors"] = df;
+    if let Some(wo_val) = water_origin_opt {
+        report["waterOrigin"] = wo_val;
+    }
 
     if diligence_on {
+        tracker.start("diligence");
+        let t_dil = Instant::now();
         let bd_out = Box::pin(crate::modules::buyer_diligence::run_buyer_diligence_and_hoa(
             http, env, &report,
         ))
@@ -1278,12 +1814,13 @@ where
                 }
             }
         }
+        tracker.finish("diligence", true, Some(t_dil.elapsed().as_millis() as u64));
     } else {
         report["hoaProfile"] = Value::Null;
         report["buyerDiligence"] = Value::Null;
     }
 
-    on_progress("Researching public permits, violations, HOA filings & disclosures…");
+    tracker.start("deep_research");
     let t_deep = Instant::now();
     let mls_data = report
         .pointer("/modules/mls/data")
@@ -1326,16 +1863,17 @@ where
             }
         }
     }
+    let deep_ms = t_deep.elapsed().as_millis() as u64;
     if let Some(tmap) = report
         .pointer_mut("/meta/timingsMs")
         .and_then(|v| v.as_object_mut())
     {
-        tmap.insert(
-            "deepResearch".into(),
-            json!(t_deep.elapsed().as_millis() as u64),
-        );
+        tmap.insert("deepResearch".into(), json!(deep_ms));
     }
+    tracker.finish("deep_research", true, Some(deep_ms));
 
+    tracker.start("remodel");
+    let t_rem = Instant::now();
     let rem_out =
         Box::pin(crate::modules::remodel_rebuild::run_remodel_and_rebuild(http, env, &report))
             .await;
@@ -1355,6 +1893,7 @@ where
             }
         }
     }
+    tracker.finish("remodel", true, Some(t_rem.elapsed().as_millis() as u64));
 
     crate::modules::insurance_quotes::ensure_insurance_quotes_on_report(&mut report);
 
@@ -1366,6 +1905,8 @@ where
     let solar_enabled = hub_snap.is_extension_enabled("solar_potential");
     let liq_stress_enabled = valuation_on && hub_snap.is_extension_enabled("market_liquidity_stress");
 
+    tracker.start("title_living");
+    let t_tl = Instant::now();
     let (tlr_out, bli_out, solar_preview_opt, live_pmms_opt) = tokio::join!(
         Box::pin(crate::modules::title_legal_radar::run_title_legal_radar(
             http, env, &report
@@ -1391,6 +1932,7 @@ where
                 .flatten()
         }),
     );
+    tracker.finish("title_living", true, Some(t_tl.elapsed().as_millis() as u64));
 
     if liq_stress_enabled {
         if let Some(stress_val) =
@@ -1465,6 +2007,35 @@ where
         report["sources"] = json!(dedupe_sources(combined_srcs));
     }
 
+    tracker.start("assembly");
+    let t_asm = Instant::now();
+
+    let ri_out = if let Some(ref ov) = rental_overrides {
+        crate::web::render::apply_renter_overrides_to_report(&mut report, ov)
+    } else {
+        let out = crate::modules::renter_intel::build_renter_intel_deterministic(&report, None);
+        let clean_warns = sanitize_user_warnings(&out.warnings);
+        if let Some(mobj) = report.get_mut("modules").and_then(Value::as_object_mut) {
+            mobj.insert(
+                "renterIntel".into(),
+                json!({
+                    "data": out.data.clone(),
+                    "warnings": clean_warns,
+                }),
+            );
+        }
+        report["renterIntel"] = out.data.clone();
+        out
+    };
+    if !ri_out.sources.is_empty() {
+        let mut combined_srcs: Vec<SourceItem> = report
+            .get("sources")
+            .and_then(|v| serde_json::from_value::<Vec<SourceItem>>(v.clone()).ok())
+            .unwrap_or_default();
+        combined_srcs.extend(ri_out.sources);
+        report["sources"] = json!(dedupe_sources(combined_srcs));
+    }
+
     report["summary"] = summarize_report(&report);
     apply_native_translations(&mut report, None, true);
     report["factors"] = crate::scoring::factors::HomeFactors::from_report(&report).to_report_json();
@@ -1474,6 +2045,23 @@ where
 
     if let Some(st) = app_state {
         st.hooks.enrich_report(&mut report, http, env).await;
+        if let Some(ref ov) = rental_overrides {
+            crate::web::render::apply_renter_overrides_to_report(&mut report, ov);
+        } else {
+            let out =
+                crate::modules::renter_intel::build_renter_intel_deterministic(&report, None);
+            let clean_warns = sanitize_user_warnings(&out.warnings);
+            if let Some(mobj) = report.get_mut("modules").and_then(Value::as_object_mut) {
+                mobj.insert(
+                    "renterIntel".into(),
+                    json!({
+                        "data": out.data.clone(),
+                        "warnings": clean_warns,
+                    }),
+                );
+            }
+            report["renterIntel"] = out.data;
+        }
         report["summary"] = summarize_report(&report);
     }
 
@@ -1517,16 +2105,18 @@ where
     }
     crate::ai::slides::ensure_walkthrough_slides_on_report(&mut report);
     crate::shared::round_geojson_coordinates_6dec(&mut report);
+    tracker.finish("assembly", true, Some(t_asm.elapsed().as_millis() as u64));
 
     // Emit deterministic snapshot immediately so web users view the full interactive report right away!
+    tracker.mark_deterministic_ready(will_run_ai);
     on_deterministic_ready(report.clone()).await;
 
     if will_run_ai {
-        on_progress("Synthesizing AI analyst insights…");
+        tracker.start("ai_analyst");
         let tai = Instant::now();
         let llm_cache = DbLlmCache(db.clone());
         let ai_prompts = db.load_ai_prompt_settings().await;
-        match run_ai_analyst_with_prompt(
+        let ai_ok = match run_ai_analyst_with_prompt(
             http,
             env,
             Some(db),
@@ -1553,6 +2143,7 @@ where
                         warr.push(json!(format!("ai: {w}")));
                     }
                 }
+                true
             }
             Err(e) => {
                 if let Some(warr) = report.get_mut("warnings").and_then(|v| v.as_array_mut()) {
@@ -1560,8 +2151,10 @@ where
                         "ai-analyst failed: {e}"
                     ))));
                 }
+                false
             }
-        }
+        };
+        tracker.finish("ai_analyst", ai_ok, Some(tai.elapsed().as_millis() as u64));
         report["meta"]["aiPending"] = json!(false);
         report["meta"]["elapsedMs"] = json!(t0.elapsed().as_millis() as u64);
     }
@@ -2443,6 +3036,49 @@ pub struct JobSnapshot {
     pub ready: bool,
     pub done: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub progress_pct: u8,
+    #[serde(default)]
+    pub completed_stages: u16,
+    #[serde(default)]
+    pub total_stages: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_stages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<JobStageStatus>,
+    #[serde(default)]
+    pub seq: u64,
+}
+
+impl JobSnapshot {
+    pub fn from_build_queue_job(qjob: BuildQueueJobView, raw_slug_override: Option<String>) -> Self {
+        let ready = qjob.ready;
+        let done = qjob.done;
+        let error = if qjob.error.is_some() || qjob.status == "failed" {
+            qjob.error.or_else(|| Some("Build failed".to_string()))
+        } else {
+            None
+        };
+        let raw_slug = raw_slug_override
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| qjob.slug.clone());
+        Self {
+            id: qjob.id.unwrap_or_else(|| qjob.slug.clone()),
+            address: qjob.address,
+            slug: qjob.slug,
+            raw_slug,
+            step: qjob.step,
+            ready,
+            done: done || error.is_some(),
+            error,
+            progress_pct: qjob.progress_pct,
+            completed_stages: qjob.completed_stages,
+            total_stages: qjob.total_stages,
+            active_stages: qjob.active_stages,
+            stages: qjob.stages,
+            seq: qjob.seq,
+        }
+    }
 }
 
 pub struct ActiveJobHandle {
@@ -2471,6 +3107,54 @@ pub struct AwaitReportOptions {
     pub wait_for_ai: bool,
     pub refresh: bool,
     pub data_dir: Option<PathBuf>,
+}
+
+fn spawn_build_progress_flusher(
+    db_flush: DbStore,
+    flush_slug: String,
+    flush_jid: String,
+    worker_id: &'static str,
+    mut progress_rx: tokio::sync::watch::Receiver<String>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_payload = String::new();
+        let mut hb = tokio::time::interval(Duration::from_secs(15));
+        hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        hb.tick().await; // consume immediate first tick
+        loop {
+            tokio::select! {
+                changed = progress_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let next = progress_rx.borrow_and_update().clone();
+                    if !next.is_empty() && next != last_payload {
+                        last_payload = next;
+                        let _ = db_flush
+                            .update_build_queue_progress(
+                                &flush_slug,
+                                Some(&flush_jid),
+                                Some(worker_id),
+                                &last_payload,
+                            )
+                            .await;
+                    }
+                }
+                _ = hb.tick() => {
+                    if !last_payload.is_empty() {
+                        let _ = db_flush
+                            .update_build_queue_progress(
+                                &flush_slug,
+                                Some(&flush_jid),
+                                Some(worker_id),
+                                &last_payload,
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
+    })
 }
 
 #[derive(Clone)]
@@ -2626,33 +3310,25 @@ impl ReportJobManager {
                     ready: true,
                     done: !ai_pend,
                     error: None,
+                    progress_pct: if ai_pend { 98 } else { 100 },
+                    completed_stages: qjob.total_stages,
+                    total_stages: qjob.total_stages,
+                    active_stages: if ai_pend {
+                        vec!["AI analyst insights".to_string()]
+                    } else {
+                        Vec::new()
+                    },
+                    stages: qjob.stages,
+                    seq: qjob.seq.saturating_add(1),
                 });
             }
 
             if qjob.error.is_some() || qjob.status == "failed" {
-                return Some(JobSnapshot {
-                    id: qjob.id.unwrap_or_else(|| qjob.slug.clone()),
-                    address: qjob.address,
-                    slug: qjob.slug.clone(),
-                    raw_slug: qjob.slug,
-                    step: qjob.step,
-                    ready: false,
-                    done: true,
-                    error: qjob.error.or_else(|| Some("Build failed".to_string())),
-                });
+                return Some(JobSnapshot::from_build_queue_job(qjob, None));
             }
 
             if qjob.status == "building" || qjob.status == "queued" || qjob.status == "ai_pending" {
-                return Some(JobSnapshot {
-                    id: qjob.id.unwrap_or_else(|| qjob.slug.clone()),
-                    address: qjob.address,
-                    slug: qjob.slug.clone(),
-                    raw_slug: qjob.slug,
-                    step: qjob.step,
-                    ready: false,
-                    done: false,
-                    error: None,
-                });
+                return Some(JobSnapshot::from_build_queue_job(qjob, None));
             }
         }
 
@@ -2683,6 +3359,16 @@ impl ReportJobManager {
                 ready: true,
                 done: !ai_pend,
                 error: None,
+                progress_pct: if ai_pend { 98 } else { 100 },
+                completed_stages: 0,
+                total_stages: 0,
+                active_stages: if ai_pend {
+                    vec!["AI analyst insights".to_string()]
+                } else {
+                    Vec::new()
+                },
+                stages: Vec::new(),
+                seq: 1,
             });
         }
 
@@ -2793,15 +3479,30 @@ impl ReportJobManager {
         let job_id = job_id_hint
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string()[..12].to_string());
+        let pre_geo_matched = pre_geocoded
+            .as_ref()
+            .and_then(|g| g.data.get("matched").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        let initial_step = if pre_geo_matched {
+            "Starting property data modules…".to_string()
+        } else {
+            "Verifying street address & parcel location…".to_string()
+        };
         let initial = JobSnapshot {
             id: job_id.clone(),
             address: address.clone(),
             slug: slug.clone(),
             raw_slug: raw_slug.clone(),
-            step: "Verifying street address & parcel location…".to_string(),
+            step: initial_step.clone(),
             ready: false,
             done: false,
             error: None,
+            progress_pct: if pre_geo_matched { 5 } else { 2 },
+            completed_stages: if pre_geo_matched { 1 } else { 0 },
+            total_stages: 0,
+            active_stages: Vec::new(),
+            stages: Vec::new(),
+            seq: 1,
         };
         let handle = Arc::new(ActiveJobHandle {
             state: RwLock::new(initial),
@@ -2820,18 +3521,33 @@ impl ReportJobManager {
         let mgr = self.clone();
         let h_task = handle.clone();
         tokio::spawn(async move {
+            let worker_id = process_worker_id();
             let _ = db
-                .upsert_build_queue_job(&BuildQueueJobInput {
-                    slug: slug.clone(),
-                    address: address.clone(),
-                    job_id: Some(job_id.clone()),
-                    status: "building".to_string(),
-                    step: Some("Verifying street address & parcel location…".to_string()),
-                    ai_requested: run_ai,
-                    increment_attempts: increment_initial_attempt,
-                    last_error: None,
-                })
+                .upsert_build_queue_job_with_worker(
+                    &BuildQueueJobInput {
+                        slug: slug.clone(),
+                        address: address.clone(),
+                        job_id: Some(job_id.clone()),
+                        status: "building".to_string(),
+                        step: Some(initial_step.clone()),
+                        ai_requested: run_ai,
+                        increment_attempts: increment_initial_attempt,
+                        last_error: None,
+                    },
+                    Some(worker_id),
+                )
                 .await;
+
+            // Ordered background flusher persisting live progress (and 15s heartbeats) to
+            // `report_build_queue` so every replica behind a load balancer sees real live progress.
+            let (progress_tx, progress_rx) = tokio::sync::watch::channel(String::new());
+            let flusher_handle = spawn_build_progress_flusher(
+                db.clone(),
+                slug.clone(),
+                job_id.clone(),
+                worker_id,
+                progress_rx,
+            );
 
             let eff_http = if refresh {
                 http.with_cache_bypass(true)
@@ -2853,7 +3569,7 @@ impl ReportJobManager {
             let raw_slug_det = raw_slug.clone();
             let warm_dir_det = warm_data_dir.clone();
 
-            let res = Box::pin(build_full_report_with_hooks(
+            let res = Box::pin(build_full_report_with_tracker(
                 &eff_http,
                 &env,
                 &db,
@@ -2866,11 +3582,9 @@ impl ReportJobManager {
                     data_dir,
                 },
                 app_state.as_ref(),
-                move |step_txt| {
-                    if let Ok(mut st) = h_prog.state.write() {
-                        st.step = humanize_progress_step(step_txt);
-                    }
-                },
+                None,
+                Some(h_prog),
+                Some(progress_tx),
                 move |det_rep| {
                     let h_inner = h_det.clone();
                     let db_inner = db_det.clone();
@@ -2939,6 +3653,8 @@ impl ReportJobManager {
                             st.address = disp.clone();
                             st.ready = true;
                             st.done = !ai_pend;
+                            st.progress_pct = if ai_pend { 98 } else { 100 };
+                            st.seq = st.seq.saturating_add(1);
                             st.step = if ai_pend {
                                 "Synthesizing AI analyst insights…".to_string()
                             } else {
@@ -2954,30 +3670,36 @@ impl ReportJobManager {
                             "complete"
                         };
                         let _ = db_inner
-                            .upsert_build_queue_job(&BuildQueueJobInput {
-                                slug: c_slug.clone(),
-                                address: disp.clone(),
-                                job_id: Some(jid_inner.clone()),
-                                status: next_status.into(),
-                                step: Some(next_step.into()),
-                                ai_requested: ai_pend,
-                                increment_attempts: false,
-                                last_error: None,
-                            })
+                            .upsert_build_queue_job_with_worker(
+                                &BuildQueueJobInput {
+                                    slug: c_slug.clone(),
+                                    address: disp.clone(),
+                                    job_id: Some(jid_inner.clone()),
+                                    status: next_status.into(),
+                                    step: Some(next_step.into()),
+                                    ai_requested: ai_pend,
+                                    increment_attempts: false,
+                                    last_error: None,
+                                },
+                                Some(worker_id),
+                            )
                             .await;
                         let raw_differs_from_init = raw_slug_inner != init_slug_inner;
                         if !init_slug_inner.is_empty() && init_slug_inner != c_slug {
                             let _ = db_inner
-                                .upsert_build_queue_job(&BuildQueueJobInput {
-                                    slug: init_slug_inner,
-                                    address: disp.clone(),
-                                    job_id: Some(jid_inner.clone()),
-                                    status: "complete".into(),
-                                    step: Some("complete".into()),
-                                    ai_requested: false,
-                                    increment_attempts: false,
-                                    last_error: None,
-                                })
+                                .upsert_build_queue_job_with_worker(
+                                    &BuildQueueJobInput {
+                                        slug: init_slug_inner,
+                                        address: disp.clone(),
+                                        job_id: Some(jid_inner.clone()),
+                                        status: "complete".into(),
+                                        step: Some("complete".into()),
+                                        ai_requested: false,
+                                        increment_attempts: false,
+                                        last_error: None,
+                                    },
+                                    Some(worker_id),
+                                )
                                 .await;
                         }
                         if !raw_slug_inner.is_empty()
@@ -2985,22 +3707,29 @@ impl ReportJobManager {
                             && raw_differs_from_init
                         {
                             let _ = db_inner
-                                .upsert_build_queue_job(&BuildQueueJobInput {
-                                    slug: raw_slug_inner,
-                                    address: disp,
-                                    job_id: Some(jid_inner),
-                                    status: "complete".into(),
-                                    step: Some("complete".into()),
-                                    ai_requested: false,
-                                    increment_attempts: false,
-                                    last_error: None,
-                                })
+                                .upsert_build_queue_job_with_worker(
+                                    &BuildQueueJobInput {
+                                        slug: raw_slug_inner,
+                                        address: disp,
+                                        job_id: Some(jid_inner),
+                                        status: "complete".into(),
+                                        step: Some("complete".into()),
+                                        ai_requested: false,
+                                        increment_attempts: false,
+                                        last_error: None,
+                                    },
+                                    Some(worker_id),
+                                )
                                 .await;
                         }
                     })
                 },
             ))
             .await;
+
+            // Ensure the progress flusher exits cleanly (`progress_tx` was dropped when
+            // `build_full_report_with_tracker` returned) before recording terminal state.
+            let _ = flusher_handle.await;
 
             let mut completed_slugs = vec![slug.clone(), raw_slug.clone()];
 
@@ -3018,18 +3747,22 @@ impl ReportJobManager {
                         st.error = Some(err_str.clone());
                         st.step = err_str.clone();
                         st.done = true;
+                        st.seq = st.seq.saturating_add(1);
                     }
                     let _ = db
-                        .upsert_build_queue_job(&BuildQueueJobInput {
-                            slug: slug.clone(),
-                            address: address.clone(),
-                            job_id: Some(job_id.clone()),
-                            status: "failed".into(),
-                            step: Some(err_str.clone()),
-                            ai_requested: run_ai,
-                            increment_attempts: true,
-                            last_error: Some(err_str),
-                        })
+                        .upsert_build_queue_job_with_worker(
+                            &BuildQueueJobInput {
+                                slug: slug.clone(),
+                                address: address.clone(),
+                                job_id: Some(job_id.clone()),
+                                status: "failed".into(),
+                                step: Some(err_str.clone()),
+                                ai_requested: run_ai,
+                                increment_attempts: true,
+                                last_error: Some(err_str),
+                            },
+                            Some(worker_id),
+                        )
                         .await;
                 }
                 Ok(rep) => {
@@ -3068,32 +3801,40 @@ impl ReportJobManager {
                         st.address = disp.clone();
                         st.ready = true;
                         st.done = true;
+                        st.progress_pct = 100;
+                        st.seq = st.seq.saturating_add(1);
                         st.step = "Opening your property report…".to_string();
                     }
                     let _ = db
-                        .upsert_build_queue_job(&BuildQueueJobInput {
-                            slug: final_slug.clone(),
-                            address: disp.clone(),
-                            job_id: Some(job_id.clone()),
-                            status: "complete".into(),
-                            step: Some("complete".into()),
-                            ai_requested: run_ai,
-                            increment_attempts: false,
-                            last_error: None,
-                        })
-                        .await;
-                    if !slug.is_empty() && slug != final_slug {
-                        let _ = db
-                            .upsert_build_queue_job(&BuildQueueJobInput {
-                                slug: slug.clone(),
+                        .upsert_build_queue_job_with_worker(
+                            &BuildQueueJobInput {
+                                slug: final_slug.clone(),
                                 address: disp.clone(),
                                 job_id: Some(job_id.clone()),
                                 status: "complete".into(),
                                 step: Some("complete".into()),
-                                ai_requested: false,
+                                ai_requested: run_ai,
                                 increment_attempts: false,
                                 last_error: None,
-                            })
+                            },
+                            Some(worker_id),
+                        )
+                        .await;
+                    if !slug.is_empty() && slug != final_slug {
+                        let _ = db
+                            .upsert_build_queue_job_with_worker(
+                                &BuildQueueJobInput {
+                                    slug: slug.clone(),
+                                    address: disp.clone(),
+                                    job_id: Some(job_id.clone()),
+                                    status: "complete".into(),
+                                    step: Some("complete".into()),
+                                    ai_requested: false,
+                                    increment_attempts: false,
+                                    last_error: None,
+                                },
+                                Some(worker_id),
+                            )
                             .await;
                     }
                     let _ = mgr
@@ -3106,18 +3847,22 @@ impl ReportJobManager {
                     if let Ok(mut st) = h_task.state.write() {
                         st.error = Some(msg.clone());
                         st.done = true;
+                        st.seq = st.seq.saturating_add(1);
                     }
                     let _ = db
-                        .upsert_build_queue_job(&BuildQueueJobInput {
-                            slug: slug.clone(),
-                            address: address.clone(),
-                            job_id: Some(job_id.clone()),
-                            status: "failed".into(),
-                            step: None,
-                            ai_requested: run_ai,
-                            increment_attempts: true,
-                            last_error: Some(msg),
-                        })
+                        .upsert_build_queue_job_with_worker(
+                            &BuildQueueJobInput {
+                                slug: slug.clone(),
+                                address: address.clone(),
+                                job_id: Some(job_id.clone()),
+                                status: "failed".into(),
+                                step: None,
+                                ai_requested: run_ai,
+                                increment_attempts: true,
+                                last_error: Some(msg),
+                            },
+                            Some(worker_id),
+                        )
                         .await;
                 }
             }
@@ -3169,6 +3914,12 @@ impl ReportJobManager {
             ready: true,
             done: false,
             error: None,
+            progress_pct: 98,
+            completed_stages: 0,
+            total_stages: 0,
+            active_stages: vec!["AI analyst insights".to_string()],
+            stages: Vec::new(),
+            seq: 1,
         };
         let handle = Arc::new(ActiveJobHandle {
             state: RwLock::new(initial),
@@ -3182,17 +3933,21 @@ impl ReportJobManager {
         let mgr = self.clone();
         let h_task = handle.clone();
         tokio::spawn(async move {
+            let worker_id = process_worker_id();
             let _ = db
-                .upsert_build_queue_job(&BuildQueueJobInput {
-                    slug: slug.clone(),
-                    address: disp.clone(),
-                    job_id: Some(job_id.clone()),
-                    status: "ai_pending".into(),
-                    step: Some("Synthesizing AI analyst insights…".into()),
-                    ai_requested: true,
-                    increment_attempts: true,
-                    last_error: None,
-                })
+                .upsert_build_queue_job_with_worker(
+                    &BuildQueueJobInput {
+                        slug: slug.clone(),
+                        address: disp.clone(),
+                        job_id: Some(job_id.clone()),
+                        status: "ai_pending".into(),
+                        step: Some("Synthesizing AI analyst insights…".into()),
+                        ai_requested: true,
+                        increment_attempts: true,
+                        last_error: None,
+                    },
+                    Some(worker_id),
+                )
                 .await;
 
             match complete_report_ai_only(&http, &env, &db, &slug, report.clone()).await {
@@ -3203,19 +3958,24 @@ impl ReportJobManager {
                     if let Ok(mut st) = h_task.state.write() {
                         st.ready = true;
                         st.done = true;
+                        st.progress_pct = 100;
+                        st.seq = st.seq.saturating_add(1);
                         st.step = "Opening your property report…".to_string();
                     }
                     let _ = db
-                        .upsert_build_queue_job(&BuildQueueJobInput {
-                            slug: slug.clone(),
-                            address: disp,
-                            job_id: Some(job_id.clone()),
-                            status: "complete".into(),
-                            step: Some("complete".into()),
-                            ai_requested: true,
-                            increment_attempts: false,
-                            last_error: None,
-                        })
+                        .upsert_build_queue_job_with_worker(
+                            &BuildQueueJobInput {
+                                slug: slug.clone(),
+                                address: disp,
+                                job_id: Some(job_id.clone()),
+                                status: "complete".into(),
+                                step: Some("complete".into()),
+                                ai_requested: true,
+                                increment_attempts: false,
+                                last_error: None,
+                            },
+                            Some(worker_id),
+                        )
                         .await;
                     let _ = done_rep;
                 }
@@ -3236,22 +3996,27 @@ impl ReportJobManager {
                     if let Ok(mut st) = h_task.state.write() {
                         st.ready = true;
                         st.done = true;
+                        st.progress_pct = 100;
+                        st.seq = st.seq.saturating_add(1);
                         st.step = "Opening your property report…".to_string();
                     }
                     let _ = db
-                        .upsert_build_queue_job(&BuildQueueJobInput {
-                            slug: slug.clone(),
-                            address: disp,
-                            job_id: Some(job_id.clone()),
-                            status: "complete".into(),
-                            step: Some("complete".into()),
-                            ai_requested: true,
-                            increment_attempts: false,
-                            last_error: Some(crate::guardrails::sanitize_persisted_error(
-                                &e.to_string(),
-                                500,
-                            )),
-                        })
+                        .upsert_build_queue_job_with_worker(
+                            &BuildQueueJobInput {
+                                slug: slug.clone(),
+                                address: disp,
+                                job_id: Some(job_id.clone()),
+                                status: "complete".into(),
+                                step: Some("complete".into()),
+                                ai_requested: true,
+                                increment_attempts: false,
+                                last_error: Some(crate::guardrails::sanitize_persisted_error(
+                                    &e.to_string(),
+                                    500,
+                                )),
+                            },
+                            Some(worker_id),
+                        )
                         .await;
                 }
             }

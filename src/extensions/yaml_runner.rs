@@ -1380,41 +1380,70 @@ pub async fn execute_live_http(
     let started = Instant::now();
     let method = reqwest::Method::from_bytes(resolved.method.as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let mut scrape_req = http
-        .scrape(&resolved.url)
-        .method(method)
-        .timeout(timeout_dur)
-        .retries(retries)
-        .max_bytes(16 * 1024 * 1024);
+    let explicit_ct = resolved
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.clone());
+    let req_body = resolved.body.as_ref().map(|b| {
+        (
+            b.clone().into_bytes(),
+            Some(explicit_ct.unwrap_or_else(|| "application/json".to_string())),
+        )
+    });
 
-    for (hk, hv) in &resolved.headers {
-        scrape_req = scrape_req.header(hk, hv);
-    }
-    if let Some(ref b) = resolved.body {
-        let explicit_ct = resolved
-            .headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            .map(|(_, v)| v.clone());
-        let ct = explicit_ct.unwrap_or_else(|| "application/json".to_string());
-        scrape_req = scrape_req.body_bytes(b.clone().into_bytes(), Some(ct));
+    // Use per-hop SSRF-safe IP-pinned fetcher (Policy::none + resolve_to_addrs) so upstream
+    // 3xx redirects or DNS rebinding cannot pivot YAML extensions onto loopback/metadata IPs.
+    let mut last_err = String::new();
+    let mut fetched_opt = None;
+    for attempt in 0..=retries {
+        match crate::shared::helpers::ssrf_safe_fetch_bytes(
+            method.clone(),
+            &resolved.url,
+            &resolved.headers,
+            req_body.clone(),
+            timeout_dur,
+            16 * 1024 * 1024,
+            5,
+            allow_loopback,
+        )
+        .await
+        {
+            Ok((status, resp_headers, _final_url, bytes)) => {
+                if (200..300).contains(&status) {
+                    fetched_opt = Some((resp_headers, bytes));
+                    break;
+                }
+                let retryable = matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504);
+                last_err = format!("HTTP {status}");
+                if !retryable || attempt >= retries {
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = e;
+                if last_err.contains("SSRF") || attempt >= retries {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200 * (attempt as u64 + 1))).await;
     }
 
-    let buffered = match scrape_req.send_buffered().await {
-        Ok(resp) => resp,
-        Err(e) => {
+    let (resp_headers, body_vec) = match fetched_opt {
+        Some(res) => res,
+        None => {
             http.record_external_http_response(&resolved.url, 0);
             return Err(anyhow!(
-                "HTTP transport error in '{}': {e}",
+                "HTTP transport error in '{}': {last_err}",
                 pkg.extension_id
             ));
         }
     };
 
-    let body_bytes = buffered.bytes();
+    let body_bytes: &[u8] = &body_vec;
     http.record_external_http_response(&resolved.url, body_bytes.len() as u64);
-    let content_type = buffered
-        .headers()
+    let content_type = resp_headers
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
@@ -2746,6 +2775,8 @@ pub fn map_json_to_envelopes(
                 fema_nri_composite_score: eval_f64(target, mapping, "fema_nri_composite_score"),
                 overall_safety_score: eval_f64(target, mapping, "overall_safety_score"),
                 highlights: Vec::new(),
+                recent_earthquakes: Vec::new(),
+                recent_earthquakes_radius_km: None,
             };
             Payload::HazardSummary(h)
         }

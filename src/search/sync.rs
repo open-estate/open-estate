@@ -930,6 +930,29 @@ fn extract_report_safety_noise_seismic_and_tags(
     }
 }
 
+/// Exact `ReportSectionKind` subset read by [`extract_listings_from_report`] (including
+/// safety/noise/seismic facets and `merge_report_shopping_json`).
+///
+/// Deliberately excludes heavy sections (`ReportSectionMarket` + `zip_market_snapshots`
+/// rehydration, `ReportSectionHouse3d`, `ReportSectionWalkthroughSlides`,
+/// `ReportSectionTranslations`, `ReportSectionDocReviews`, `ReportSectionAccess`, etc.) so
+/// background watched-ZIP sync stays O(1) heap and never triggers OOMKilled spikes.
+pub const LISTING_HARVEST_REPORT_SECTIONS: &[proto::ReportSectionKind] = &[
+    proto::ReportSectionKind::ReportSectionMeta,
+    proto::ReportSectionKind::ReportSectionSummary,
+    proto::ReportSectionKind::ReportSectionGeo,
+    proto::ReportSectionKind::ReportSectionFacts,
+    proto::ReportSectionKind::ReportSectionValuation,
+    proto::ReportSectionKind::ReportSectionCivic,
+    proto::ReportSectionKind::ReportSectionHazards,
+    proto::ReportSectionKind::ReportSectionEnvironment,
+    proto::ReportSectionKind::ReportSectionBuyerDiligence,
+    proto::ReportSectionKind::ReportSectionPropertyFeatures,
+    proto::ReportSectionKind::ReportSectionAiAnalyst,
+    proto::ReportSectionKind::ReportSectionRemodelRebuild,
+    proto::ReportSectionKind::ReportSectionSources,
+];
+
 pub fn extract_listings_from_report(report: &Value) -> Vec<ListingInput> {
     let geo = report
         .get("geo")
@@ -3510,7 +3533,9 @@ pub async fn ingest_report_into_db(
                 "Extract concise snake_case property feature tags strictly grounded in the supplied JSON facts (no invented features).",
                 serde_json::to_string(&brief).unwrap_or_default(),
                 schema,
-            );
+            )
+            .with_task("report_tagging")
+            .with_profile("extraction_fast");
             if let Ok(resp) =
                 crate::ai::llm::responses_json_with_cache(client, env, opts, Some(&cache)).await
             {
@@ -4120,11 +4145,27 @@ pub async fn sync_zip_listings_with_provider(
     let mut sources_used: Vec<String> = Vec::new();
     let mut all_items: Vec<ListingInput> = Vec::new();
 
-    // 1. Harvest any cached property reports in DB for this ZIP
+    // 1. Stream cached property reports in DB for this ZIP one slug at a time, reading only the
+    // narrow sections consumed by `extract_listings_from_report` (no `ReportSectionMarket` /
+    // `zip_market_snapshots` rehydration, no `l1_reports` pollution, O(1) peak heap).
     let report_source_label = format!("{} Reports", env.brand_name());
-    let cached_reps = db.list_cached_reports_by_zip(&clean_zip).await?;
-    for rep in &cached_reps {
-        let harvested = extract_listings_from_report(rep);
+    let max_cached_reports_per_zip: i64 = env
+        .get("SYNC_MAX_CACHED_REPORTS_PER_ZIP")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(500)
+        .clamp(1, 5_000);
+    let cached_slugs = db
+        .list_cached_report_slugs_by_zip(&clean_zip, Some(max_cached_reports_per_zip))
+        .await?;
+    for slug in cached_slugs {
+        let Some(rep) = db
+            .get_cached_report_sections_value(&slug, LISTING_HARVEST_REPORT_SECTIONS)
+            .await?
+        else {
+            continue;
+        };
+        let harvested = extract_listings_from_report(&rep);
+        drop(rep);
         if !harvested.is_empty() {
             all_items.extend(harvested);
             if !sources_used.iter().any(|s| s == &report_source_label) {

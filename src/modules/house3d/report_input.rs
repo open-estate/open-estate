@@ -141,26 +141,33 @@ pub fn scene_input_from_report(report: &Value) -> Option<SceneInput> {
     }
 
     if diagram_ok {
+        // Modern reports (`geometryVersion` present) explicitly list true on-lot accessory
+        // structures in `house.additionalStructures`; buildings left in `diagram.buildings`
+        // (including carved townhome remainders and sibling complex buildings on a shared
+        // master lot) must stay `Role::Neighbor`, never promoted to `Role::Accessory`.
+        let has_geom_ver = house
+            .and_then(|h| h.get("geometryVersion"))
+            .and_then(Value::as_i64)
+            .is_some();
         if let Some(arr) = diagram
             .and_then(|d| d.get("buildings"))
             .and_then(Value::as_array)
         {
             for r in arr {
                 if let Some(ring) = local_ring(Some(r)) {
-                    // Same rule as the report maps: an unlabelled structure whose centre lies
-                    // inside the parcel belongs to this home (garage, ADU, shed).
                     let c = ring_centroid(&ring);
-                    let on_lot = lot
-                        .as_ref()
-                        .map(|l| {
-                            super::scene::point_in_ring(c.0, c.1, l)
-                                && ring_area_signed(&ring).abs() >= 5.5
-                        })
-                        .unwrap_or(false);
+                    let on_lot_legacy = !has_geom_ver
+                        && lot
+                            .as_ref()
+                            .map(|l| {
+                                super::scene::point_in_ring(c.0, c.1, l)
+                                    && ring_area_signed(&ring).abs() >= 5.5
+                            })
+                            .unwrap_or(false);
                     push_unique(
                         &mut buildings,
                         ring,
-                        if on_lot {
+                        if on_lot_legacy {
                             Role::Accessory
                         } else {
                             Role::Neighbor
@@ -327,5 +334,44 @@ mod tests {
 
         cb["geo"] = json!({});
         assert!(scene_input_from_report(&cb).is_none());
+    }
+
+    #[test]
+    fn modern_report_keeps_diagram_buildings_inside_shared_lot_as_neighbors() {
+        let mut rep = crate::test_synth::synth_report_primary();
+        // Give the report a modern `geometryVersion` and place an on-lot sibling complex building in `diagram.buildings`.
+        rep["modules"]["fengshui"]["data"]["house"]["geometryVersion"] = json!(5);
+        rep["modules"]["fengshui"]["data"]["house"]["additionalStructures"] = json!([]);
+        rep["modules"]["fengshui"]["data"]["diagram"]["additional"] = json!([]);
+        rep["modules"]["fengshui"]["data"]["diagram"]["lot"] = json!([
+            [-30.0, -30.0],
+            [30.0, -30.0],
+            [30.0, 30.0],
+            [-30.0, 30.0],
+            [-30.0, -30.0]
+        ]);
+        rep["modules"]["fengshui"]["data"]["diagram"]["buildings"] = json!([[
+            [12.0, 12.0],
+            [24.0, 12.0],
+            [24.0, 24.0],
+            [12.0, 24.0],
+            [12.0, 12.0]
+        ]]);
+        let inp = scene_input_from_report(&rep).unwrap();
+        assert_eq!(
+            inp.buildings
+                .iter()
+                .filter(|b| b.role == Role::Accessory)
+                .count(),
+            0,
+            "sibling complex building in diagram.buildings must NOT be promoted to Role::Accessory on modern reports"
+        );
+        assert_eq!(
+            inp.buildings
+                .iter()
+                .filter(|b| b.role == Role::Neighbor)
+                .count(),
+            1
+        );
     }
 }

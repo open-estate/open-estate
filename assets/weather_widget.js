@@ -128,14 +128,17 @@
   function injectCss() {
     if (document.getElementById('oeWeatherCss')) return;
     var css = [
+      '#weather{container-type:inline-size}',
       '#weather[hidden]{display:none!important}',
+      '#weather h2{text-wrap:balance}',
       '#weather .wx-hdr-meta{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}',
       '#weather .wx-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong,var(--line));background:var(--surface-2,var(--soft));color:var(--ink2);border-radius:999px;padding:4px 10px;font:700 11.5px var(--font);cursor:pointer;transition:border-color .15s,background .15s,color .15s}',
       '#weather .wx-btn:hover:not(:disabled){border-color:var(--brand);color:var(--brand);background:var(--brandsoft)}',
+      '#weather .wx-btn:focus-visible,#weather .wx-src-chip:focus-visible{outline:2px solid var(--brand);outline-offset:2px}',
       '#weather .wx-btn:disabled{opacity:.6;cursor:wait}',
       '#weather .wx-btn.on{background:var(--brand-solid);border-color:var(--brand-solid);color:var(--chat-msg-u-fg,var(--surface))}',
       '#weather .wx-alerts{display:flex;flex-direction:column;gap:8px;margin:10px 0 12px}',
-      '#weather .wx-alert-card{border-radius:12px;padding:10px 13px;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.45}',
+      '#weather .wx-alert-card{border-radius:12px;padding:10px 13px;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.45;text-wrap:pretty}',
       '#weather .wx-alert-card.bad{background:var(--badbg);border-color:var(--bad);color:var(--ink)}',
       '#weather .wx-alert-card.watch{background:var(--watchbg);border-color:var(--watch);color:var(--ink)}',
       '#weather .wx-alert-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:800}',
@@ -155,13 +158,16 @@
       '#weather .wx-pcard{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-width:0}',
       '#weather .wx-pcard.day{background:var(--surface-2,var(--soft))}',
       '#weather .wx-pcard-top{display:flex;align-items:baseline;justify-content:space-between;gap:6px}',
-      '#weather .wx-pname{font-size:12px;font-weight:800;color:var(--ink2);line-height:1.25}',
+      '#weather .wx-pname{font-size:12px;font-weight:800;color:var(--ink2);line-height:1.25;text-wrap:balance}',
       '#weather .wx-ptemp{font-size:19px;font-weight:800;color:var(--brand);letter-spacing:-.4px;font-variant-numeric:tabular-nums;white-space:nowrap}',
-      '#weather .wx-pdesc{font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.35}',
+      '#weather .wx-pdesc{font-size:12.5px;font-weight:600;color:var(--ink);line-height:1.35;text-wrap:pretty}',
       '#weather .wx-pmeta{font-size:11.3px;color:var(--muted);line-height:1.35;margin-top:auto}',
       '#weather .wx-src-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:14px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}',
       '#weather .wx-src-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--surface-2,var(--soft));color:var(--ink2);font-weight:600;font-size:11.5px;text-decoration:none}',
-      '#weather .wx-src-chip:hover{border-color:var(--brand);color:var(--brand);background:var(--brandsoft);text-decoration:none}'
+      '#weather .wx-src-chip:hover{border-color:var(--brand);color:var(--brand);background:var(--brandsoft);text-decoration:none}',
+      '@container (max-width:540px){#weather .wx-map-bar,#weather .wx-fc-hdr{flex-direction:column;align-items:flex-start}#weather #weatherMap{height:300px}#weather .wx-periods{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}}',
+      '@media (prefers-reduced-motion:reduce){#weather .wx-btn{transition:none}}',
+      '@media (forced-colors:active){#weather .wx-btn,#weather .wx-pcard,#weather .wx-alert-card,#weather .wx-radar-ctrl,#weather .wx-src-chip{border-color:CanvasText}#weather .wx-btn.on,#weather #weatherChips .chip.on{background:Highlight;color:HighlightText;border-color:Highlight}#weather .wx-btn:focus-visible,#weather .wx-src-chip:focus-visible{outline:2px solid Highlight;outline-offset:2px}}'
     ].join('\n');
     var style = document.createElement('style');
     style.id = 'oeWeatherCss';
@@ -740,7 +746,16 @@
     } else if (st.fetching) {
       topHtml += '<div class="hint">' + escH(P('Loading live NOAA / NWS forecast, alerts & nearest observation…', '正在从 NOAA / NWS 加载实时预报、预警与观测站实况…', 'Cargando pronóstico, alertas y observación de NOAA / NWS…')) + '</div>';
     } else if (st.fetchErr) {
-      topHtml += '<div class="empty">' + escH(P('NOAA / NWS point feed unavailable right now; live regional radar map layers below remain active.', 'NOAA / NWS 站点预报暂不可用；下方实时区域雷达图层仍可正常查看。', 'Fuente puntual NOAA / NWS no disponible ahora; las capas del mapa radar siguen activas.')) + '</div>';
+      var wxDbg = Boolean(
+        (typeof window !== 'undefined' && window.OpenEstateCore && typeof window.OpenEstateCore.isDebugModeEnabled === 'function' && window.OpenEstateCore.isDebugModeEnabled()) ||
+        (typeof window !== 'undefined' && typeof window.isDebugModeEnabled === 'function' && window.isDebugModeEnabled()) ||
+        (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-debug') === '1')
+      );
+      if (wxDbg) {
+        topHtml += '<div class="empty">' + escH(P('NOAA / NWS point feed unavailable right now; live regional radar map layers below remain active.', 'NOAA / NWS 站点预报暂不可用；下方实时区域雷达图层仍可正常查看。', 'Fuente puntual NOAA / NWS no disponible ahora; las capas del mapa radar siguen activas.')) + '</div>';
+      } else {
+        topHtml += '<div class="hint">' + escH(P('Regional radar and NOAA weather overlays are active below.', '下方已加载实时区域气象雷达与 NOAA 预警图层。', 'El radar regional y las capas meteorológicas NOAA están activos abajo.')) + '</div>';
+      }
     } else {
       topHtml += '<div class="hint">' + escH(P('Regional radar and NOAA weather overlays are active below.', '下方已加载实时区域气象雷达与 NOAA 预警图层。', 'El radar regional y las capas meteorológicas NOAA están activos abajo.')) + '</div>';
     }
@@ -753,9 +768,9 @@
           ' <small>' + escH(P('click chips to toggle overlays · zoom out for CONUS', '点击标签切换图层 · 缩小可查看全美态势', 'clic para activar capas · aleje para vista nacional')) + '</small>' +
         '</div>' +
         '<div class="wx-radar-ctrl" role="group" aria-label="' + escH(P('Radar loop controls', '雷达回放控制', 'Controles de radar')) + '">' +
-          '<button type="button" class="wx-btn" id="wxRadarPrev" title="' + escH(P('Previous 5m frame', '上一帧 (-5分钟)', 'Cuadro anterior')) + '">◀</button>' +
+          '<button type="button" class="wx-btn" id="wxRadarPrev" title="' + escH(P('Previous 5m frame', '上一帧 (-5分钟)', 'Cuadro anterior')) + '" aria-label="' + escH(P('Previous 5m frame', '上一帧 (-5分钟)', 'Cuadro anterior')) + '">◀</button>' +
           '<button type="button" class="wx-btn' + (st.radarPlaying ? ' on' : '') + '" id="wxRadarPlay"></button>' +
-          '<button type="button" class="wx-btn" id="wxRadarNext" title="' + escH(P('Next 5m frame', '下一帧 (+5分钟)', 'Cuadro siguiente')) + '">▶</button>' +
+          '<button type="button" class="wx-btn" id="wxRadarNext" title="' + escH(P('Next 5m frame', '下一帧 (+5分钟)', 'Cuadro siguiente')) + '" aria-label="' + escH(P('Next 5m frame', '下一帧 (+5分钟)', 'Cuadro siguiente')) + '">▶</button>' +
           '<span class="wx-radar-lbl" id="wxRadarLbl"></span>' +
         '</div>';
       syncRadarUi();
@@ -838,7 +853,7 @@
     if (!isNum(lat) || !isNum(lon) || !isUsCountry(g.country) || hazardsDisabled || (!hazardsData && !wx)) {
       stopRadarLoop();
       sec.hidden = true;
-      sec.innerHTML = '';
+      sec.replaceChildren();
       if (window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.renderTocTree === 'function') {
         try { window.OpenEstateWorkspace.renderTocTree(); } catch (e) {}
       }

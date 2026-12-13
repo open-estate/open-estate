@@ -1831,12 +1831,13 @@ pub fn render_ops_dashboard_html(snapshot: &Value, brand_name: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <title>{safe_brand} — Platform Ops &amp; Telemetry</title>
 {favicon_tags}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <style>
 :root,html[data-theme="light"],html[data-ops-rt-theme="light"]{{
   color-scheme:light;
@@ -1971,12 +1972,19 @@ html[data-theme="dark"],html[data-ops-rt-theme="dark"]{{
   --shadow:0 2px 8px rgba(0,0,0,.45),0 16px 32px -18px rgba(0,0,0,.68);
 }}
 *{{box-sizing:border-box}}
-html,body{{margin:0;padding:0;max-width:100%;overflow-x:hidden;background:var(--canvas);color:var(--ink);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased}}
+html{{margin:0;padding:0;scrollbar-gutter:stable;background:var(--canvas)}}
+body{{margin:0;padding:0;max-width:100%;overflow-x:hidden;background:var(--canvas);color:var(--ink);font:0.875rem/1.5 var(--font);-webkit-font-smoothing:antialiased}}
+h1,h2,h3,.card-title{{text-wrap:balance}}
+p,li,.card-sub{{text-wrap:pretty}}
+.visually-hidden:where(:not(:focus-within,:active)){{position:absolute !important;clip-path:inset(50%) !important;overflow:hidden !important;width:1px !important;height:1px !important;margin:-1px !important;padding:0 !important;border:0 !important;white-space:nowrap !important}}
+.skip-link{{position:fixed;top:8px;left:8px;z-index:10000;padding:10px 16px;border-radius:8px;background:#0f766e;color:#fff;font-weight:700;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.35)}}
+:where(a,button,[tabindex]):focus-visible{{outline:2px solid var(--brand2);outline-offset:2px}}
 a{{color:var(--brand);text-decoration:none}}
 a:hover{{text-decoration:underline}}
 .mono{{font-family:var(--mono);font-variant-numeric:tabular-nums}}
 :where(.wrap input,.wrap select,.wrap textarea){{background:var(--input-bg);color:var(--ink);border:1px solid var(--input-bd);border-radius:8px;font-family:var(--font)}}
-:where(.wrap input,.wrap select,.wrap textarea):focus{{outline:none;border-color:var(--brand)}}
+:where(.wrap input,.wrap select,.wrap textarea):focus-visible{{outline:2px solid var(--brand);outline-offset:2px;border-color:var(--brand)}}
+:where(.wrap input,.wrap select,.wrap textarea):user-invalid{{border-color:var(--red)}}
 
 /* Command Header Shell */
 .cmd-shell{{
@@ -2140,24 +2148,38 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
 .inv-mini .k{{font-size:11px;color:var(--muted);font-weight:600}}
 .inv-mini .v{{font:800 16px/1.2 var(--mono);color:var(--ink);margin-top:2px}}
 
-.foot-note{{margin-top:18px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}}
+.foot-note{{max-width:1400px;margin:0 auto;padding:0 20px 36px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}}
+.cmd-nav{{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}}
+@media (prefers-reduced-motion: reduce){{
+  .led-dot{{animation:none}}
+  .cmd-btn,.lang-sw button,.meter-fill,.conn-card,.act-btn{{transition:none}}
+}}
+@media (forced-colors: active){{
+  .skip-link{{background:Canvas;color:LinkText;border:2px solid ButtonText}}
+  .card,.kpi-card,.conn-card,.tbl-wrap{{border:1px solid CanvasText}}
+  .cmd-btn.active,.cmd-btn.primary,.lang-sw button.on,.conn-filters button.on{{border:2px solid Highlight}}
+  :where(a,button,input,select,textarea,[tabindex]):focus-visible{{outline:2px solid Highlight;outline-offset:2px}}
+}}
 </style>
 </head>
 <body>
+<a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
 <header class="cmd-shell">
   <div class="cmd-inner">
     <div class="cmd-top">
       <div class="brand-group">
         <a class="logo-link" href="/">{logo_svg}<span>{brand_wordmark}</span></a>
         <span class="ops-tag" data-i18n="opsTag">OPS TELEMETRY</span>
-        <span id="healthBadge" class="status-led {status_class}"><span class="led-dot"></span><span id="healthBadgeText">{status_label}</span></span>
+        <span id="healthBadge" class="status-led {status_class}"><span class="led-dot" aria-hidden="true"></span><span id="healthBadgeText">{status_label}</span></span>
       </div>
       <div class="cmd-actions">
-        <a class="cmd-btn" href="/" data-i18n="backHome">← Back to {safe_brand}</a>
-        <a class="cmd-btn" href="/deal-room" data-i18n="dealRoom">Deal Room</a>
-        <a class="cmd-btn" href="/admin">Admin Console</a>
+        <nav class="cmd-nav" aria-label="Primary">
+          <a class="cmd-btn" href="/" data-i18n="backHome">← Back to {safe_brand}</a>
+          <a class="cmd-btn" href="/deal-room" data-i18n="dealRoom">Deal Room</a>
+          <a class="cmd-btn" href="/admin">Admin Console</a>
+        </nav>
         <button type="button" id="autoRefreshBtn" class="cmd-btn active" aria-pressed="true">
-          <span class="led-dot"></span><span id="autoRefreshLabel">Auto-Refresh (5s)</span>
+          <span class="led-dot" aria-hidden="true"></span><span id="autoRefreshLabel">Auto-Refresh (5s)</span>
         </button>
         <button type="button" id="refreshNowBtn" class="cmd-btn primary" data-i18n="refreshNow">Refresh Now</button>
         <div class="lang-sw" id="langSwitch" role="group" aria-label="Language">
@@ -2180,7 +2202,8 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
   </div>
 </header>
 
-<main class="wrap">
+<main id="main-content" class="wrap" tabindex="-1">
+  <h1 class="visually-hidden">{safe_brand} Platform Ops &amp; Telemetry</h1>
   <section class="kpi-grid" aria-label="Platform KPIs">
     <div class="kpi-card">
       <div class="kpi-lbl" data-i18n="kpiReq">HTTP Requests</div>
@@ -2293,17 +2316,17 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
           <p class="card-sub" data-i18n="routeTblSub">Traffic volume, HTTP 4xx/5xx errors &amp; percentile latencies</p>
         </div>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Per-route latency breakdown" tabindex="0">
         <table class="ops-tbl">
           <thead>
             <tr>
-              <th data-i18n="thRoute">Route Bucket</th>
-              <th data-i18n="thReq">Req</th>
-              <th data-i18n="thErr">Err</th>
-              <th data-i18n="thMean">Mean</th>
-              <th data-i18n="thP50">P50</th>
-              <th data-i18n="thP95">P95</th>
-              <th data-i18n="thMax">Max</th>
+              <th scope="col" data-i18n="thRoute">Route Bucket</th>
+              <th scope="col" data-i18n="thReq">Req</th>
+              <th scope="col" data-i18n="thErr">Err</th>
+              <th scope="col" data-i18n="thMean">Mean</th>
+              <th scope="col" data-i18n="thP50">P50</th>
+              <th scope="col" data-i18n="thP95">P95</th>
+              <th scope="col" data-i18n="thMax">Max</th>
             </tr>
           </thead>
           <tbody id="routeTableBody">{ssr_routes}</tbody>
@@ -2318,15 +2341,15 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
           <p class="card-sub" data-i18n="eventsSub">Query strings, cookies, tokens &amp; IPs are stripped at ingestion</p>
         </div>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Recent request events" tabindex="0">
         <table class="ops-tbl">
           <thead>
             <tr>
-              <th data-i18n="thTime">Time</th>
-              <th data-i18n="thMethod">Method</th>
-              <th data-i18n="thPath">Sanitized Path</th>
-              <th data-i18n="thStatus">Status</th>
-              <th data-i18n="thDur">Latency</th>
+              <th scope="col" data-i18n="thTime">Time</th>
+              <th scope="col" data-i18n="thMethod">Method</th>
+              <th scope="col" data-i18n="thPath">Sanitized Path</th>
+              <th scope="col" data-i18n="thStatus">Status</th>
+              <th scope="col" data-i18n="thDur">Latency</th>
             </tr>
           </thead>
           <tbody id="eventsTableBody"></tbody>
@@ -2342,16 +2365,16 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
         <p class="card-sub" data-i18n="recentReportsSub">Jump directly into any cached property report or its Buyer Command Center</p>
       </div>
     </div>
-    <div class="tbl-wrap">
+    <div class="tbl-wrap" role="region" aria-label="Recent cached property reports" tabindex="0">
       <table class="ops-tbl" id="recentReportsTable">
         <thead>
           <tr>
-            <th data-i18n="thProperty">Property Address</th>
-            <th data-i18n="thScore">Score</th>
-            <th data-i18n="thVal">Est. Value</th>
-            <th data-i18n="thAi">Synthesis</th>
-            <th data-i18n="thUpdated">Updated</th>
-            <th data-i18n="thActions">Quick Actions</th>
+            <th scope="col" data-i18n="thProperty">Property Address</th>
+            <th scope="col" data-i18n="thScore">Score</th>
+            <th scope="col" data-i18n="thVal">Est. Value</th>
+            <th scope="col" data-i18n="thAi">Synthesis</th>
+            <th scope="col" data-i18n="thUpdated">Updated</th>
+            <th scope="col" data-i18n="thActions">Quick Actions</th>
           </tr>
         </thead>
         <tbody id="recentReportsBody">{ssr_reports}</tbody>
@@ -2359,12 +2382,12 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
     </div>
     <div id="inventoryStrip" class="inv-strip"></div>
   </section>
-
-  <footer class="foot-note">
-    <span data-i18n="footerNote">{safe_brand} Platform Telemetry — Zero PII, zero credential exposure, live SQLite/MySQL observability.</span>
-    <span class="mono">GET /api/ops/telemetry</span>
-  </footer>
 </main>
+
+<footer class="foot-note">
+  <span data-i18n="footerNote">{safe_brand} Platform Telemetry — Zero PII, zero credential exposure, live SQLite/MySQL observability.</span>
+  <span class="mono">GET /api/ops/telemetry</span>
+</footer>
 
 <script id="ops-initial-data" type="application/json">{initial_json}</script>
 <script>
@@ -2740,6 +2763,7 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
   }}
 
   function renderCharts(d) {{
+    const reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const dark = isOpsDark();
     const ink = dark ? '#f1f5f9' : '#0f172a';
     const ink2 = dark ? '#cbd5e1' : '#334155';
@@ -2763,6 +2787,7 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
     const latChart = getOrCreateChart('lat', 'latencyRouteChart');
     if (latChart) {{
       latChart.setOption({{
+        animation: !reducedMotion,
         tooltip: Object.assign({{ trigger: 'axis', axisPointer: {{ type: 'shadow' }} }}, chartTip),
         legend: {{ data: ['P50', 'P95', 'Mean'], top: 0, textStyle: {{ fontSize: 11, color: legInk }} }},
         grid: {{ left: 10, right: 16, top: 34, bottom: 8, containLabel: true }},
@@ -2791,6 +2816,7 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
       const reqs = ts.length ? ts.map(p => p.requests) : [0];
       const avgs = ts.length ? ts.map(p => p.avgMs) : [0];
       trendChart.setOption({{
+        animation: !reducedMotion,
         tooltip: Object.assign({{ trigger: 'axis' }}, chartTip),
         legend: {{ data: [tr('thReq'), tr('thMean')], top: 0, textStyle: {{ fontSize: 11, color: legInk }} }},
         grid: {{ left: 10, right: 12, top: 34, bottom: 8, containLabel: true }},
@@ -2820,6 +2846,7 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
     const gaugeChart = getOrCreateChart('gauge', 'cacheGaugeChart');
     if (gaugeChart) {{
       gaugeChart.setOption({{
+        animation: !reducedMotion,
         series: [{{
           type: 'gauge',
           startAngle: 205,
@@ -2834,7 +2861,7 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
           splitLine: {{ show: false }},
           axisLabel: {{ show: false }},
           pointer: {{ show: false }},
-          detail: {{ valueAnimation: true, fontSize: 22, fontWeight: 800, fontFamily: 'JetBrains Mono, monospace', color: ink, formatter: '{{value}}%', offsetCenter: [0, '8%'] }},
+          detail: {{ valueAnimation: !reducedMotion, fontSize: 22, fontWeight: 800, fontFamily: 'JetBrains Mono, monospace', color: ink, formatter: '{{value}}%', offsetCenter: [0, '8%'] }},
           title: {{ fontSize: 11, color: muted, offsetCenter: [0, '38%'] }},
           data: [{{ value: dedupPct, name: tr('tileDedup') }}]
         }}]
@@ -3119,7 +3146,6 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onScheme = () => renderCharts(latestData);
     if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onScheme);
-    else if (typeof mq.addListener === 'function') mq.addListener(onScheme);
   }}
   if (typeof MutationObserver === 'function' && document.documentElement) {{
     new MutationObserver(() => renderCharts(latestData)).observe(document.documentElement, {{
@@ -3129,6 +3155,12 @@ table.ops-tbl tr:hover td{{background:var(--tbl-hover)}}
   }}
 
   applyLang(currentLang);
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', () => renderCharts(latestData), {{ once: true }});
+  }}
+  window.addEventListener('load', () => {{
+    if (window.echarts && (!charts.lat || !charts.trend || !charts.gauge)) renderCharts(latestData);
+  }}, {{ once: true }});
   setInterval(() => {{
     if (autoRefresh && !document.hidden) refreshNow(false);
   }}, 5000);

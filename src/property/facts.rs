@@ -3242,7 +3242,10 @@ pub fn ensure_county_records_on_report(report: &mut Value) {
         return;
     }
     let geo = report.get("geo").cloned().unwrap_or(Value::Null);
-    let rooftop = report.get("rooftop").cloned();
+    let rooftop = report.get("rooftop").cloned().or_else(|| {
+        let h = report.pointer("/modules/fengshui/data/house")?;
+        (h.get("onLot").and_then(Value::as_bool) != Some(false)).then(|| h.clone())
+    });
     let hazards = report.get("hazards").cloned();
     let Some(mut facts_map) = report
         .get("facts")
@@ -3734,16 +3737,35 @@ async fn build_facts_and_mls_inner(
     ) {
         if sq > 0.0 {
             let ratio = fp_sq / sq;
-            checks.push(json!({
-                "key": "footprint",
-                "text": format!(
-                    "Mapped building footprint ≈ {} sq ft vs {} sq ft living area{}.",
-                    fp_sq.round() as i64,
-                    sq.round() as i64,
-                    if ratio < 0.75 { " — suggests a multi-story layout" } else { "" }
-                ),
-                "ok": ratio > 0.45 && ratio < 1.85,
-            }));
+            let pt_lc = merged
+                .get("propertyType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_shared_condo =
+                (pt_lc.contains("condo") || pt_lc.contains("co-op")) && ratio >= 1.85;
+            if is_shared_condo {
+                checks.push(json!({
+                    "key": "footprint",
+                    "text": format!(
+                        "Shared condominium building footprint ≈ {} sq ft (unit living area {} sq ft).",
+                        fp_sq.round() as i64,
+                        sq.round() as i64,
+                    ),
+                    "ok": true,
+                }));
+            } else {
+                checks.push(json!({
+                    "key": "footprint",
+                    "text": format!(
+                        "Mapped building footprint ≈ {} sq ft vs {} sq ft living area{}.",
+                        fp_sq.round() as i64,
+                        sq.round() as i64,
+                        if ratio < 0.75 { " — suggests a multi-story layout" } else { "" }
+                    ),
+                    "ok": ratio > 0.45 && ratio < 1.85,
+                }));
+            }
         }
     }
     if let Some(zn) = merged.get("zoningNote").and_then(|v| v.as_str()) {

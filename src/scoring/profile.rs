@@ -53,6 +53,8 @@ pub const ALLOWED_PROFILE_KEYS: &[&str] = &[
     "avoidDigits",
     "featureWishes",
     "critical",
+    "renterMode",
+    "maxMonthlyRent",
 ];
 
 fn default_down_payment_pct() -> f64 {
@@ -131,6 +133,13 @@ pub struct Profile {
     /// Dimensions where a real score under 40 caps the total below "Strong match" (plan 5.4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub critical: Vec<Dimension>,
+    /// When true, scores Cost against monthly rent / renter all-in burn instead of mortgage P&I
+    /// and localizes explanations in renter-friendly terms.
+    #[serde(default)]
+    pub renter_mode: bool,
+    /// Maximum all-in monthly rent budget (used as the renter Cost reference & budget gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_monthly_rent: Option<f64>,
 }
 
 /// Budget: a maximum price, a monthly budget, or both.
@@ -217,6 +226,8 @@ impl Default for Profile {
             avoid_digits: Vec::new(),
             feature_wishes: Vec::new(),
             critical: Vec::new(),
+            renter_mode: false,
+            max_monthly_rent: None,
         }
     }
 }
@@ -279,6 +290,9 @@ impl Profile {
         }
         if let Some(m) = self.budget.monthly {
             e.range("budget.monthly", m, 0.0, 1e7, true);
+        }
+        if let Some(r) = self.max_monthly_rent {
+            e.range("maxMonthlyRent", r, 0.0, 1e6, true);
         }
         e.range("downPaymentPct", self.down_payment_pct, 0.0, 100.0, false);
 
@@ -419,6 +433,13 @@ impl Profile {
     /// True when the screen is a must-have or a deal-breaker.
     pub fn uses_screen(&self, s: Screen) -> bool {
         self.must_haves.contains(&s) || self.deal_breakers.contains(&s)
+    }
+
+    /// Monthly rent budget used in renter mode: prefers `max_monthly_rent`, else `budget.monthly`.
+    pub fn effective_rent_budget(&self) -> Option<f64> {
+        self.max_monthly_rent
+            .or(self.budget.monthly)
+            .filter(|b| b.is_finite() && *b > 0.0)
     }
 }
 

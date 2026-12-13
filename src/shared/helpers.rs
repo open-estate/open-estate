@@ -411,11 +411,12 @@ pub fn is_public_routable_ip(ip: IpAddr) -> bool {
 
 /// Validates that `url_str` uses `https://` (or `http://` when `allow_test_loopback` is explicitly set
 /// for unit tests), carries no credentials, targets a non-internal hostname, and resolves strictly to
-/// public routable IP addresses.
-pub async fn validate_ssrf_safe_public_url(
+/// public routable IP addresses. Returns both the parsed `Url` and the verified resolved `SocketAddr`s
+/// so callers can pin DNS resolution on the HTTP client and prevent DNS rebinding.
+pub async fn validate_and_resolve_ssrf_safe_public_url(
     url_str: &str,
     allow_test_loopback: bool,
-) -> Result<Url, String> {
+) -> Result<(Url, Vec<std::net::SocketAddr>), String> {
     let parsed = Url::parse(url_str.trim()).map_err(|_| "Malformed URL".to_string())?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if allow_test_loopback {
@@ -435,8 +436,17 @@ pub async fn validate_ssrf_safe_public_url(
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "Missing URL host".to_string())?;
 
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if scheme == "http" { 80 } else { 443 });
+
     if allow_test_loopback && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
-        return Ok(parsed);
+        let ip = if host == "::1" {
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        };
+        return Ok((parsed, vec![std::net::SocketAddr::new(ip, port)]));
     }
 
     if host == "localhost"
@@ -454,10 +464,9 @@ pub async fn validate_ssrf_safe_public_url(
         if !is_public_routable_ip(ip) {
             return Err(format!("Non-public IP {ip} blocked by SSRF policy"));
         }
-        return Ok(parsed);
+        return Ok((parsed, vec![std::net::SocketAddr::new(ip, port)]));
     }
 
-    let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved = tokio::time::timeout(
         Duration::from_millis(1_800),
         tokio::net::lookup_host((host.as_str(), port)),
@@ -466,20 +475,177 @@ pub async fn validate_ssrf_safe_public_url(
     .map_err(|_| "DNS lookup timed out".to_string())?
     .map_err(|_| "DNS resolution failed".to_string())?;
 
-    let mut count = 0usize;
+    let mut addrs = Vec::new();
     for sock in resolved {
-        count += 1;
         if !is_public_routable_ip(sock.ip()) {
             return Err(format!(
                 "Host resolved to non-public IP {} (blocked by SSRF policy)",
                 sock.ip()
             ));
         }
+        addrs.push(sock);
     }
-    if count == 0 {
+    if addrs.is_empty() {
         return Err("Host resolved to zero addresses".to_string());
     }
-    Ok(parsed)
+    Ok((parsed, addrs))
+}
+
+/// Validates that `url_str` uses `https://` (or `http://` when `allow_test_loopback` is explicitly set
+/// for unit tests), carries no credentials, targets a non-internal hostname, and resolves strictly to
+/// public routable IP addresses.
+pub async fn validate_ssrf_safe_public_url(
+    url_str: &str,
+    allow_test_loopback: bool,
+) -> Result<Url, String> {
+    validate_and_resolve_ssrf_safe_public_url(url_str, allow_test_loopback)
+        .await
+        .map(|(url, _)| url)
+}
+
+/// Performs an SSRF-safe HTTP request with:
+/// - `reqwest::redirect::Policy::none()` + manual per-hop redirect validation (up to `max_redirects`),
+/// - DNS IP-pinning via `resolve_to_addrs` on EVERY hop (eliminating DNS rebinding TOCTOU),
+/// - Cross-origin stripping of sensitive headers (`Authorization`, `Cookie`, `Proxy-Authorization`),
+/// - Streaming response body cap (`max_bytes`) so oversized/bomb payloads cannot exhaust RAM.
+#[allow(clippy::too_many_arguments)]
+pub async fn ssrf_safe_fetch_bytes(
+    method: reqwest::Method,
+    url_str: &str,
+    headers: &[(String, String)],
+    body: Option<(Vec<u8>, Option<String>)>,
+    timeout: Duration,
+    max_bytes: usize,
+    max_redirects: usize,
+    allow_test_loopback: bool,
+) -> Result<(u16, reqwest::header::HeaderMap, Url, Vec<u8>), String> {
+    let mut current_url = url_str.trim().to_string();
+    let mut current_method = method;
+    let mut current_body = body;
+    let initial_origin = Url::parse(&current_url)
+        .ok()
+        .map(|u| (u.scheme().to_string(), u.host_str().unwrap_or("").to_ascii_lowercase(), u.port_or_known_default()));
+
+    for hop in 0..=max_redirects {
+        let (parsed, addrs) =
+            validate_and_resolve_ssrf_safe_public_url(&current_url, allow_test_loopback).await?;
+
+        let raw_host = parsed
+            .host_str()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let clean_host = raw_host.trim_end_matches('.');
+
+        let mut builder = reqwest::Client::builder()
+            .user_agent("OpenEstate-Property-Research/2.0 (US Residential & Commercial Due-Diligence; +https://openestate.org)")
+            .connect_timeout(Duration::from_secs(5).min(timeout))
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+
+        // Security: pin BOTH `raw_host` (e.g. `example.com.` with trailing dot) and `clean_host`
+        // so reqwest NEVER bypasses pinned SSRF-validated IPs via trailing-dot DNS rebinding.
+        if clean_host.parse::<IpAddr>().is_err() && !clean_host.is_empty() {
+            builder = builder.resolve_to_addrs(clean_host, &addrs);
+            if !raw_host.is_empty() && raw_host != clean_host {
+                builder = builder.resolve_to_addrs(raw_host, &addrs);
+            }
+        }
+
+        let client = builder
+            .build()
+            .map_err(|e| format!("Failed to build SSRF-safe HTTP client: {e}"))?;
+
+        let cur_origin = (
+            parsed.scheme().to_string(),
+            parsed.host_str().unwrap_or("").to_ascii_lowercase(),
+            parsed.port_or_known_default(),
+        );
+        let same_origin = initial_origin.as_ref().is_some_and(|o| o == &cur_origin);
+
+        let mut req = client.request(current_method.clone(), parsed.as_str());
+        for (hk, hv) in headers {
+            if !same_origin
+                && (hk.eq_ignore_ascii_case("authorization")
+                    || hk.eq_ignore_ascii_case("cookie")
+                    || hk.eq_ignore_ascii_case("proxy-authorization")
+                    || hk.eq_ignore_ascii_case("x-api-key")
+                    || hk.eq_ignore_ascii_case("api-key")
+                    || hk.eq_ignore_ascii_case("x-auth-token"))
+            {
+                continue;
+            }
+            req = req.header(hk.as_str(), hv.as_str());
+        }
+        if let Some((ref bytes, ref ct)) = current_body {
+            if let Some(ref content_type) = ct {
+                req = req.header(reqwest::header::CONTENT_TYPE, content_type.as_str());
+            }
+            req = req.body(bytes.clone());
+        }
+
+        let mut resp = req
+            .send()
+            .await
+            .map_err(|e| format!("HTTP request failed: {e}"))?;
+        let status = resp.status();
+
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if hop >= max_redirects {
+                return Err(format!("Exceeded maximum {max_redirects} redirects"));
+            }
+            let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err("Redirect response missing Location header".to_string());
+            };
+            let next_parsed = parsed
+                .join(loc)
+                .map_err(|_| "Malformed redirect Location URL".to_string())?;
+            if status == reqwest::StatusCode::SEE_OTHER
+                || ((status == reqwest::StatusCode::MOVED_PERMANENTLY
+                    || status == reqwest::StatusCode::FOUND)
+                    && current_method == reqwest::Method::POST)
+            {
+                current_method = reqwest::Method::GET;
+                current_body = None;
+            }
+            current_url = next_parsed.to_string();
+            continue;
+        }
+
+        if let Some(cl) = resp.content_length() {
+            if cl as usize > max_bytes {
+                return Err(format!(
+                    "Upstream response Content-Length ({cl} bytes) exceeds {max_bytes} byte limit"
+                ));
+            }
+        }
+
+        let resp_headers = resp.headers().clone();
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed reading response body: {e}"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(format!(
+                    "Upstream response exceeded maximum allowed {max_bytes} bytes"
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        return Ok((status.as_u16(), resp_headers, parsed, buf));
+    }
+
+    Err(format!("Exceeded maximum {max_redirects} redirects"))
 }
 
 // =================================================================================================

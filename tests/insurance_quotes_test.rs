@@ -425,7 +425,15 @@ fn solar_pv_permit_never_triggers_reroof_and_missing_hazards_never_fakes_high_co
     );
     assert_eq!(ins_out.data["roofUnderwriting"]["hasVerifiedReroofPermit"], json!(false));
     assert!(ins_out.data["roofUnderwriting"]["latestReroofPermitYear"].is_null());
-    assert_eq!(ins_out.data["roofUnderwriting"]["estimatedAgeFromYearBuilt"], json!(true));
+    assert_eq!(ins_out.data["roofUnderwriting"]["estimatedAgeFromYearBuilt"], json!(false));
+    assert!(
+        ins_out.data["roofUnderwriting"]["estimatedAgeYears"].is_null(),
+        "without concrete roof permit or roofYear, roof age must be null (unknown)"
+    );
+    assert_eq!(
+        ins_out.data["roofUnderwriting"]["verificationStatus"],
+        json!("unknown")
+    );
     assert!(
         ins_out.data["perilBreakdown"]["floodRequiredOrRecommended"]["femaZone"].is_null(),
         "missing flood data must not default femaZone to X"
@@ -444,6 +452,7 @@ fn solar_pv_permit_never_triggers_reroof_and_missing_hazards_never_fakes_high_co
     let quotes = build_insurance_quotes(&rep);
     assert_eq!(quotes["underwritingProfile"]["roofPermitVerified"], json!(false));
     assert!(quotes["underwritingProfile"]["latestReroofYear"].is_null());
+    assert!(quotes["underwritingProfile"]["roofEstimatedAgeYears"].is_null());
     assert_eq!(
         quotes["confidence"],
         json!("Medium"),
@@ -500,5 +509,42 @@ fn solar_pv_permit_never_triggers_reroof_and_missing_hazards_never_fakes_high_co
             .to_string()
             .contains("Verified recent reroof permit"),
         "actual finaled reroof permit must earn reroof credit"
+    );
+}
+
+#[test]
+fn townhome_with_whole_building_gross_sqft_never_gets_phantom_adu_allowance() {
+    let mut rep = common::synth_report_primary();
+    rep["facts"]["propertyType"] = json!("Townhouse");
+    rep["facts"]["sqft"] = json!(1319);
+    rep["facts"]["grossSqft"] = json!(3242);
+    rep["facts"]["lotSqft"] = json!(1307);
+    rep["facts"]["hasAdu"] = json!(false);
+    if let Some(br) = rep["facts"]["countyRecords"]["buildingRecord"].as_object_mut() {
+        br.insert("aduPermitted".into(), json!(false));
+        br.insert("aduSqft".into(), Value::Null);
+        br.insert("aduCount".into(), Value::Null);
+    }
+
+    let quotes = build_insurance_quotes(&rep);
+    assert_eq!(
+        quotes["coverage"]["aduAllowance"],
+        json!(0),
+        "Townhouse without confirmed ADU must not add phantom ADU allowance from whole-building grossSqft"
+    );
+    assert_eq!(quotes["coverage"]["hasAduOrDetachedStructure"], json!(false));
+
+    let ins = run_insurance_with_condition(
+        &rep["facts"],
+        &rep["modules"]["hazards"]["data"],
+        &Value::Null,
+        &rep["geo"],
+        None,
+        None,
+    );
+    assert_eq!(
+        ins.data["dwellingReconstruction"]["auxiliaryOrAduAllowanceUSD"],
+        json!(0),
+        "insurance dwellingReconstruction must not bill phantom ADU/aux allowance on attached Townhouse"
     );
 }

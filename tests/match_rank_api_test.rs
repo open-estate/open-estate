@@ -909,7 +909,7 @@ fn wave3_ui_and_report_template_markers_and_js_syntax() {
         "11 Character Features Checklist",
         "Add your tour photos",
         "/api/house/photos",
-        "In-memory only · never saved · AI guess",
+        "Private · never saved · AI estimate",
         "sideLoanType",
         "payLoanMode",
         "All cash",

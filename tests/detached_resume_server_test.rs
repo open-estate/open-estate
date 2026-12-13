@@ -495,3 +495,108 @@ async fn test_3_direct_llm_route_block_and_oversized_uri_and_oneshot() {
         Some("nosniff")
     );
 }
+
+#[tokio::test]
+async fn test_4_multireplica_job_status_returns_real_live_progress_without_looping() {
+    let srv = TestServerHandle::start(HttpDefenseShield::default()).await;
+    let client = Client::builder().no_proxy().build().expect("build client");
+
+    // Simulate Replica A building a job and flushing real live stage progress into `report_build_queue`.
+    // Replica B (this server's `job_mgr`) has NO in-memory handle for this job, so `GET /api/job/:id`
+    // must resolve from DB and return the real current stage (NEVER looping back to "Verifying street address…").
+    let remote_slug = "440-synthcohort05-st-san-jose-ca-95118";
+    let remote_addr = "440 Synthcohort05 St, San Jose, CA 95118";
+    let remote_job_id = "job-remote-replica-a";
+
+    srv.state
+        .db
+        .upsert_build_queue_job_with_worker(
+            &open_estate::db::BuildQueueJobInput {
+                slug: remote_slug.to_string(),
+                address: remote_addr.to_string(),
+                job_id: Some(remote_job_id.to_string()),
+                status: "building".to_string(),
+                step: Some("Verifying street address & parcel location…".to_string()),
+                ai_requested: false,
+                increment_attempts: true,
+                last_error: None,
+            },
+            Some("w-other-pod-replica-a"),
+        )
+        .await
+        .expect("seed remote replica build row");
+
+    let live_encoded = open_estate::shared::encode_build_queue_progress_msg(
+        7,
+        18,
+        11,
+        "dddddddrr.............",
+        "FEMA flood, earthquake & wildfire & EPA environmental, air & noise…",
+    );
+    srv.state
+        .db
+        .update_build_queue_progress(
+            remote_slug,
+            Some(remote_job_id),
+            Some("w-other-pod-replica-a"),
+            &live_encoded,
+        )
+        .await
+        .expect("persist live stage progress");
+
+    // 1. Poll `/api/job/:id` on Replica B: must return real live step, stages, seq, progressPct, and `no-store`.
+    let resp = client
+        .get(format!("{}/api/job/{remote_job_id}", srv.base_url))
+        .send()
+        .await
+        .expect("poll remote job status");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let cc = resp
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        cc.contains("no-store"),
+        "/api/job/:id must set Cache-Control: no-store, got `{cc}`"
+    );
+    let snap: Value = resp.json().await.expect("parse job status json");
+    assert_eq!(
+        snap["step"].as_str(),
+        Some("FEMA flood, earthquake & wildfire & EPA environmental, air & noise…")
+    );
+    assert_eq!(snap["completedStages"].as_u64(), Some(7));
+    assert_eq!(snap["totalStages"].as_u64(), Some(18));
+    assert_eq!(snap["seq"].as_u64(), Some(11));
+    assert!(snap["progressPct"].as_u64().unwrap_or(0) > 30);
+    assert!(
+        snap["stages"].as_array().map(|a| !a.is_empty()).unwrap_or(false),
+        "DB fallback must reconstruct live stages list"
+    );
+
+    // 2. Cross-replica deduplication: `POST /api/report/enqueue` on Replica B for the same address
+    //    must join Replica A's active job instead of spawning a duplicate build that resets step to geocode!
+    let enq = client
+        .post(format!("{}/api/report/enqueue", srv.base_url))
+        .header("Host", &srv.host_header)
+        .header("Origin", &srv.base_url)
+        .json(&json!({ "address": remote_addr, "ai": false }))
+        .send()
+        .await
+        .expect("enqueue same address on replica B");
+    assert_eq!(enq.status(), reqwest::StatusCode::ACCEPTED);
+    let enq_cc = enq
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(enq_cc.contains("no-store"));
+    let enq_json: Value = enq.json().await.expect("enqueue json");
+    assert_eq!(enq_json["jobId"].as_str(), Some(remote_job_id));
+    assert_eq!(enq_json["status"].as_str(), Some("building"));
+    assert_eq!(
+        enq_json["step"].as_str(),
+        Some("FEMA flood, earthquake & wildfire & EPA environmental, air & noise…")
+    );
+    assert_eq!(enq_json["seq"].as_u64(), Some(11));
+}

@@ -86,6 +86,7 @@ const FORBIDDEN_TOKENS = [
   'aiModel',
   'OPENAI_BASE_URL',
   'OPENAI_API_KEY',
+  'Debug: Reference Links',
   RETIRED_BRAND,
 ];
 
@@ -101,6 +102,7 @@ const STRICT_WAVE2_FORBIDDEN_TOKENS = [
   'aiModel',
   'OPENAI_BASE_URL',
   'OPENAI_API_KEY',
+  'Debug: Reference Links',
   RETIRED_BRAND,
 ];
 
@@ -551,6 +553,19 @@ async function run() {
       assert.equal(await page.locator('#cre').isVisible(), false, 'Personal OSS residential report hides #cre unless cloud/CRE data is present');
     }
 
+    // Verify #openEstateFab stays fixed/floating at the screen bottom
+    const fabCheck = await page.evaluate(() => {
+      const fab = document.getElementById('openEstateFab');
+      const cs = fab ? getComputedStyle(fab) : null;
+      const rect = fab ? fab.getBoundingClientRect() : null;
+      return {
+        position: cs ? cs.position : '',
+        bottomGap: rect ? window.innerHeight - rect.bottom : -1,
+      };
+    });
+    assert.equal(fabCheck.position, 'fixed', `#openEstateFab must be position:fixed, got ${JSON.stringify(fabCheck)}`);
+    assert(fabCheck.bottomGap >= 0 && fabCheck.bottomGap <= 48, `#openEstateFab must float at screen bottom, got ${JSON.stringify(fabCheck)}`);
+
     // AI Analyst Q&A (#chatForm via floating Open Estate drawer)
     await page.evaluate(() => window.openOpenEstateChat?.());
     await page.locator('#chatIn').waitFor({ state: 'visible', timeout: 4000 });
@@ -559,13 +574,13 @@ async function run() {
     await page.waitForFunction(
       () => {
         const msgs = [...document.querySelectorAll('#chatLog .msg.a')];
-        return msgs.length >= 2 && !msgs[msgs.length - 1].textContent.includes('Thinking with Open Estate AI');
+        return msgs.length >= 2 && !msgs[msgs.length - 1].textContent.includes('is thinking..');
       },
       null,
       { timeout: 25000 }
     );
     const lastAiMsg = await page.locator('#chatLog .msg.a').last().innerText();
-    assert(lastAiMsg.length >= 15 && !lastAiMsg.startsWith('Could not reach /api/ask'), `Unexpected /api/ask reply: "${lastAiMsg}"`);
+    assert(lastAiMsg.length >= 15 && !lastAiMsg.startsWith('Unable to reach'), `Unexpected assistant reply: "${lastAiMsg}"`);
     await page.evaluate(() => window.closeOpenEstateChat?.());
     console.log('✓ [6/9] Report interactive features (Likes, Refresh, Diligence/HOA, EN hides 风水, Docs tabs, CRE Underwriting, AI Q&A)');
 
@@ -806,14 +821,20 @@ async function run() {
       const media = document.getElementById('verdictMediaCol')?.getBoundingClientRect();
       const fl = document.getElementById('verdictFindingLine');
       const tiles = [...document.querySelectorAll('#verdictKeyTiles .verdict-tile')];
-      const checks = [...document.querySelectorAll('#verdictFlagsChecks .vcheck-row')];
+      const flagsChecksPresent = Boolean(document.getElementById('verdictFlagsChecks'));
+      const solarInLiving = Boolean(document.querySelector('#qDrawerLiving #solar'));
+      const hazardsInRisk = Boolean(document.querySelector('#risk #climateNaturalHazardChecks'));
+      const waterOriginInRisk = Boolean(document.querySelector('#risk #oeWaterOriginPanel'));
       return {
         ov,
         media,
-        findingText: (fl?.innerText || '').trim(),
+        findingLinePresent: Boolean(fl),
+        flagsChecksPresent,
         tileCount: tiles.length,
         tilesText: tiles.map((t) => t.innerText.trim()),
-        checkCount: checks.length,
+        solarInLiving,
+        hazardsInRisk,
+        waterOriginInRisk,
         qCardCount: document.querySelectorAll('#questionCardsStack .q-card').length,
         nestedDetailsInDrawers: document.querySelectorAll('#questionCardsStack .q-drawer details:not(.sec-evidence-drawer)').length,
         evidenceDrawerCount: document.querySelectorAll('#questionCardsStack .q-drawer details.sec-evidence-drawer').length,
@@ -821,10 +842,13 @@ async function run() {
       };
     });
     assert(heroBoxCheck.ov && heroBoxCheck.media && heroBoxCheck.media.left > heroBoxCheck.ov.left + 200, 'Desktop 1440x900 must display #overview beside #verdictMediaCol');
-    assert(heroBoxCheck.findingText.length >= 25, `Expected plain-language #verdictFindingLine, got "${heroBoxCheck.findingText}"`);
-    assert.equal(heroBoxCheck.tileCount, 3, 'Expected 3 real-quantity tiles in #verdictKeyTiles');
+    assert.equal(heroBoxCheck.findingLinePresent, false, 'Auto-generated #verdictFindingLine summary blurb must be absent');
+    assert.equal(heroBoxCheck.flagsChecksPresent, false, 'Flags & Public-Record Checks (#verdictFlagsChecks) must be absent from summary');
+    assert(heroBoxCheck.tileCount >= 2 && heroBoxCheck.tileCount <= 3, `Expected 2-3 real-quantity tiles in #verdictKeyTiles, got ${heroBoxCheck.tileCount}`);
     assert(heroBoxCheck.tilesText.every((t) => !/\b\d+\s*\/\s*100\b/.test(t)), 'Verdict key tiles must never show bare 0-100 composite scores');
-    assert(heroBoxCheck.checkCount >= 4, `Expected >=4 Flags & Clear Checks rows, got ${heroBoxCheck.checkCount}`);
+    assert.equal(heroBoxCheck.solarInLiving, true, 'Solar section (#solar) must be mounted inside Living drawer (#qDrawerLiving)');
+    assert.equal(heroBoxCheck.hazardsInRisk, true, 'Natural hazards checks (#climateNaturalHazardChecks) must be mounted inside #risk');
+    assert.equal(heroBoxCheck.waterOriginInRisk, true, 'Origin of Water panel (#oeWaterOriginPanel) must be mounted inside #risk');
     assert.equal(heroBoxCheck.qCardCount, 5, 'Expected 5 Buyer Question Cards on one page');
     assert.equal(heroBoxCheck.nestedDetailsInDrawers, 0, 'Zero un-flattened legacy <details> drawers allowed inside Question Card drawers');
     assert(heroBoxCheck.evidenceDrawerCount >= 4, `Expected >=4 L2b .sec-evidence-drawer blocks, got ${heroBoxCheck.evidenceDrawerCount}`);
@@ -972,7 +996,8 @@ async function run() {
     if (SECONDARY_SLUG && SECONDARY_SLUG !== PRIMARY_SLUG) {
       const secRep = await page.goto(`${BASE_URL}/r/${SECONDARY_SLUG}/`, { waitUntil: 'domcontentloaded' });
       if (secRep && secRep.status() === 200) {
-        await page.locator('#verdictFindingLine').waitFor({ state: 'visible', timeout: 5000 });
+        await page.locator('#verdictKeyTiles').waitFor({ state: 'visible', timeout: 5000 });
+        assert.equal(await page.locator('#verdictFindingLine').count(), 0, 'Secondary report must not render #verdictFindingLine');
         await page.click('#mediaTabPhotos');
         await page.locator('#heroMediaBento #photoBentoGrid').waitFor({ state: 'visible', timeout: 5000 });
         await page.click('#reportTocAside [data-toc-target="qCardCost"]');
@@ -1338,7 +1363,8 @@ async function run() {
         // Property Report Verdict-First overview check
         await dp.goto(`${BASE_URL}/r/${PRIMARY_SLUG}/`, { waitUntil: 'domcontentloaded' });
         await dp.locator('#chapterWorkspaceBar').waitFor({ state: 'visible', timeout: 8000 });
-        await dp.locator('#verdictFindingLine').waitFor({ state: 'visible', timeout: 5000 });
+        await dp.locator('#verdictKeyTiles').waitFor({ state: 'visible', timeout: 5000 });
+        assert.equal(await dp.locator('#verdictFindingLine').count(), 0, `[${dev.name}] #verdictFindingLine must be absent`);
         const repNoOverflow = await dp.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth + 2
         );

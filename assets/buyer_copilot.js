@@ -18,11 +18,26 @@
   function getClientId() {
     try {
       var k = 'openestate_client_id';
-      var v = localStorage.getItem(k);
+      var kReport = 'openestate:client_id:v1';
+      var fromPage = '';
+      if (typeof window.getBrowserClientId === 'function') {
+        try { fromPage = String(window.getBrowserClientId() || '').trim(); } catch (_e) {}
+      }
+      if (!fromPage || fromPage.length < 8) {
+        fromPage = String(localStorage.getItem(kReport) || '').trim();
+      }
+      var v = String(localStorage.getItem(k) || '').trim();
+      if (fromPage && fromPage.length >= 8) {
+        if (v !== fromPage) {
+          try { localStorage.setItem(k, fromPage); } catch (_e2) {}
+        }
+        return fromPage;
+      }
       if (!v || v.length < 8) {
         v = 'oe_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
         localStorage.setItem(k, v);
       }
+      try { localStorage.setItem(kReport, v); } catch (_e3) {}
       return v;
     } catch (_) {
       return 'oe_session_ephemeral';
@@ -81,7 +96,8 @@
   function normalizeAssistantRole(raw) {
     if (raw == null) return 'unset';
     var r = String(raw).trim().toLowerCase();
-    if (r === 'buyer' || r === 'seller' || r === 'agent') return r;
+    if (r === 'tenant' || r === 'lessee') return 'renter';
+    if (r === 'buyer' || r === 'renter' || r === 'seller' || r === 'agent') return r;
     return 'unset';
   }
 
@@ -138,6 +154,20 @@
   }
 
   function assistantBrandTitle() {
+    try {
+      if (window.__OPEN_ESTATE_BRAND__ && window.__OPEN_ESTATE_BRAND__.aiName) {
+        var an = String(window.__OPEN_ESTATE_BRAND__.aiName).trim();
+        if (an) return an;
+      }
+      var rep = readPageReport();
+      if (rep && rep.brand && rep.brand.aiName && String(rep.brand.aiName).trim()) {
+        return String(rep.brand.aiName).trim();
+      }
+      if (rep && rep.meta && rep.meta.brand && rep.meta.brand.aiName && String(rep.meta.brand.aiName).trim()) {
+        return String(rep.meta.brand.aiName).trim();
+      }
+    } catch (_) {}
+    if (window.__CLOUD_COPILOT_ENABLED__ || window.__CLOUD_CRE_ENABLED__) return brandName();
     return brandName() + ' AI';
   }
 
@@ -194,7 +224,6 @@
         window.__bcThemeMq = mq;
         var onChange = function () { syncCopilotColorScheme(); };
         if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', onChange);
-        else if (mq && typeof mq.addListener === 'function') mq.addListener(onChange);
       }
       if (typeof MutationObserver !== 'undefined' && document.documentElement) {
         var mo = new MutationObserver(function () { syncCopilotColorScheme(); });
@@ -205,6 +234,7 @@
 
   function roleModeBadgeText(role) {
     if (role === 'buyer') return L('Buyer Mode', '买家模式', 'Modo Comprador');
+    if (role === 'renter') return L('Renter Mode', '租客模式', 'Modo Inquilino');
     if (role === 'seller') return L('Seller Mode', '卖家模式', 'Modo Vendedor');
     if (role === 'agent') return L('Agent Mode', '经纪人模式', 'Modo Agente');
     return '';
@@ -212,6 +242,7 @@
 
   function roleLabelText(role) {
     if (role === 'buyer') return L('Buyer', '买家', 'Comprador');
+    if (role === 'renter') return L('Renter', '租客', 'Inquilino');
     if (role === 'seller') return L('Seller', '卖家', 'Vendedor');
     if (role === 'agent') return L('Agent', '经纪人', 'Agente');
     return L('Neutral', '中立视角', 'Neutral');
@@ -220,29 +251,36 @@
   function roleSystemPromptLabel(role) {
     if (role === 'buyer') {
       return L(
-        'Advisor Prompt: Buyer Due-Diligence Advisor',
-        '提示词：买方尽调与出价顾问',
-        'Prompt: Asesor de Debida Diligencia (Comprador)'
+        'Mode: Buyer Due-Diligence Advisor',
+        '模式：买方尽调与出价顾问',
+        'Modo: Asesor de Debida Diligencia (Comprador)'
+      );
+    }
+    if (role === 'renter') {
+      return L(
+        'Mode: Renter Fair-Rent & Lease Advisor',
+        '模式：租客比价、审约与看房顾问',
+        'Modo: Asesor de Renta y Contrato (Inquilino)'
       );
     }
     if (role === 'seller') {
       return L(
-        'Advisor Prompt: Seller Listing & Prep Advisor',
-        '提示词：卖方挂牌定价与备售顾问',
-        'Prompt: Asesor de Venta y Preparación (Vendedor)'
+        'Mode: Seller Listing & Prep Advisor',
+        '模式：卖方挂牌定价与备售顾问',
+        'Modo: Asesor de Venta y Preparación (Vendedor)'
       );
     }
     if (role === 'agent') {
       return L(
-        'Advisor Prompt: Agent & Broker Co-Pilot',
-        '提示词：持牌经纪人专业副驾',
-        'Prompt: Copiloto para Agentes y Corredores'
+        'Mode: Agent & Broker Co-Pilot',
+        '模式：持牌经纪人专业副驾',
+        'Modo: Copiloto para Agentes y Corredores'
       );
     }
     return L(
-      'Advisor Prompt: Neutral Analyst (pick a role)',
-      '提示词：中立房产分析师（请选择身份）',
-      'Prompt: Analista Neutral (elija un rol)'
+      'Mode: Neutral Analyst (pick a role)',
+      '模式：中立房产分析师（请选择身份）',
+      'Modo: Analista Neutral (elija un rol)'
     );
   }
 
@@ -268,6 +306,30 @@
           'What repair credits or inspection contingencies make sense here?',
           '结合房屋与披露情况，验房保护期与卖方维修抵扣（Credit）该如何谈判？',
           '¿Qué créditos por reparación o contingencias de inspección convienen aquí?'
+        )
+      ];
+    }
+    if (role === 'renter') {
+      return [
+        L(
+          'Is the asking rent fair vs nearby rental comps, and what is my true all-in monthly burn?',
+          '对比周边可比租约，当前要价合理吗？加上水电网和 HO-4 租客险每月真实花多少钱？',
+          '¿Es justa la renta frente a los comparables y cuál es mi gasto mensual total real?'
+        ),
+        L(
+          'What state rent-control rules, deposit caps, and landlord pre-foreclosure or code risks apply here?',
+          '这套房适用哪些限租法规与押金上限？房东是否存在法拍违约或未结市政违章风险？',
+          '¿Qué reglas de control de renta, topes de depósito y riesgos de propietario aplican aquí?'
+        ),
+        L(
+          'How are day/night noise, WFH fiber/5G, nearby construction, and A/C cooling for living here?',
+          '这里昼夜噪音、居家办公光纤/5G 信号、周边在建施工与空调制冷表现如何？',
+          '¿Cómo son el ruido diurno/nocturno, fibra/5G para WFH, obras cercanas y A/C?'
+        ),
+        L(
+          'Give me a property-specific tour checklist and a fair rent/concession negotiation script.',
+          '请根据本房实情生成实地看房核验清单，以及争取免租期或降租的沟通话术。',
+          'Deme una lista de verificación para la visita y un guión de negociación de renta.'
         )
       ];
     }
@@ -523,28 +585,33 @@
       '  --bc-code-bg:rgba(255,255,255,.12);--bc-pre-bg:#0b1120;--bc-pre-fg:#e2e8f0;',
       '  --bc-shadow:0 6px 20px rgba(0,0,0,.38);--bc-modal-shadow:0 24px 60px rgba(0,0,0,.62);',
       '}',
-      '.bc-shell{font-family:Inter,system-ui,-apple-system,sans-serif;color:var(--bc-ink);max-width:1080px;margin:0 auto}',
-      '.bc-disclaimer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:12px;padding:10px 14px;font-size:12px;color:var(--bc-muted);margin-bottom:14px}',
+      '.bc-shell{container-type:inline-size;font-family:Inter,system-ui,-apple-system,sans-serif;color:var(--bc-ink);max-width:1080px;margin:0 auto}',
+      '.bc-disclaimer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:12px;padding:10px 14px;font-size:12px;color:var(--bc-muted);margin-bottom:14px;text-wrap:pretty}',
       '.bc-hdr-left{display:flex;flex-direction:column;gap:4px;min-width:220px;flex:1}',
       '.bc-hdr-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
       '.bc-brand-ttl{font-size:13.5px;font-weight:800;color:var(--bc-brand-fg)}',
       '.bc-mode-badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:800;background:var(--bc-brandsoft);color:var(--bc-brand-fg);border:1px solid var(--bc-brand-bd)}',
+      '.bc-mode-badge.renter{background:var(--bc-team-bg);color:var(--bc-team-fg);border-color:var(--bc-team-bd)}',
       '.bc-mode-badge.seller{background:var(--bc-warn-bg);color:var(--bc-warn-fg);border-color:var(--bc-warn-bd)}',
       '.bc-mode-badge.agent{background:var(--bc-info-bg);color:var(--bc-info-fg);border-color:var(--bc-info-bd)}',
       '.bc-prompt-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:7px;font-size:11px;font-weight:700;background:var(--bc-prompt-bg);color:var(--bc-prompt-fg);border:1px solid var(--bc-prompt-bd)}',
       '.bc-role-bar{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}',
-      '.bc-role-pill{border:1px solid var(--bc-line-strong);background:var(--bc-surface);color:var(--bc-ink2);border-radius:999px;padding:5px 11px;font:700 12px Inter,sans-serif;cursor:pointer;transition:all .15s}',
+      '.bc-role-pill{border:1px solid var(--bc-line-strong);background:var(--bc-surface);color:var(--bc-ink2);border-radius:999px;padding:5px 11px;font:700 12px Inter,sans-serif;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s}',
       '.bc-role-pill:hover{border-color:var(--bc-brand-fg);color:var(--bc-brand-fg);background:var(--bc-brandsoft-2)}',
       '.bc-role-pill.act{background:var(--bc-brand);border-color:var(--bc-brand);color:#fff}',
+      '.bc-role-pill.act.renter{background:#7c3aed;border-color:#7c3aed;color:#fff}',
       '.bc-role-pill.act.seller{background:#b45309;border-color:#b45309;color:#fff}',
       '.bc-role-pill.act.agent{background:#1d4ed8;border-color:#1d4ed8;color:#fff}',
+      '.bc-tour-item{display:flex;align-items:flex-start;gap:9px;padding:8px 10px;border:1px solid var(--bc-line);border-radius:10px;background:var(--bc-surface);margin-bottom:6px;font-size:13px;line-height:1.45}',
+      '.bc-tour-item input{margin-top:3px;accent-color:#7c3aed}',
+      '.bc-script-box{background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:12px;padding:12px 14px;font-size:12.8px;line-height:1.55;white-space:pre-wrap;color:var(--bc-ink)}',
       '.bc-role-prompt-card{background:var(--bc-brandsoft-2);border:1.5px solid var(--bc-brand-bd);border-radius:14px;padding:14px 16px;margin-bottom:14px}',
       '.bc-role-prompt-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}',
       '.bc-search-card{background:var(--bc-surface);border:1px solid var(--bc-line);border-radius:16px;padding:16px 18px;box-shadow:var(--bc-shadow);position:relative}',
       '.bc-search-form{display:flex;align-items:center;gap:8px}',
-      '.bc-search-inp{flex:1;border:1.5px solid var(--bc-inp-bd);border-radius:11px;padding:11px 14px;font:500 14.5px Inter,sans-serif;color:var(--bc-ink);background:var(--bc-inp-bg);outline:none;transition:border-color .15s}',
-      '.bc-search-inp:focus{border-color:var(--bc-brand-fg);box-shadow:0 0 0 3px rgba(20,184,166,.16)}',
-      '.bc-btn{border:0;border-radius:10px;padding:10px 16px;font:700 13.5px Inter,sans-serif;cursor:pointer;transition:all .15s;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
+      '.bc-search-inp{flex:1;border:1.5px solid var(--bc-inp-bd);border-radius:11px;padding:11px 14px;font:500 14.5px Inter,sans-serif;color:var(--bc-ink);background:var(--bc-inp-bg);transition:border-color .15s}',
+      '.bc-search-inp:focus-visible{border-color:var(--bc-brand-fg);outline:2px solid var(--bc-brand-fg);outline-offset:2px}',
+      '.bc-btn{border:0;border-radius:10px;padding:10px 16px;font:700 13.5px Inter,sans-serif;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
       '.bc-btn:disabled{opacity:.55;cursor:not-allowed}',
       '.bc-btn-pri{background:var(--bc-brand);color:#fff}.bc-btn-pri:hover:not(:disabled){background:var(--bc-brand-hover)}',
       '.bc-btn-sec{background:var(--bc-soft);color:var(--bc-ink);border:1px solid var(--bc-line-strong)}.bc-btn-sec:hover:not(:disabled){background:var(--bc-elev)}',
@@ -557,27 +624,28 @@
       '.bc-err.on{display:block}',
       '.bc-prop-card{margin-top:16px;background:var(--bc-surface);border:1px solid var(--bc-line);border-radius:16px;padding:18px;box-shadow:var(--bc-shadow)}',
       '.bc-prop-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}',
-      '.bc-prop-addr{font-size:18px;font-weight:800;color:var(--bc-ink);margin:0}',
+      '.bc-prop-addr{font-size:18px;font-weight:800;color:var(--bc-ink);margin:0;text-wrap:balance}',
       '.bc-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;letter-spacing:.01em}',
       '.bc-badge-sale{background:var(--bc-ok-bg);color:var(--bc-ok-fg);border:1px solid var(--bc-ok-bd)}',
       '.bc-badge-off{background:var(--bc-warn-bg);color:var(--bc-warn-fg);border:1px solid var(--bc-warn-bd)}',
+      '.bc-badge-role-renter{background:var(--bc-team-bg);color:var(--bc-team-fg);border:1px solid var(--bc-team-bd)}',
       '.bc-facts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin-top:14px}',
       '.bc-fact-box{background:var(--bc-soft-2);border:1px solid var(--bc-line);border-radius:10px;padding:9px 11px}',
       '.bc-fact-lbl{font-size:11px;font-weight:700;color:var(--bc-subtle);text-transform:uppercase;letter-spacing:.03em}',
       '.bc-fact-val{font-size:15px;font-weight:800;color:var(--bc-ink);margin-top:2px;font-variant-numeric:tabular-nums}',
       '.bc-notice{margin-top:14px;background:var(--bc-warn-bg);border:1px solid var(--bc-warn-bd);color:var(--bc-warn-fg);padding:12px 14px;border-radius:12px;font-size:13.5px;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}',
       '.bc-menu-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;margin-top:16px}',
-      '.bc-fn-card{text-align:left;background:var(--bc-surface);border:1.5px solid var(--bc-line);border-radius:14px;padding:14px;cursor:pointer;transition:all .15s;display:flex;flex-direction:column;gap:5px}',
+      '.bc-fn-card{text-align:left;background:var(--bc-surface);border:1.5px solid var(--bc-line);border-radius:14px;padding:14px;cursor:pointer;transition:border-color .15s,background-color .15s,box-shadow .15s;display:flex;flex-direction:column;gap:5px}',
       '.bc-fn-card:hover{border-color:var(--bc-brand-fg);background:var(--bc-soft)}',
       '.bc-fn-card.act{border-color:var(--bc-brand-fg);background:var(--bc-brandsoft);box-shadow:0 3px 12px rgba(15,118,110,.16)}',
       '.bc-fn-num{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 6px;border-radius:7px;background:var(--bc-brand);color:#fff;font-size:12px;font-weight:800}',
-      '.bc-fn-title{font-size:15px;font-weight:800;color:var(--bc-ink);display:flex;align-items:center;gap:8px}',
-      '.bc-fn-sub{font-size:12.5px;color:var(--bc-muted);line-height:1.4}',
+      '.bc-fn-title{font-size:15px;font-weight:800;color:var(--bc-ink);display:flex;align-items:center;gap:8px;text-wrap:balance}',
+      '.bc-fn-sub{font-size:12.5px;color:var(--bc-muted);line-height:1.4;text-wrap:pretty}',
       '.bc-work-panel{margin-top:16px;background:var(--bc-surface);border:1px solid var(--bc-line);border-radius:16px;padding:18px;box-shadow:var(--bc-shadow)}',
       '.bc-sec-hdr{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}',
-      '.bc-sec-title{font-size:16.5px;font-weight:800;color:var(--bc-ink);margin:0}',
+      '.bc-sec-title{font-size:16.5px;font-weight:800;color:var(--bc-ink);margin:0;text-wrap:balance}',
       '.bc-chat-starters{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}',
-      '.bc-chat-chip{border:1px solid var(--bc-brand-bd);background:var(--bc-brandsoft-2);color:var(--bc-brand-fg);border-radius:999px;padding:6px 12px;font:600 12.2px Inter,sans-serif;cursor:pointer;text-align:left;transition:all .15s}',
+      '.bc-chat-chip{border:1px solid var(--bc-brand-bd);background:var(--bc-brandsoft-2);color:var(--bc-brand-fg);border-radius:999px;padding:6px 12px;font:600 12.2px Inter,sans-serif;cursor:pointer;text-align:left;transition:border-color .15s,background-color .15s}',
       '.bc-chat-chip:hover{background:var(--bc-brandsoft);border-color:var(--bc-brand-fg)}',
       '.bc-chat-log{border:1px solid var(--bc-line-strong);background:var(--bc-soft-2);border-radius:13px;padding:12px;max-height:380px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;margin-bottom:12px}',
       '.bc-chat-msg{padding:10px 13px;border-radius:12px;font-size:13.3px;line-height:1.55;max-width:92%;word-break:break-word}',
@@ -594,25 +662,26 @@
       '.bc-chat-fbtn{border:1px solid var(--bc-line-strong);background:var(--bc-surface);color:var(--bc-brand-fg);border-radius:999px;padding:4px 10px;font:600 11.8px Inter,sans-serif;cursor:pointer}',
       '.bc-chat-fbtn:hover{background:var(--bc-brandsoft);border-color:var(--bc-brand-fg)}',
       '.bc-chat-form{display:flex;gap:8px;align-items:center}',
-      '.bc-chat-inp{flex:1;border:1.5px solid var(--bc-inp-bd);border-radius:10px;padding:10px 13px;font:500 13.5px Inter,sans-serif;color:var(--bc-ink);background:var(--bc-inp-bg);outline:none}',
-      '.bc-chat-inp:focus{border-color:var(--bc-brand-fg);box-shadow:0 0 0 3px rgba(20,184,166,.14)}',
+      '.bc-chat-disclaimer{margin-top:6px;font-size:11px;line-height:1.35;color:var(--bc-subtle);text-align:center;text-wrap:pretty}',
+      '.bc-chat-inp{flex:1;border:1.5px solid var(--bc-inp-bd);border-radius:10px;padding:10px 13px;font:500 13.5px Inter,sans-serif;color:var(--bc-ink);background:var(--bc-inp-bg)}',
+      '.bc-chat-inp:focus-visible{border-color:var(--bc-brand-fg);outline:2px solid var(--bc-brand-fg);outline-offset:2px}',
       '.bc-table-wrap{overflow-x:auto;border:1px solid var(--bc-line);border-radius:12px;margin-top:10px}',
       '.bc-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}',
       '.bc-table th{background:var(--bc-soft);color:var(--bc-ink2);font-weight:700;text-align:left;padding:9px 11px;border-bottom:1px solid var(--bc-line);white-space:nowrap}',
       '.bc-table td{padding:9px 11px;border-bottom:1px solid var(--bc-line);color:var(--bc-ink);vertical-align:top}',
       '.bc-table tr:last-child td{border-bottom:0}',
       '.bc-followup-bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;padding-top:14px;border-top:1px dashed var(--bc-line-strong)}',
-      '.bc-fchip{border:1.5px solid var(--bc-brand-fg);background:var(--bc-surface);color:var(--bc-brand-fg);border-radius:999px;padding:8px 14px;font:700 13px Inter,sans-serif;cursor:pointer;transition:all .15s}',
+      '.bc-fchip{border:1.5px solid var(--bc-brand-fg);background:var(--bc-surface);color:var(--bc-brand-fg);border-radius:999px;padding:8px 14px;font:700 13px Inter,sans-serif;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s}',
       '.bc-fchip:hover,.bc-fchip.act{background:var(--bc-brand);border-color:var(--bc-brand);color:#fff}',
       '.bc-subcard{margin-top:14px;background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:13px;padding:15px}',
-      '.bc-legal-banner{display:flex;align-items:flex-start;gap:10px;background:var(--bc-ok-bg);border:1px solid var(--bc-ok-bd);color:var(--bc-ok-fg);border-radius:12px;padding:11px 14px;font-size:12.8px;line-height:1.45;margin-bottom:14px}',
+      '.bc-legal-banner{display:flex;align-items:flex-start;gap:10px;background:var(--bc-ok-bg);border:1px solid var(--bc-ok-bd);color:var(--bc-ok-fg);border-radius:12px;padding:11px 14px;font-size:12.8px;line-height:1.45;margin-bottom:14px;text-wrap:pretty}',
       '.bc-reg-bar{background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:12px;padding:11px 14px;margin-bottom:14px}',
       '.bc-reg-form{display:grid;grid-template-columns:1.2fr 1fr auto;gap:8px;align-items:center;margin-top:8px}',
       '@media(max-width:720px){.bc-reg-form{grid-template-columns:1fr}}',
       '.bc-mailto-card{background:var(--bc-soft);border:1px solid var(--bc-line-strong);border-radius:14px;padding:14px 16px;margin-bottom:14px}',
       '.bc-mailto-preview{background:var(--bc-surface);border:1px solid var(--bc-line);border-radius:10px;padding:10px 12px;font-size:12.2px;color:var(--bc-ink2);margin-top:9px;white-space:pre-wrap;max-height:175px;overflow-y:auto;line-height:1.45}',
       '.bc-disc-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 14px;padding-bottom:10px;border-bottom:1px solid var(--bc-line)}',
-      '.bc-disc-tab{border:1px solid var(--bc-line-strong);background:var(--bc-surface);color:var(--bc-ink2);border-radius:999px;padding:6px 13px;font:700 12.5px Inter,sans-serif;cursor:pointer;transition:all .15s}',
+      '.bc-disc-tab{border:1px solid var(--bc-line-strong);background:var(--bc-surface);color:var(--bc-ink2);border-radius:999px;padding:6px 13px;font:700 12.5px Inter,sans-serif;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s}',
       '.bc-disc-tab:hover{border-color:var(--bc-brand-fg);color:var(--bc-brand-fg);background:var(--bc-brandsoft-2)}',
       '.bc-disc-tab.act{background:var(--bc-brand);border-color:var(--bc-brand);color:#fff}',
       '.bc-pub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:10px;margin-top:10px}',
@@ -622,8 +691,8 @@
       '.bc-share-box{margin-top:10px;background:var(--bc-ok-bg);border:1px solid var(--bc-ok-bd);border-radius:10px;padding:10px 12px}',
       '.bc-auth-banner{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;background:var(--bc-info-bg);border:1px solid var(--bc-info-bd);color:var(--bc-info-fg);border-radius:12px;padding:12px 14px;margin-bottom:10px}',
       '.bc-dealteam-banner{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bc-team-bg);border:1px solid var(--bc-team-bd);color:var(--bc-team-fg);border-radius:12px;padding:11px 14px;margin-bottom:10px;font-size:13px;font-weight:700}',
-      '.bc-privity-box{background:var(--bc-warn-bg);border:1px solid var(--bc-warn-bd);color:var(--bc-warn-fg);border-radius:10px;padding:9px 12px;font-size:12px;line-height:1.45;margin-bottom:10px}',
-      '.bc-dropzone{border:2px dashed var(--bc-brand-bd);background:var(--bc-brandsoft-2);border-radius:14px;padding:24px 18px;text-align:center;cursor:pointer;transition:all .15s}',
+      '.bc-privity-box{background:var(--bc-warn-bg);border:1px solid var(--bc-warn-bd);color:var(--bc-warn-fg);border-radius:10px;padding:9px 12px;font-size:12px;line-height:1.45;margin-bottom:10px;text-wrap:pretty}',
+      '.bc-dropzone{border:2px dashed var(--bc-brand-bd);background:var(--bc-brandsoft-2);border-radius:14px;padding:24px 18px;text-align:center;cursor:pointer;transition:border-color .15s,background-color .15s}',
       '.bc-dropzone.drag{border-color:var(--bc-brand-fg);background:var(--bc-brandsoft)}',
       '.bc-prio-list{display:flex;flex-direction:column;gap:10px;margin-top:14px}',
       '.bc-prio-card{border:1px solid var(--bc-line);border-radius:12px;padding:13px 15px;background:var(--bc-surface)}',
@@ -646,12 +715,17 @@
       '.bc-sum-row{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px solid var(--bc-line);font-size:12.8px}',
       '.bc-sum-row:last-child{border-bottom:0}',
       '.bc-edit-link{border:0;background:none;color:var(--bc-brand-fg);font:700 11.5px Inter,sans-serif;cursor:pointer;padding:0;margin-left:6px;text-decoration:underline}',
+      ':where(.bc-btn,.bc-role-pill,.bc-fn-card,.bc-chat-chip,.bc-chat-fbtn,.bc-fchip,.bc-disc-tab,.bc-step-pill,.bc-edit-link,.bc-inp,.bc-sel,.bc-ta):focus-visible{outline:2px solid var(--bc-brand-fg);outline-offset:2px}',
       /* Frosted light wash modal in light mode, cohesive dark frosted wash in dark mode */
       '.bc-modal-backdrop{position:fixed;inset:0;background:rgba(248,250,252,.82);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);z-index:9990;display:none;align-items:flex-start;justify-content:center;overflow-y:auto;padding:28px 16px}',
       '@media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bc-modal-backdrop{background:rgba(15,23,42,.78)}}',
       'html[data-theme="dark"] .bc-modal-backdrop{background:rgba(15,23,42,.78)}',
       '.bc-modal-backdrop.on{display:flex}',
-      '.bc-modal-dialog{background:var(--bc-surface);color:var(--bc-ink);border:1px solid var(--bc-line-strong);border-radius:20px;box-shadow:var(--bc-modal-shadow);width:100%;max-width:1100px;padding:20px 22px;position:relative}'
+      '.bc-modal-dialog{background:var(--bc-surface);color:var(--bc-ink);border:1px solid var(--bc-line-strong);border-radius:20px;box-shadow:var(--bc-modal-shadow);width:100%;max-width:1100px;padding:20px 22px;position:relative}',
+      '@container (max-width:760px){.bc-offer-grid,.bc-reg-form,.bc-row2{grid-template-columns:1fr}.bc-search-form,.bc-chat-form{flex-wrap:wrap}}',
+      '@container (max-width:520px){.bc-menu-grid,.bc-pub-grid{grid-template-columns:1fr}.bc-facts-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+      '@media (prefers-reduced-motion:reduce){.bc-role-pill,.bc-search-inp,.bc-btn,.bc-fn-card,.bc-chat-chip,.bc-fchip,.bc-disc-tab,.bc-dropzone{transition:none}}',
+      '@media (forced-colors:active){.bc-search-card,.bc-prop-card,.bc-work-panel,.bc-fn-card,.bc-fact-box,.bc-subcard,.bc-pub-card,.bc-mode-box,.bc-prio-card,.bc-summary-box,.bc-modal-dialog,.bc-btn,.bc-role-pill,.bc-disc-tab,.bc-step-pill{border-color:CanvasText}.bc-btn-pri,.bc-role-pill.act,.bc-disc-tab.act,.bc-step-pill.act,.bc-fchip.act,.bc-fn-card.act{background:Highlight;color:HighlightText;border-color:Highlight}:where(.bc-search-inp,.bc-chat-inp,.bc-btn,.bc-role-pill,.bc-fn-card,.bc-chat-chip,.bc-chat-fbtn,.bc-fchip,.bc-disc-tab,.bc-step-pill,.bc-edit-link,.bc-inp,.bc-sel,.bc-ta):focus-visible{outline:2px solid Highlight;outline-offset:2px}}'
     ].join('\n');
     document.head.appendChild(st);
   }
@@ -705,11 +779,17 @@
 
   function buildModalTitleText(role) {
     var ttl = assistantBrandTitle();
-    var base = L(
-      ttl + ' — Chat, Comps, Disclosures & Offer Builder',
-      ttl + ' — 问答 · 可比估价 · 披露精读 · 出价单',
-      ttl + ' — Chat, Comparables, Divulgaciones y Oferta'
-    );
+    var base = role === 'renter'
+      ? L(
+          ttl + ' — Chat, Fair-Rent, Lease Reader & Tour Checklist',
+          ttl + ' — 问答 · 租金比价 · 租约精读 · 看房与议价',
+          ttl + ' — Chat, Renta Justa, Contrato y Lista de Visita'
+        )
+      : L(
+          ttl + ' — Chat, Comps, Disclosures & Offer Builder',
+          ttl + ' — 问答 · 可比估价 · 披露精读 · 出价单',
+          ttl + ' — Chat, Comparables, Divulgaciones y Oferta'
+        );
     var badge = roleModeBadgeText(role);
     return '✦ ' + (badge ? (base + ' · ' + badge) : base);
   }
@@ -789,7 +869,12 @@
         authorizedToDistribute: false
       },
       offerEval: null,
-      offerStep: 1
+      offerStep: 1,
+      renterFairRentRes: null,
+      renterLeaseReaderRes: null,
+      renterTourScriptRes: null,
+      renterTourChecks: {},
+      renterScriptDraft: null
     };
 
     mountEl.innerHTML = [
@@ -797,7 +882,7 @@
       '  <div class="bc-disclaimer-bar" id="bcHeaderRoleBar"></div>',
       '  <div class="bc-search-card" id="bcSearchCard">',
       '    <form class="bc-search-form" id="bcSearchForm" novalidate>',
-      '      <input type="text" class="bc-search-inp" id="bcAddrInput" autocomplete="off" placeholder="' + esc(L(
+      '      <input type="text" class="bc-search-inp" id="bcAddrInput" autocomplete="off" aria-label="' + esc(L('Property street address', '房产街道地址', 'Dirección de la propiedad')) + '" placeholder="' + esc(L(
         'Enter a US property street address (e.g., 123 Synth Main St, San Jose, CA 95112)…',
         '输入美国房产街道地址（如 123 Synth Main St, San Jose, CA 95112）…',
         'Ingrese una dirección en EE. UU. (ej. 123 Synth Main St, San Jose, CA)…'
@@ -881,12 +966,13 @@
       return [
         '<div class="bc-role-prompt-card" id="bcRolePromptCard">',
         '  <div style="font-weight:800;font-size:14px;color:var(--bc-brand-fg)">' + esc(L(
-          'Welcome! Are you a Buyer, Seller, or Agent? Select your role to load the tailored advisor prompt & tools:',
-          '欢迎！请问您是买家、卖家还是经纪人？请选择您的身份以加载专属顾问提示词与工具：',
-          '¡Bienvenido! ¿Es Comprador, Vendedor o Agente? Seleccione su rol para cargar las herramientas y el asesor adecuado:'
+          'Welcome! Are you a Buyer, Renter, Seller, or Agent? Select your role to load tailored guidance & tools:',
+          '欢迎！请问您是买家、租客、卖家还是经纪人？请选择您的身份以加载专属顾问建议与工具：',
+          '¡Bienvenido! ¿Es Comprador, Inquilino, Vendedor o Agente? Seleccione su rol para cargar las herramientas adecuadas:'
         )) + '</div>',
         '  <div class="bc-role-prompt-btns">',
         '    <button type="button" class="bc-btn bc-btn-sec" data-bc-set-role="buyer">🏠 ' + esc(L('Buyer', '我是买家', 'Comprador')) + '</button>',
+        '    <button type="button" class="bc-btn bc-btn-sec" data-bc-set-role="renter">🔑 ' + esc(L('Renter', '我是租客', 'Inquilino')) + '</button>',
         '    <button type="button" class="bc-btn bc-btn-sec" data-bc-set-role="seller">🏷️ ' + esc(L('Seller', '我是卖家', 'Vendedor')) + '</button>',
         '    <button type="button" class="bc-btn bc-btn-sec" data-bc-set-role="agent">💼 ' + esc(L('Agent', '我是经纪人', 'Agente')) + '</button>',
         '  </div>',
@@ -897,7 +983,7 @@
     function renderHeaderBar() {
       if (!hdrBarEl) return;
       var badge = roleModeBadgeText(state.role);
-      var badgeCls = 'bc-mode-badge' + (state.role === 'seller' ? ' seller' : (state.role === 'agent' ? ' agent' : ''));
+      var badgeCls = 'bc-mode-badge' + (state.role === 'renter' ? ' renter' : (state.role === 'seller' ? ' seller' : (state.role === 'agent' ? ' agent' : '')));
       var html = [
         '<div class="bc-hdr-left">',
         '  <div class="bc-hdr-title-row">',
@@ -913,7 +999,7 @@
         '</div>',
         '<div class="bc-role-bar" id="bcRolePillsBar" role="group" aria-label="' + esc(L('Select role', '选择身份', 'Seleccionar rol')) + '">'
       ];
-      ['buyer', 'seller', 'agent'].forEach(function (r) {
+      ['buyer', 'renter', 'seller', 'agent'].forEach(function (r) {
         var act = state.role === r ? (' act ' + r) : '';
         html.push(
           '<button type="button" class="bc-role-pill' + act + '" data-bc-set-role="' + r + '" aria-pressed="' + (state.role === r ? 'true' : 'false') + '">' +
@@ -971,7 +1057,7 @@
       clearTimeout(suggestTimer);
       if (q.length < 3) {
         acEl.classList.remove('on');
-        acEl.innerHTML = '';
+        acEl.replaceChildren();
         return;
       }
       suggestTimer = setTimeout(async function () {
@@ -1000,6 +1086,15 @@
           });
         } catch (_) {}
       }, 200);
+    });
+
+    inpEl.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (typeof formEl.requestSubmit === 'function') formEl.requestSubmit();
+        else formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }
     });
 
     document.addEventListener('mousedown', function (ev) {
@@ -1089,6 +1184,7 @@
       try {
         var tok = isSharingEnabled() ? readDealTeamToken() : '';
         var url = '/api/copilot/disclosures?slug=' + encodeURIComponent(state.property.slug);
+        if (state.role === 'renter') url += '&role=renter';
         if (tok) url += '&dealTeamToken=' + encodeURIComponent(tok);
         var r = await fetch(url, {
           credentials: 'same-origin',
@@ -1108,6 +1204,9 @@
         if (r.ok && j && j.ok !== false) {
           if (typeof j.sharingEnabled === 'boolean') state.sharingEnabled = j.sharingEnabled;
           state.disclosuresState = j;
+          if (j.renterLeaseReader || j.renterLeaseHabitability || j.function === 'renter_lease_habitability' || (j.data && j.data.function === 'renter_lease_habitability')) {
+            state.renterLeaseReaderRes = j.renterLeaseReader || j.renterLeaseHabitability || (j.function === 'renter_lease_habitability' ? j : j.data);
+          }
           var rawPriv = ('privateUserAnalysis' in j) ? j.privateUserAnalysis : j.data;
           state.disclosures = unwrapDisclosureAnalysis(rawPriv) || null;
           var studioSync = state.disclosures || unwrapDisclosureAnalysis(j.authorizedDisclosures) || unwrapDisclosureAnalysis(j.sharedWithMeAnalysis || j.sharedDealTeamAnalysis);
@@ -1196,7 +1295,7 @@
         var user = (res && res.user) ? res.user : null;
         var sessionToken = (res && res.sessionToken) ? String(res.sessionToken).trim() : '';
         if (!user || !user.userId || !sessionToken) {
-          throw new Error(L('Verification did not return a signed session token.', '验证响应缺少签名会话令牌。', 'Falta el token de sesión firmado.'));
+          throw new Error(L('Verification could not be completed. Please try again.', '验证未能完成，请稍后重试。', 'No se pudo completar la verificación. Inténtelo de nuevo.'));
         }
         setStoredUser({
           userId: user.userId,
@@ -1286,6 +1385,10 @@
         state.mailtoRecipient = (data.property && data.property.materialRequestMailto && data.property.materialRequestMailto.recipientEmail) || '';
         state.offerEval = null;
         state.offerStep = 1;
+        state.renterFairRentRes = null;
+        state.renterLeaseReaderRes = null;
+        state.renterTourScriptRes = null;
+        state.renterScriptDraft = null;
 
         if (data.property && data.property.matchedAddress) {
           inpEl.value = data.property.matchedAddress;
@@ -1349,14 +1452,26 @@
           return;
         }
         if (j.jobId) {
+          var lastSeq = Number(j.seq) || 0;
+          if (j.step) {
+            var initPct = Number(j.progressPct) || 0;
+            state.reportBuildStatus = (initPct > 0 && initPct < 100 ? initPct + '% · ' : '') + String(j.step);
+            renderBody();
+          }
           for (var attempt = 0; attempt < 90; attempt++) {
             await new Promise(function (resolve) { setTimeout(resolve, 1200); });
-            var jr = await fetch('/api/job/' + encodeURIComponent(j.jobId), { cache: 'no-store' });
+            var jr = await fetch('/api/job/' + encodeURIComponent(j.jobId) + '?t=' + Date.now(), { cache: 'no-store' });
             var snap = await jr.json().catch(function () { return {}; });
             if (snap.error) throw new Error(snap.error);
-            if (snap.step) {
-              state.reportBuildStatus = String(snap.step);
-              renderBody();
+            var snapSeq = Number(snap.seq) || 0;
+            var isStale = !snap.ready && !snap.done && snapSeq > 0 && snapSeq < lastSeq;
+            if (!isStale) {
+              if (snapSeq > lastSeq) lastSeq = snapSeq;
+              if (snap.step) {
+                var pct = Number(snap.progressPct) || 0;
+                state.reportBuildStatus = (pct > 0 && pct < 100 ? pct + '% · ' : '') + String(snap.step);
+                renderBody();
+              }
             }
             if (snap.ready || snap.done) {
               state.hasFullReport = true;
@@ -1447,11 +1562,16 @@
       state.loading = true;
       renderBody();
       try {
-        var res = await apiPost('/api/copilot/comps', {
+        var reqComps = {
           slug: state.property.slug,
           mode: mode || 'strict'
-        });
+        };
+        if (state.role === 'renter') reqComps.role = 'renter';
+        var res = await apiPost('/api/copilot/comps', reqComps);
         state.compSet = res.compSet;
+        if (res.renterFairRent || res.fairRentCheck || res.renterComps || res.function === 'renter_fair_rent' || (res.data && res.data.function === 'renter_fair_rent')) {
+          state.renterFairRentRes = res.renterFairRent || res.fairRentCheck || res.renterComps || (res.function === 'renter_fair_rent' ? res : res.data);
+        }
         state.followUps = {};
         state.activeFollowUp = null;
       } catch (err) {
@@ -1693,20 +1813,30 @@
 
     async function loadOfferDraft() {
       if (!state.property) return;
-      if (state.offerEval) {
+      if (state.role !== 'renter' && state.offerEval) {
+        renderBody();
+        return;
+      }
+      if (state.role === 'renter' && state.renterTourScriptRes) {
         renderBody();
         return;
       }
       state.loading = true;
       renderBody();
       try {
-        var r = await fetch('/api/copilot/offer?slug=' + encodeURIComponent(state.property.slug), {
+        var offerUrl = '/api/copilot/offer?slug=' + encodeURIComponent(state.property.slug) +
+          (state.role === 'renter' ? '&role=renter' : '');
+        var r = await fetch(offerUrl, {
           headers: copilotHeaders()
         });
         var j = await r.json();
         if (j.ok && j.offer) {
           state.offerEval = j.offer;
           state.offerStep = (j.offer.draft && j.offer.draft.currentStep) || 1;
+        }
+        if (j.ok && (j.renterTourChecklist || j.renterTourAndNegotiation || j.renterPack || j.tourChecklist || j.negotiation || j.negotiationScript || j.function === 'renter_tour_negotiation')) {
+          state.renterTourScriptRes = j.renterTourAndNegotiation || j.renterPack || j.renterTourChecklist || j;
+          state.renterScriptDraft = null;
         }
       } catch (err) {
         showError(err.message);
@@ -1737,11 +1867,12 @@
     function openToolFn(fnName) {
       state.activeFn = fnName || 'chat';
       if (fnName && fnName !== 'chat') state.allowOffMarketPreview = true;
-      if (fnName === 'comps_pricing' && !state.compSet) {
+      var isRenterNow = state.role === 'renter';
+      if (fnName === 'comps_pricing' && (isRenterNow ? !state.renterFairRentRes : !state.compSet)) {
         loadComps('strict');
       } else if (fnName === 'disclosures') {
         loadDisclosures(true);
-      } else if (fnName === 'offer_builder' && !state.offerEval) {
+      } else if (fnName === 'offer_builder' && (isRenterNow ? !state.renterTourScriptRes : !state.offerEval)) {
         loadOfferDraft();
       } else {
         renderBody();
@@ -1763,7 +1894,8 @@
 
       var bi = p.basicInfo || {};
       var onMarket = !!p.onMarket;
-      var showMenu = onMarket || state.allowOffMarketPreview;
+      var isRenter = state.role === 'renter';
+      var showMenu = onMarket || state.allowOffMarketPreview || isRenter;
 
       var badgeCls = onMarket ? 'bc-badge bc-badge-sale' : 'bc-badge bc-badge-off';
       var reportHref = state.hasFullReport
@@ -1813,36 +1945,67 @@
 
       html.push('  <div style="margin-top:16px;font-size:12.5px;font-weight:800;color:var(--bc-ink2);text-transform:uppercase;letter-spacing:.04em">' + esc(L('Choose a Mode or Workflow:', '选择对话模式或功能模块：', 'Seleccione un Modo o Función:')) + '</div>');
       html.push('  <div class="bc-menu-grid">');
-      var cards = [
-        {
-          id: 'chat',
-          num: '💬',
-          t: L('Chat Q&A', 'AI 房产问答', 'Chat de Preguntas'),
-          s: L('Role-tailored Q&A across valuation, monthly cost, hazards, HOA, permits & strategy', '按买家/卖家/经纪人视角实时问答估值、持有成本、灾害、HOA、许可与谈判策略', 'Preguntas y respuestas adaptadas a su rol sobre precio, costos, riesgos y estrategia'),
-          always: true
-        },
-        {
-          id: 'comps_pricing',
-          num: '1',
-          t: L('Comps & Pricing', '市场成交对比与估价', 'Comparables y Precio'),
-          s: L('Sold comps table first, then optional price range, similar active listings, or pending sales', '先看可比成交表，再按任意顺序查看估价区间、相似在售或待过户房源', 'Tabla de comparables y seguimiento opcional'),
-          always: false
-        },
-        {
-          id: 'disclosures',
-          num: '2',
-          t: L('Disclosures', '披露报告优先级审阅', 'Divulgaciones'),
-          s: L('Drop .zip or PDFs — read 1→6 by priority, flag missing docs & share redacted facts', '拖拽上传 .zip 或多份 PDF，按 1→6 优先级精读、提示缺失文件并安全分享脱敏要点', 'Suba .zip o PDFs por prioridad 1→6 y comparta hallazgos redactados'),
-          always: false
-        },
-        {
-          id: 'offer_builder',
-          num: '3',
-          t: L('Offer Builder', '出价单（Offer）生成器', 'Constructor de Oferta'),
-          s: L('Guided 6-step offer builder with editable 2.5% commission, local tax/fee splits & live summary', '6 步引导式出价摘要：默认可改 2.5% 佣金、县市过户税费自动查表、每步实时可编辑汇总', 'Formulario guiado de 6 pasos con resumen en vivo'),
-          always: false
-        }
-      ];
+      var cards = isRenter
+        ? [
+            {
+              id: 'chat',
+              num: '💬',
+              t: L('Chat Q&A', '租客 AI 问答', 'Chat Inquilino'),
+              s: L('Ask about fair rent, utilities, deposit caps, rent control, noise, WFH fiber & lease traps', '随时问答公允月租、真实月花费、押金上限、限租法规、昼夜噪音、宽带与租约陷阱', 'Pregunte sobre renta justa, servicios, límites de depósito, ruido, fibra y contrato'),
+              always: true
+            },
+            {
+              id: 'comps_pricing',
+              num: '1',
+              t: L('Fair-Rent & Comps', '公允租金与可比样本', 'Renta Justa y Comparables'),
+              s: L('Asking rent vs local comp median/P25/P75, net-effective rent, true all-in burn & scam check', '对比周边可比租约中位数与 P25–P75、净有效月租、全口径月支出及低价防骗核查', 'Compare renta con mediana/P25/P75, renta neta, gasto mensual real y alerta de estafa'),
+              always: true
+            },
+            {
+              id: 'disclosures',
+              num: '2',
+              t: L('Lease & Habitability Reader', '租约与宜居风险精读', 'Contrato y Habitabilidad'),
+              s: L('Audit lease red flags & public-record cross-checks (rent control, NOD foreclosure, code violations, noise)', '审阅租约霸王条款与公开档案交叉核验（限租政策、房东法拍违约、未结违章、含铅油漆与噪音）', 'Audite banderas rojas del contrato y cruces públicos (control renta, mora, código, ruido)'),
+              always: true
+            },
+            {
+              id: 'offer_builder',
+              num: '3',
+              t: L('Tour Checklist & Negotiation Script', '看房清单与议价话术', 'Lista de Visita y Guión'),
+              s: L('Property-grounded in-person tour checklist plus copyable rent & concession negotiation draft', '结合本房实情的实地看房核验清单，以及可一键复制的月租/免租期谈判沟通话术', 'Lista de visita presencial basada en la propiedad y guión editable de negociación de renta'),
+              always: true
+            }
+          ]
+        : [
+            {
+              id: 'chat',
+              num: '💬',
+              t: L('Chat Q&A', 'AI 房产问答', 'Chat de Preguntas'),
+              s: L('Role-tailored Q&A across valuation, monthly cost, hazards, HOA, permits & strategy', '按买家/卖家/经纪人视角实时问答估值、持有成本、灾害、HOA、许可与谈判策略', 'Preguntas y respuestas adaptadas a su rol sobre precio, costos, riesgos y estrategia'),
+              always: true
+            },
+            {
+              id: 'comps_pricing',
+              num: '1',
+              t: L('Comps & Pricing', '市场成交对比与估价', 'Comparables y Precio'),
+              s: L('Sold comps table first, then optional price range, similar active listings, or pending sales', '先看可比成交表，再按任意顺序查看估价区间、相似在售或待过户房源', 'Tabla de comparables y seguimiento opcional'),
+              always: false
+            },
+            {
+              id: 'disclosures',
+              num: '2',
+              t: L('Disclosures', '披露报告优先级审阅', 'Divulgaciones'),
+              s: L('Drop .zip or PDFs — read 1→6 by priority, flag missing docs & share redacted facts', '拖拽上传 .zip 或多份 PDF，按 1→6 优先级精读、提示缺失文件并安全分享脱敏要点', 'Suba .zip o PDFs por prioridad 1→6 y comparta hallazgos redactados'),
+              always: false
+            },
+            {
+              id: 'offer_builder',
+              num: '3',
+              t: L('Offer Builder', '出价单（Offer）生成器', 'Constructor de Oferta'),
+              s: L('Guided 6-step offer builder with editable 2.5% commission, local tax/fee splits & live summary', '6 步引导式出价摘要：默认可改 2.5% 佣金、县市过户税费自动查表、每步实时可编辑汇总', 'Formulario guiado de 6 pasos con resumen en vivo'),
+              always: false
+            }
+          ];
       cards.forEach(function (c) {
         if (!c.always && !showMenu) return;
         var actCls = state.activeFn === c.id ? ' act' : '';
@@ -1863,11 +2026,11 @@
       if (state.activeFn === 'chat') {
         html.push(renderChatPanel());
       } else if (state.activeFn === 'comps_pricing') {
-        html.push(renderFunction1());
+        html.push(isRenter ? renderRenterFunction1() : renderFunction1());
       } else if (state.activeFn === 'disclosures') {
-        html.push(renderFunction2());
+        html.push(isRenter ? renderRenterFunction2() : renderFunction2());
       } else if (state.activeFn === 'offer_builder') {
-        html.push(renderFunction3());
+        html.push(isRenter ? renderRenterFunction3() : renderFunction3());
       }
 
       bodyEl.innerHTML = html.join('');
@@ -1915,7 +2078,7 @@
       out.push('    <h4 class="bc-sec-title">' + esc(L(assistantBrandTitle() + ' — Property Q&A', assistantBrandTitle() + ' — 房产问答对话', assistantBrandTitle() + ' — Preguntas y Respuestas')) + '</h4>');
       var badgeTxt = roleModeBadgeText(state.role);
       if (badgeTxt) {
-        var bCls = 'bc-mode-badge' + (state.role === 'seller' ? ' seller' : (state.role === 'agent' ? ' agent' : ''));
+        var bCls = 'bc-mode-badge' + (state.role === 'renter' ? ' renter' : (state.role === 'seller' ? ' seller' : (state.role === 'agent' ? ' agent' : '')));
         out.push('    <span class="' + bCls + '">' + esc(badgeTxt) + '</span>');
       }
       out.push('  </div>');
@@ -1935,7 +2098,7 @@
         var rptUrl = '/report?address=' + encodeURIComponent(p.matchedAddress || p.slug || '');
         out.push('<div class="bc-notice" id="bcNoFullReportBanner" style="margin:0 0 12px">');
         out.push('  <div style="flex:1;min-width:240px">');
-        out.push('    <div style="font-weight:800">' + esc(L('Full 50-Layer Report not generated for this address yet', '该房源尚未生成缓存的完整 50 维尽调报告', 'El informe completo de 50 capas aún no se ha generado')) + '</div>');
+        out.push('    <div style="font-weight:800">' + esc(L('Full 50-Layer Report not generated for this address yet', '该房源尚未生成完整的 50 维尽调报告', 'El informe completo de 50 capas aún no se ha generado')) + '</div>');
         out.push('    <div style="font-size:12.5px;font-weight:500;margin-top:3px">' + esc(
           state.generatingReport && state.reportBuildStatus
             ? state.reportBuildStatus
@@ -2000,18 +2163,287 @@
         });
       }
       if (state.chatSending) {
-        out.push('<div class="bc-chat-msg assistant">' + esc(L('Reviewing verified property records…', '正在核查真实房产档案并生成回答…', 'Consultando registros verificados…')) + '</div>');
+        out.push('<div class="bc-chat-msg assistant">' + esc(L(assistantBrandTitle() + ' is thinking..', assistantBrandTitle() + ' 正在思考..', assistantBrandTitle() + ' está pensando..')) + '</div>');
       }
       out.push('</div>');
 
       out.push('<form class="bc-chat-form" id="bcChatForm">');
-      out.push('  <input type="text" class="bc-chat-inp" id="bcChatInput" autocomplete="off" placeholder="' + esc(L(
+      out.push('  <input type="text" class="bc-chat-inp" id="bcChatInput" autocomplete="off" aria-label="' + esc(L('Ask AI about this property', '向 AI 提问关于此房产', 'Preguntar a la IA sobre esta propiedad')) + '" placeholder="' + esc(L(
         'Ask a question about this property…',
         '输入关于这套房产的问题…',
         'Haga una pregunta sobre esta propiedad…'
       )) + '"' + (state.chatSending ? ' disabled' : '') + '>');
       out.push('  <button type="submit" class="bc-btn bc-btn-pri" id="bcChatSendBtn"' + (state.chatSending ? ' disabled' : '') + '>' + esc(L('Ask AI', '发送提问', 'Preguntar')) + '</button>');
       out.push('</form>');
+      out.push('<div class="bc-chat-disclaimer" id="bcChatAiDisclaimer">' + esc(L(
+        assistantBrandTitle() + ' can make mistakes. Please verify important details and consult a licensed professional.',
+        assistantBrandTitle() + ' 可能会出错，请核实重要信息并咨询持牌专业人士。',
+        assistantBrandTitle() + ' puede cometer errores. Verifica los datos importantes y consulta a un profesional con licencia.'
+      )) + '</div>');
+      out.push('</div>');
+      return out.join('');
+    }
+
+    function getLocalRenterContext() {
+      var rep = readPageReport() || {};
+      var ri = (window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.getRenterIntelData === 'function')
+        ? window.OpenEstateWorkspace.getRenterIntelData(rep)
+        : ((rep.modules && rep.modules.renterIntel && rep.modules.renterIntel.data) || rep.renterIntel || {});
+      var rr = (window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.getRentResearchData === 'function')
+        ? window.OpenEstateWorkspace.getRentResearchData(rep)
+        : (rep.rentResearch || (rep.modules && rep.modules.valuation && rep.modules.valuation.data && rep.modules.valuation.data.rentResearch) || {});
+      var lr = rep.leaseReview || (rep.modules && rep.modules.leaseReview && rep.modules.leaseReview.data) || null;
+      return { rep: rep, ri: ri || {}, rr: rr || {}, lr: lr };
+    }
+
+    function renderRenterFunction1() {
+      var ctx = getLocalRenterContext();
+      var ri = ctx.ri || {};
+      var apiR = state.renterFairRentRes || {};
+      var mc = apiR.monthlyCost || ri.monthlyCost || {};
+      var mi = apiR.moveInCash || ri.moveInCash || {};
+      var fr = apiR.fairRent || ri.fairRent || {};
+      var mg = apiR.multiUnitGuard || ri.multiUnitGuard || {};
+      var rr = ctx.rr || {};
+      var comps = (Array.isArray(apiR.comps) && apiR.comps.length) ? apiR.comps : (Array.isArray(rr.examples) ? rr.examples : []);
+      var medRent = fr.compMedianMonthly != null ? fr.compMedianMonthly : rr.recommendedMonthlyRent;
+
+      var out = ['<div class="bc-work-panel" id="bcPanelRenterFn1">'];
+      out.push('<div class="bc-sec-hdr">');
+      out.push('  <h4 class="bc-sec-title">1. ' + esc(L('Fair-Rent & Rental Comps Check', '公允租金评估与周边可比租约', 'Verificación de Renta Justa y Comparables')) + '</h4>');
+      out.push('  <button type="button" class="bc-btn bc-btn-ghost" id="bcJumpRenterCalcBtn" style="padding:6px 11px;font-size:12px">' + esc(L('Open Full Renter Calculator ↓', '打开交互月租计算器 ↓', 'Abrir Calculadora ↓')) + '</button>');
+      out.push('</div>');
+
+      if (apiR.summary) {
+        out.push('<div style="font-size:12.8px;color:var(--bc-ink2);margin:0 0 10px;line-height:1.45">' + esc(apiR.summary) + '</div>');
+      }
+      if (mg.isMultiUnitBuildingParcel && mg.warning) {
+        out.push('<div class="bc-notice" style="margin:0 0 10px">🏢 ' + esc(mg.warning) + '</div>');
+      }
+      if (fr.scamRiskFlag) {
+        out.push('<div class="bc-redflags" style="margin:0 0 12px"><strong>🚨 ' + esc(L('Scam Risk Warning:', '低价防骗警报：', 'Alerta de Estafa:')) + '</strong> ' + esc(fr.scamRiskReason || L('Asking rent is far below nearby comps. Verify landlord ownership before transferring money.', '要价远低于周边租约行情，汇款前务必核实房东产权并实地入内看房。', 'La renta está muy por debajo de los comparables. Verifique antes de pagar.')) + '</div>');
+      }
+
+      out.push('<div class="bc-facts-grid" style="margin-top:0">');
+      out.push('  <div class="bc-fact-box"><div class="bc-fact-lbl">' + esc(L('True All-In Monthly', '真实每月总支出', 'Gasto Mensual Real')) + '</div><div class="bc-fact-val" style="color:var(--bc-brand-fg)">' + (mc.trueAllInMonthly != null ? (esc(fmtUsd(mc.trueAllInMonthly)) + '/mo') : esc(L('Enter rent in studio', '待输入要价', 'Ingrese renta'))) + '</div></div>');
+      out.push('  <div class="bc-fact-box"><div class="bc-fact-lbl">' + esc(L('Comp Median Rent', '可比月租中位数', 'Mediana Local')) + '</div><div class="bc-fact-val">' + (medRent != null ? (esc(fmtUsd(medRent)) + '/mo') : '—') + '</div></div>');
+      out.push('  <div class="bc-fact-box"><div class="bc-fact-lbl">' + esc(L('Utilities + HO-4 Bench', '水电网 + HO-4 参考', 'Servicios + HO-4')) + '</div><div class="bc-fact-val">' + (mc.tenantPaidUtilitiesTotal != null || mc.ho4InsuranceMonthly != null ? (esc(fmtUsd((mc.tenantPaidUtilitiesTotal || 0) + (mc.ho4InsuranceMonthly || 0))) + '/mo') : '—') + '</div></div>');
+      out.push('  <div class="bc-fact-box"><div class="bc-fact-lbl">' + esc(L('Move-In Cash', '预计入住总现金', 'Efectivo Inicial')) + '</div><div class="bc-fact-val">' + (mi.estimatedTotalMoveInCash != null ? esc(fmtUsd(mi.estimatedTotalMoveInCash)) : '—') + '</div></div>');
+      out.push('</div>');
+
+      if (mi.depositExceedsStateCap) {
+        out.push('<div class="bc-notice" style="margin-top:10px">⚠ ' + esc(L('Entered security deposit exceeds the state statutory cap' + (mi.depositCapMaxUsd ? (' (' + fmtUsd(mi.depositCapMaxUsd) + ' max)') : '') + '.', '当前押金金额超过本州法定上限' + (mi.depositCapMaxUsd ? ('（上限 ' + fmtUsd(mi.depositCapMaxUsd) + '）') : '') + '。', 'El depósito supera el límite legal estatal.')) + '</div>');
+      }
+      if (Array.isArray(apiR.keyTakeaways) && apiR.keyTakeaways.length) {
+        out.push('<ul style="margin:10px 0 0;padding-left:18px;font-size:12.5px;color:var(--bc-ink2);line-height:1.45">');
+        apiR.keyTakeaways.slice(0, 5).forEach(function (tk) {
+          out.push('<li style="margin-bottom:3px">' + esc(tk) + '</li>');
+        });
+        out.push('</ul>');
+      }
+
+      if (comps.length) {
+        out.push('<div class="bc-table-wrap" style="margin-top:12px"><table class="bc-table"><thead><tr>');
+        out.push('<th>' + esc(L('Comparable / Source', '可比房源 / 来源', 'Comparable / Fuente')) + '</th>');
+        out.push('<th>' + esc(L('Raw Rent', '原始月租', 'Renta Bruta')) + '</th>');
+        out.push('<th>' + esc(L('Adjusted Rent', '修正月租', 'Renta Ajustada')) + '</th>');
+        out.push('<th>' + esc(L('Specs', '户型面积', 'Detalles')) + '</th>');
+        out.push('</tr></thead><tbody>');
+        comps.slice(0, 6).forEach(function (c) {
+          out.push('<tr>');
+          out.push('<td><strong>' + esc(c.address || c.label || 'Rental Comp') + '</strong></td>');
+          out.push('<td>' + esc(fmtUsd(c.rawMonthlyRent != null ? c.rawMonthlyRent : c.monthlyRent)) + '/mo</td>');
+          out.push('<td style="font-weight:800;color:var(--bc-brand-fg)">' + esc(fmtUsd(c.adjustedMonthlyRent != null ? c.adjustedMonthlyRent : c.monthlyRent)) + '/mo</td>');
+          out.push('<td>' + esc([c.beds != null ? (c.beds + ' bd') : '', c.baths != null ? (c.baths + ' ba') : '', c.sqft != null ? (fmtNum(c.sqft) + ' sf') : ''].filter(Boolean).join(' · ') || '—') + '</td>');
+          out.push('</tr>');
+        });
+        out.push('</tbody></table></div>');
+      } else {
+        out.push('<div class="bc-subcard" style="font-size:13px;color:var(--bc-muted)">' + esc(L('No individual rental comps attached yet. Enter the asking rent in the Renter Cost Studio to benchmark true monthly burn.', '当前报告暂未附带单套租约样本，您可在租客成本工作台输入要价月租测算全口径月支出。', 'Sin comparables de renta individuales todavía.')) + '</div>');
+      }
+      out.push('</div>');
+      return out.join('');
+    }
+
+    function renderRenterFunction2() {
+      var ctx = getLocalRenterContext();
+      var ri = ctx.ri || {};
+      var tp = ri.tenantProtections || {};
+      var hb = ri.habitabilityAndRisk || {};
+      var apiD = state.renterLeaseReaderRes || null;
+      var lr = ctx.lr || (apiD && apiD.hasUploadedLease ? apiD.leaseSummary : null);
+
+      var out = ['<div class="bc-work-panel" id="bcPanelRenterFn2">'];
+      out.push('<div class="bc-sec-hdr">');
+      out.push('  <h4 class="bc-sec-title">2. ' + esc(L('Lease & Habitability Priority Reader', '租约审查与宜居公开档案精读', 'Lector de Contrato y Habitabilidad')) + '</h4>');
+      out.push('  <button type="button" class="bc-btn bc-btn-pri" id="bcJumpLeaseStudioBtn" style="padding:6px 12px;font-size:12px">' + esc(L('Open AI Lease Review Studio ↓', '前往 AI 租约上传审查台 ↓', 'Abrir Estudio de Contrato ↓')) + '</button>');
+      out.push('</div>');
+
+      if (apiD && apiD.summary && (!ctx.lr || apiD.hasUploadedLease)) {
+        out.push('<div style="font-size:12.8px;color:var(--bc-ink2);margin:0 0 10px;line-height:1.45">' + esc(apiD.summary) + '</div>');
+      }
+      if (apiD && Array.isArray(apiD.priorityAlerts) && apiD.priorityAlerts.length) {
+        out.push('<div class="bc-redflags" style="margin:0 0 12px"><strong>⚠ ' + esc(L('Priority Renter Alerts:', '租客高优风险提示：', 'Alertas Prioritarias:')) + '</strong><ul style="margin:6px 0 0;padding-left:18px;font-size:12.5px">');
+        apiD.priorityAlerts.slice(0, 6).forEach(function (al) {
+          var alTxt = typeof al === 'string' ? al : ((al.title ? (al.title + ': ') : '') + (al.detail || al.summary || ''));
+          out.push('<li style="margin-bottom:3px">' + esc(alTxt) + '</li>');
+        });
+        out.push('</ul></div>');
+      }
+
+      if (apiD && Array.isArray(apiD.publicRecordChecks) && apiD.publicRecordChecks.length) {
+        out.push('<div class="bc-pub-grid" style="margin-top:0">');
+        apiD.publicRecordChecks.slice(0, 6).forEach(function (chk) {
+          var sev = String(chk.severity || 'info').toLowerCase();
+          var col = sev === 'high' ? 'var(--bc-err-fg);font-weight:700' : (sev === 'medium' ? 'var(--bc-warn-fg);font-weight:600' : 'var(--bc-ink2)');
+          out.push('<div class="bc-pub-card"><strong style="font-size:13.2px">' + esc((chk.priority ? (chk.priority + '. ') : '') + (chk.title || '')) + '</strong><div style="font-size:12.3px;margin-top:4px;color:' + col + '">' + esc(chk.summary || '') + '</div></div>');
+        });
+        out.push('</div>');
+      } else {
+        out.push('<div class="bc-pub-grid" style="margin-top:0">');
+        out.push('  <div class="bc-pub-card"><strong style="font-size:13.5px">⚖️ ' + esc(L('Rent Control & Deposit Cap', '限租政策与押金上限', 'Control de Renta y Depósito')) + '</strong><div style="font-size:12.5px;color:var(--bc-ink2)">' + esc(tp.rentControlProgram || tp.depositCapNote || L('Verify local ordinance', '核实本地法规', 'Verificar norma local')) + '</div></div>');
+        out.push('  <div class="bc-pub-card"><strong style="font-size:13.5px">🏛️ ' + esc(L('Landlord Foreclosure / NOD', '房东法拍 / 违约核查', 'Pre-ejecución / NOD')) + '</strong><div style="font-size:12.5px;color:' + (hb.preForeclosureOrDistressFlag ? 'var(--bc-err-fg);font-weight:700' : 'var(--bc-ok-fg)') + '">' + esc(hb.preForeclosureOrDistressFlag ? L('⚠ Active pre-foreclosure / NOD signal detected!', '⚠ 公开档案检出房东违约/法拍信号！', '⚠ Señal activa de pre-ejecución detectada') : L('✓ No active NOD/foreclosure signal in public records', '✓ 公开档案未见活跃法拍或违约通知', '✓ Sin señales activas de pre-ejecución')) + '</div></div>');
+        out.push('  <div class="bc-pub-card"><strong style="font-size:13.5px">🛠️ ' + esc(L('Code Enforcement & Lead Paint', '市政违章与含铅油漆', 'Código y Pintura con Plomo')) + '</strong><div style="font-size:12.5px;color:var(--bc-ink2)">' + esc((hb.openCodeViolationsCount > 0 ? (hb.openCodeViolationsCount + ' open code violation(s) · ') : '0 open code violations · ') + (hb.leadPaintPre1978 ? L('Pre-1978 lead disclosure required', '1978年前建须提供含铅披露', 'Divulgación de plomo pre-1978 requerida') : L('Post-1978 build', '1978年及以后建造', 'Posterior a 1978'))) + '</div></div>');
+        out.push('  <div class="bc-pub-card"><strong style="font-size:13.5px">🔊 ' + esc(L('Noise, Construction & WFH', '噪音、施工与 WFH 宽带', 'Ruido, Obras y WFH')) + '</strong><div style="font-size:12.5px;color:var(--bc-ink2)">' + esc([(hb.nighttimeNoiseDb != null ? (Math.round(hb.nighttimeNoiseDb) + ' dB night') : ''), (hb.nearbyConstructionCount > 0 ? (hb.nearbyConstructionCount + ' nearby project(s)') : ''), (hb.wfhInternetSummary && hb.wfhInternetSummary.hasFiber ? 'Fiber FTTH' : 'Verify fiber/5G indoors')].filter(Boolean).join(' · ')) + '</div></div>');
+        out.push('</div>');
+      }
+
+      if (lr && Array.isArray(lr.redFlags)) {
+        out.push('<div class="bc-redflags" style="margin-top:12px">');
+        out.push('  <h5 style="margin:0 0 6px;font-size:14.5px;font-weight:800;color:var(--bc-err-fg)">🚩 ' + esc(L('Uploaded Lease Red Flags (' + lr.redFlags.length + ')', '已上传租约检出风险条款（' + lr.redFlags.length + ' 项）', 'Alertas del Contrato (' + lr.redFlags.length + ')')) + '</h5>');
+        if (lr.redFlags.length) {
+          out.push('  <ul style="margin:0;padding-left:18px;font-size:12.8px">');
+          lr.redFlags.slice(0, 6).forEach(function (rf) {
+            var cite = rf.citation;
+            var citeStr = cite ? (' [' + (cite.docName || 'Lease') + (cite.page != null ? (' p.' + cite.page) : '') + ']') : '';
+            out.push('<li style="margin-bottom:4px"><strong>[' + esc(String(rf.severity || 'info').toUpperCase()) + '] ' + esc(rf.title || '') + '</strong>' + (rf.stateLawConflict ? ' <em>(State-law conflict)</em>' : '') + ' — ' + esc(rf.detail || '') + '<span class="bc-cite">' + esc(citeStr) + '</span></li>');
+          });
+          out.push('  </ul>');
+        } else {
+          out.push('  <div style="font-size:12.8px">' + esc(L('No high-risk clauses matched in your uploaded lease.', '已上传租约未检出高危风险条款。', 'No se detectaron cláusulas de alto riesgo.')) + '</div>');
+        }
+        out.push('</div>');
+      } else {
+        out.push('<div class="bc-notice" style="margin-top:12px"><span>📄 ' + esc((apiD && apiD.uploadPrompt) || L('No lease PDF or text has been uploaded yet. Upload your lease in the AI Lease Review Studio to flag junk fees, illegal deposit caps, auto-renewal traps, and public-record conflicts.', '您尚未上传租约 PDF 或条款文本。前往下方 AI 租约审查工作台上传租约，即可自动识别乱收费、超标押金、自动续约陷阱及公开档案冲突。', 'Aún no ha subido su contrato. Ábralo en el Estudio de Contrato IA para auditar cláusulas abusivas y conflictos con registros públicos.')) + '</span></div>');
+      }
+      out.push('</div>');
+      return out.join('');
+    }
+
+    function buildRenterTourAndScriptData() {
+      var ctx = getLocalRenterContext();
+      var rep = ctx.rep || {};
+      var ri = ctx.ri || {};
+      var rr = ctx.rr || {};
+      var f = rep.facts || {};
+      var tp = ri.tenantProtections || {};
+      var hb = ri.habitabilityAndRisk || {};
+      var fr = ri.fairRent || {};
+      var apiT = state.renterTourScriptRes || {};
+      var addr = apiT.matchedAddress || (state.property && state.property.matchedAddress) || (rep.meta && rep.meta.displayAddress) || 'this unit';
+
+      var rawChecklist = Array.isArray(apiT.tourChecklist)
+        ? apiT.tourChecklist
+        : (apiT.tourChecklist && Array.isArray(apiT.tourChecklist.items) ? apiT.tourChecklist.items : []);
+
+      var items = rawChecklist.length
+        ? rawChecklist.map(function (it, idx) {
+            if (typeof it === 'string') return { id: 'tc_' + idx, title: it, reason: '', ask: '', triggeredBy: '' };
+            return {
+              id: it.id || ('tc_' + idx),
+              title: it.item || it.title || it.label || '',
+              reason: it.whatToCheck || it.reason || it.detail || '',
+              ask: it.questionToAsk || '',
+              triggeredBy: it.triggeredBy || ''
+            };
+          })
+        : (function () {
+            var list = [];
+            list.push({ id: 'cell', title: L('Test indoor cell signal & speed in bedroom/office', '在卧室与办公区实测室内手机信号与网速', 'Pruebe señal móvil e internet en dormitorio y oficina'), reason: hb.wfhInternetSummary && hb.wfhInternetSummary.hasFiber ? L('Fiber confirmed nearby — verify ONT jack location inside the unit.', '周边已覆盖光纤 — 现场确认室内光纤终端口位置。', 'Fibra cercana — verifique el puerto interior.') : L('Fiber unconfirmed at street address — verify exact ISP drop & indoor bars.', '光纤入户未核实 — 核对实际宽带接入及室内信号格数。', 'Fibra sin confirmar — verifique señal interior.') });
+            if (hb.acCoolingWarning || (hb.coolingDegreeDays && hb.coolingDegreeDays > 900)) {
+              list.push({ id: 'ac', title: L('Run A/C & check thermostat / airflow in every room', '开启空调实测各房间制冷效果与出风量', 'Pruebe el A/C y flujo de aire en cada cuarto'), reason: hb.acCoolingWarning || L('Warm summer climate — verify working central or mini-split cooling.', '夏季气温较高，确认空调制冷正常。', 'Clima cálido — verifique refrigeración.') });
+            } else {
+              list.push({ id: 'hvac', title: L('Test heating & A/C controls, thermostat, and window seals', '测试冷暖空调、温控器及门窗密封隔音', 'Pruebe calefacción, A/C y sellado de ventanas'), reason: L('Confirm HVAC functionality before signing.', '签约前确认冷暖设备运转正常。', 'Confirme HVAC antes de firmar.') });
+            }
+            if (hb.nighttimeNoiseDb != null && hb.nighttimeNoiseDb >= 55) {
+              list.push({ id: 'noise', title: L('Listen with windows open & closed for road/rail/flight noise', '开窗与关窗实听交通/轨道/航线噪音', 'Escuche ruido con ventanas abiertas y cerradas'), reason: L('Modeled nighttime ambient noise is ' + Math.round(hb.nighttimeNoiseDb) + ' dB.', '夜间模拟环境噪音达 ' + Math.round(hb.nighttimeNoiseDb) + ' dB。', 'Ruido nocturno modelado: ' + Math.round(hb.nighttimeNoiseDb) + ' dB.') });
+            }
+            if (f.yearBuilt && f.yearBuilt < 1978) {
+              list.push({ id: 'plumb', title: L('Test shower water pressure, hot-water recovery & drainage; request pre-1978 lead disclosure', '实测淋浴水压、热水速度与下水，并索要 1978 年前含铅油漆披露', 'Pruebe presión de agua, drenaje y pida divulgación de plomo pre-1978'), reason: L('Built in ' + f.yearBuilt + ' — older plumbing & federal lead disclosure apply.', '建于 ' + f.yearBuilt + ' 年，注意老管道与联邦含铅披露。', 'Año ' + f.yearBuilt + ' — revise plomería y aviso de plomo.') });
+            }
+            list.push({ id: 'fees', title: L('Confirm every monthly add-on fee (RUBS, trash valet, parking, pet) & utility metering in writing', '书面确认全部附加月费（RUBS 水电分摊、垃圾、车位、宠物）与独立表计', 'Confirme por escrito todas las tarifas (RUBS, basura, estacionamiento, mascotas)'), reason: tp.depositCapNote || L('Verify security deposit complies with state statutory cap.', '确认押金不超过本州法定上限。', 'Verifique el tope legal de depósito.') });
+            list.push({ id: 'rc', title: L('Request written rent-control coverage/exemption notice & verify landlord ownership', '索要限租适用/豁免书面声明并核验房东产权身份', 'Solicite aviso escrito de control de renta y verifique titularidad'), reason: tp.rentControlProgram || L('Confirm lease renewal terms & required move-out notice.', '确认续租涨幅规则与退租提前通知天数。', 'Confirme términos de renovación y aviso.') });
+            return list;
+          })();
+
+      var negObj = apiT.negotiation || {};
+      var dm = negObj.draftMessage || {};
+      var compMed = negObj.compMedianMonthly || fr.compMedianMonthly || rr.recommendedMonthlyRent;
+      var askRent = (ri.monthlyCost && ri.monthlyCost.askingRent) || null;
+      var targetRent = compMed && askRent && askRent > compMed ? Math.round(compMed) : (compMed ? Math.round(compMed * 0.96) : null);
+      var scriptText = (dm && dm.body) || apiT.negotiationScript || (typeof apiT.draftMessage === 'string' ? apiT.draftMessage : '') || (
+        'Hello,\n\n' +
+        'Thank you for showing ' + addr + '. I am a well-qualified prospective tenant ready to move in cleanly and sign a 12- or 15-month lease.\n\n' +
+        (targetRent
+          ? ('Based on nearby comparable rentals (local median around ' + fmtUsd(compMed) + '/mo), would you consider ' + fmtUsd(targetRent) + '/mo — or keeping the asking rate with a 2-week to 1-month free concession and waived parking/admin fees?\n\n')
+          : 'Would you be open to discussing either a modest monthly rent adjustment, a free-week/month move-in concession on a 12–15 month lease, or waiving recurring admin/parking fees?\n\n') +
+        'Before signing, could you also share the full itemized fee schedule (utilities/RUBS, parking, pet), confirm whether any rent-control ordinance applies in writing, and send the complete lease PDF for review?\n\n' +
+        'Thank you!'
+      );
+      var disclaimer = negObj.disclaimer || apiT.disclaimer || L(
+        'Informational template only — NOT legal advice and NOT a binding lease offer. Verify all terms in the written lease.',
+        '仅供参考的沟通模板 — 不构成法律意见或具有约束力的租约要约，一切条款以正式书面租约为准。',
+        'Plantilla informativa — NO constituye asesoría legal ni oferta vinculante.'
+      );
+      return {
+        items: items,
+        script: scriptText,
+        subject: dm.subject || '',
+        anchors: Array.isArray(negObj.leverageAnchors) ? negObj.leverageAnchors : [],
+        disclaimer: disclaimer
+      };
+    }
+
+    function renderRenterFunction3() {
+      var data = buildRenterTourAndScriptData();
+      if (state.renterScriptDraft == null) state.renterScriptDraft = data.script;
+
+      var out = ['<div class="bc-work-panel" id="bcPanelRenterFn3">'];
+      out.push('<div class="bc-sec-hdr">');
+      out.push('  <h4 class="bc-sec-title">3. ' + esc(L('Guided Tour Checklist & Rent-Negotiation Script', '实地看房核验清单与租约议价话术', 'Lista de Visita y Guión de Negociación')) + '</h4>');
+      out.push('</div>');
+
+      out.push('<div class="bc-offer-grid">');
+      out.push('  <div class="bc-subcard" style="margin-top:0;background:var(--bc-surface)">');
+      out.push('    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">');
+      out.push('      <strong style="font-size:14.5px;color:var(--bc-ink)">✅ ' + esc(L('In-Person Tour Checklist', '实地看房必查清单', 'Lista de Visita Presencial')) + '</strong>');
+      out.push('      <button type="button" class="bc-btn bc-btn-sec" id="bcCopyTourListBtn" style="padding:5px 10px;font-size:12px">' + esc(L('Copy Checklist', '复制清单', 'Copiar Lista')) + '</button>');
+      out.push('    </div>');
+      data.items.forEach(function (it) {
+        var chk = state.renterTourChecks[it.id] ? ' checked' : '';
+        out.push('<label class="bc-tour-item"><input type="checkbox" class="bc-tour-chk" data-tour-id="' + esc(it.id) + '"' + chk + '><div><strong>' + esc(it.title) + '</strong>' + (it.triggeredBy ? ' <span class="bc-cite">' + esc(it.triggeredBy) + '</span>' : '') + (it.reason ? '<div style="font-size:12px;color:var(--bc-muted);margin-top:2px">' + esc(it.reason) + '</div>' : '') + (it.ask ? '<div style="font-size:11.8px;color:var(--bc-brand-fg);margin-top:2px">💬 ' + esc(it.ask) + '</div>' : '') + '</div></label>');
+      });
+      out.push('  </div>');
+
+      out.push('  <div class="bc-summary-box">');
+      out.push('    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">');
+      out.push('      <strong style="font-size:14.5px;color:var(--bc-ink)">✉️ ' + esc(L('Rent & Concession Negotiation Script', '月租与免租期沟通话术（可编辑复制）', 'Guión de Negociación de Renta')) + '</strong>');
+      out.push('      <button type="button" class="bc-btn bc-btn-pri" id="bcCopyRenterScriptBtn" style="padding:6px 12px;font-size:12px">' + esc(L('Copy Script', '一键复制话术', 'Copiar Guión')) + '</button>');
+      out.push('    </div>');
+      if (data.anchors.length) {
+        out.push('    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">');
+        data.anchors.slice(0, 4).forEach(function (a) {
+          out.push('<span class="bc-badge bc-badge-role-renter" style="font-size:11px">' + esc(a.label || '') + '</span>');
+        });
+        out.push('    </div>');
+      }
+      if (data.subject) {
+        out.push('    <div style="font-size:12px;color:var(--bc-muted);margin-bottom:6px"><strong>' + esc(L('Subject:', '主题：', 'Asunto:')) + '</strong> ' + esc(data.subject) + '</div>');
+      }
+      out.push('    <textarea id="bcRenterScriptTa" class="bc-ta" style="min-height:220px;line-height:1.5">' + esc(state.renterScriptDraft) + '</textarea>');
+      out.push('    <div style="margin-top:10px;font-size:11.5px;color:var(--bc-warn-fg);background:var(--bc-warn-bg);border:1px solid var(--bc-warn-bd);border-radius:8px;padding:7px 9px;font-weight:600">' + esc(data.disclaimer) + '</div>');
+      out.push('  </div>');
+      out.push('</div>');
       out.push('</div>');
       return out.join('');
     }
@@ -2218,13 +2650,12 @@
       var aiNeg = String(analysisObj.negotiationStrategy || '').trim();
       var aiQuestions = Array.isArray(analysisObj.topQuestionsForSeller) ? analysisObj.topQuestionsForSeller : [];
       var aiEnhanced = !!analysisObj.aiEnhanced;
-      var synthModelLabel = String(analysisObj.model || '').trim();
       if (aiHeadline || aiExec || aiNeg) {
         out.push('<div class="bc-notice" id="bcAiPacketBriefCard" style="margin-top:12px;display:block;border-left:4px solid var(--bc-brand-fg)">');
         out.push('  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">');
         out.push('    <strong style="font-size:14px;color:var(--bc-ink)">' + esc(aiHeadline || L('Disclosure Packet Briefing', '披露包综合研判', 'Resumen del Paquete')) + '</strong>');
         if (aiEnhanced) {
-          out.push('    <span class="bc-badge bc-badge-sale" id="bcSynthBadge">✨ ' + esc(L('AI Synthesized', 'AI 深度综合', 'Sintetizado con IA')) + (synthModelLabel ? (' · ' + esc(synthModelLabel)) : '') + '</span>');
+          out.push('    <span class="bc-badge bc-badge-sale" id="bcSynthBadge">✨ ' + esc(L('AI Synthesized', 'AI 深度综合', 'Sintetizado con IA')) + '</span>');
         }
         out.push('  </div>');
         if (aiExec) {
@@ -2397,7 +2828,7 @@
         )) + '</div>');
         if (pv.smtpDisabled && pv.devOrLocalVerificationCode) {
           out.push('<div id="bcLocalVerifyHint" style="margin-top:6px;padding:7px 10px;border-radius:8px;background:var(--bc-info-bg);border:1px solid var(--bc-info-bd);color:var(--bc-info-fg);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">');
-          out.push('  <span>' + esc(L('Local / Offline Mode (SMTP disabled) — Verification Code: ', '本地离线模式（未启用 SMTP）— 验证码：', 'Modo Local (SMTP deshabilitado) — Código: ')) + '<code id="bcDevVerifyCodeBadge" style="font-weight:800;font-size:13px;padding:1px 6px;border-radius:5px;background:var(--bc-surface)">' + esc(pv.devOrLocalVerificationCode) + '</code></span>');
+          out.push('  <span>' + esc(L('Quick Verification Code: ', '快捷验证码：', 'Código de verificación rápida: ')) + '<code id="bcDevVerifyCodeBadge" style="font-weight:800;font-size:13px;padding:1px 6px;border-radius:5px;background:var(--bc-surface)">' + esc(pv.devOrLocalVerificationCode) + '</code></span>');
           out.push('  <button type="button" class="bc-btn bc-btn-pri" id="bcOneClickVerifyBtn" style="padding:5px 11px;font-size:12px"' + (state.verifyingCode ? ' disabled' : '') + '>' + esc(L('1-Click Verify & Sign In', '一键验证并登录', 'Verificar en 1 Clic')) + '</button>');
           out.push('</div>');
         }
@@ -2436,9 +2867,9 @@
       var authAnalysis = unwrapDisclosureAnalysis(authDisc);
       var subTab = state.discSubTab || 'all';
       var retentionNotice = (ds.fileRetentionPolicy && ds.fileRetentionPolicy.notice) || L(
-        'One-time private analysis: We analyze your uploaded files once in memory, store only your structured summary privately for your account/session, and immediately discard the original PDFs/.zip. We never save, host, or distribute your uploaded files.',
-        '一次性私密解析：我们仅在内存中一次性解析您上传的文件，仅在您的账户/会话中私密保存结构化摘要，并立即销毁原始 PDF/.zip 文件。我们绝不保存、托管或向任何人分发您的原始文件。',
-        'Análisis privado único: analizamos sus archivos una sola vez en memoria, guardamos solo su resumen estructurado de forma privada para su cuenta/sesión y descartamos de inmediato los PDF/.zip originales. Nunca guardamos, alojamos ni distribuimos sus archivos.'
+        'One-time private analysis: We review your uploaded files privately, save only your structured summary to your account, and immediately discard the original PDFs/.zip. We never store, host, or share your uploaded files.',
+        '一次性私密审阅：我们仅私密分析您上传的文件，仅在您的账户中保存结构化摘要，并立即销毁原始 PDF/.zip 文件。我们绝不保存、托管或向任何人分发您的原始文件。',
+        'Análisis privado único: revisamos sus archivos de forma privada, guardamos solo el resumen estructurado en su cuenta y descartamos de inmediato los PDF/.zip originales. Nunca guardamos, alojamos ni compartimos sus archivos.'
       );
 
       var out = ['<div class="bc-work-panel" id="bcPanelFn2">'];
@@ -2482,7 +2913,7 @@
         out.push('<div class="bc-notice" id="bcPdfLocalPromptBanner" style="margin-bottom:12px">');
         out.push('  <div style="flex:1;min-width:220px">');
         out.push('    <div style="font-weight:800">' + esc(L('Select your local PDF or .zip to view & circle pages in-browser', '选择本地 PDF 或 .zip 文件以在浏览器端查看并圈注原文', 'Seleccione su PDF o .zip local para ver y señalar páginas')) + '</div>');
-        out.push('    <div style="font-size:12px;font-weight:500;margin-top:2px">' + esc(L('Original files are never stored on our server. Pick your local copy to load it into PDF Studio memory and jump directly to the citation.', '原始文件从未保存于服务器。请选择您本地保存的报告文件以载入工作台并直接跳转定位。', 'Los archivos originales nunca se guardan en el servidor. Seleccione su copia local para cargarla en memoria.')) + '</div>');
+        out.push('    <div style="font-size:12px;font-weight:500;margin-top:2px">' + esc(L('Original files are never stored by us. Pick your local copy to open it in PDF Studio and jump directly to the citation.', '原始文件绝不会被保存。请选择您本地保存的报告文件以在工作台中打开并直接跳转定位。', 'Los archivos originales nunca se guardan. Seleccione su copia local para abrirla en Estudio PDF y saltar directamente a la cita.')) + '</div>');
         out.push('  </div>');
         out.push('  <label class="bc-btn bc-btn-pri" style="padding:7px 12px;font-size:12px;cursor:pointer">' + esc(L('Choose Local PDF / .ZIP', '选择本地 PDF / .ZIP', 'Elegir PDF / .ZIP Local')) + '<input type="file" id="bcPdfLocalLoadInp" multiple accept=".pdf,.zip,application/pdf,application/zip" style="display:none"></label>');
         out.push('</div>');
@@ -2528,8 +2959,8 @@
         out.push('<div class="bc-mailto-card" id="bcMailtoRequestCard">');
         out.push('  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">');
         out.push('    <div>');
-        out.push('      <div style="font-weight:800;font-size:14.5px;color:var(--bc-ink)">✉️ ' + esc(L('Step 1 — Need the disclosures or inspection reports? Draft an email request (mailto:)', '第 1 步 — 尚未拿到披露包或验房报告？一键生成请求邮件（mailto:）', 'Paso 1 — ¿Necesita las divulgaciones o inspecciones? Redacte un correo (mailto:)')) + '</div>');
-        out.push('      <div style="font-size:12.5px;color:var(--bc-muted);margin-top:2px">' + esc(L('Opens directly in your own mail app with property address, APN, and the 6 priority reports prefilled — zero server SMTP needed.', '直接调用您本机邮箱客户端打开，已自动填好房屋地址、APN 及 6 类核心尽调文件清单——无需服务器代发。', 'Abre su aplicación de correo con dirección, APN y la lista de 6 informes prioritarios prellenados.')) + '</div>');
+        out.push('      <div style="font-weight:800;font-size:14.5px;color:var(--bc-ink)">✉️ ' + esc(L('Step 1 — Need the disclosures or inspection reports? Draft an email request', '第 1 步 — 尚未拿到披露包或验房报告？一键生成请求邮件', 'Paso 1 — ¿Necesita las divulgaciones o inspecciones? Redacte un correo')) + '</div>');
+        out.push('      <div style="font-size:12.5px;color:var(--bc-muted);margin-top:2px">' + esc(L('Opens directly in your own email app with the property address, APN, and the 6 priority reports prefilled.', '直接调用您本机邮箱应用打开，已自动填好房屋地址、APN 及 6 类核心尽调文件清单。', 'Abre su aplicación de correo con dirección, APN y la lista de 6 informes prioritarios prellenados.')) + '</div>');
         out.push('    </div>');
         out.push('  </div>');
         out.push('  <div style="display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:end;margin-top:10px">');
@@ -2537,7 +2968,7 @@
         out.push('      <label for="bcMailtoRecipientInp" style="display:block;font-size:11.5px;font-weight:700;color:var(--bc-ink2);margin-bottom:3px">' + esc(mailtoReq.recipientLabel || L('Recipient Email (optional — Listing Agent or Cooperating Agent)', '收件人邮箱（选填 — 挂牌经纪人或合作经纪人）', 'Correo del destinatario (opcional)')) + '</label>');
         out.push('      <input type="email" class="bc-inp" id="bcMailtoRecipientInp" value="' + esc(curRecip) + '" placeholder="agent@example.com">');
         out.push('    </div>');
-        out.push('    <a class="bc-btn bc-btn-pri" id="bcMailtoOpenLink" href="' + esc(dynHref) + '" style="text-decoration:none">✉️ ' + esc(L('Open in Mail App (mailto:)', '在邮箱应用中打开 (mailto:)', 'Abrir en Correo (mailto:)')) + '</a>');
+        out.push('    <a class="bc-btn bc-btn-pri" id="bcMailtoOpenLink" href="' + esc(dynHref) + '" style="text-decoration:none">✉️ ' + esc(L('Open in Email App', '在邮箱应用中打开', 'Abrir en Correo')) + '</a>');
         out.push('    <button type="button" class="bc-btn bc-btn-sec" id="bcMailtoCopyBtn">' + esc(L('Copy Email Draft', '复制邮件草稿', 'Copiar Borrador')) + '</button>');
         out.push('  </div>');
         out.push('  <div class="bc-mailto-preview"><strong>' + esc(L('Subject:', '主题：', 'Asunto:')) + '</strong> ' + esc(mailtoReq.subject || '') + '\n\n' + esc(mailtoReq.body || '') + '</div>');
@@ -2938,6 +3369,14 @@
       var chatForm = bodyEl.querySelector('#bcChatForm');
       var chatInput = bodyEl.querySelector('#bcChatInput');
       if (chatForm && chatInput) {
+        chatInput.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (ev.isComposing || ev.keyCode === 229) return;
+            if (typeof chatForm.requestSubmit === 'function') chatForm.requestSubmit();
+            else sendChatQuestion(chatInput.value);
+          }
+        });
         chatForm.addEventListener('submit', function (ev) {
           ev.preventDefault();
           sendChatQuestion(chatInput.value);
@@ -3245,13 +3684,30 @@
       var printBtn = bodyEl.querySelector('#bcPrintOfferBtn');
       if (printBtn && state.offerEval && state.offerEval.finalReview) {
         printBtn.addEventListener('click', function () {
-          var w = window.open('', '_blank', 'noopener,noreferrer,width=880,height=760');
+          var html = String(state.offerEval.finalReview.printableHtml || '');
+          var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+          var blobUrl = URL.createObjectURL(blob);
+          var w = window.open(blobUrl, '_blank', 'width=880,height=760');
           if (w) {
-            w.document.open();
-            w.document.write(state.offerEval.finalReview.printableHtml || '');
-            w.document.close();
-            setTimeout(function () { try { w.print(); } catch (_) {} }, 250);
+            try { w.opener = null; } catch (_) {}
+            var triggerPrint = function () {
+              try { w.focus(); w.print(); } catch (_) {}
+            };
+            try {
+              w.addEventListener('load', triggerPrint, { once: true });
+            } catch (_) {
+              setTimeout(triggerPrint, 300);
+            }
+          } else {
+            var a = document.createElement('a');
+            a.href = blobUrl;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.click();
           }
+          setTimeout(function () {
+            try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+          }, 60000);
         });
       }
 
@@ -3262,6 +3718,63 @@
             await navigator.clipboard.writeText(state.offerEval.finalReview.markdownSummary || '');
             copyBtn.textContent = L('Copied ✓', '已复制 ✓', 'Copiado ✓');
             setTimeout(function () { copyBtn.textContent = L('Copy Text', '复制摘要', 'Copiar'); }, 1800);
+          } catch (_) {}
+        });
+      }
+
+      // Renter Copilot workflow events
+      var jumpCalcBtn = bodyEl.querySelector('#bcJumpRenterCalcBtn');
+      if (jumpCalcBtn) {
+        jumpCalcBtn.addEventListener('click', function () {
+          var bd = document.getElementById('bcReportModalBackdrop');
+          if (bd) bd.classList.remove('on');
+          if (window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.jumpToSection === 'function') {
+            window.OpenEstateWorkspace.jumpToSection('renterIntelPanel', true, { pushHash: true });
+          }
+        });
+      }
+      var jumpLeaseBtn = bodyEl.querySelector('#bcJumpLeaseStudioBtn');
+      if (jumpLeaseBtn) {
+        jumpLeaseBtn.addEventListener('click', function () {
+          var bd = document.getElementById('bcReportModalBackdrop');
+          if (bd) bd.classList.remove('on');
+          if (window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.jumpToSection === 'function') {
+            window.OpenEstateWorkspace.jumpToSection('leaseReviewPanel', true, { pushHash: true });
+          }
+        });
+      }
+      bodyEl.querySelectorAll('.bc-tour-chk').forEach(function (chk) {
+        chk.addEventListener('change', function () {
+          var tid = chk.getAttribute('data-tour-id');
+          if (tid) state.renterTourChecks[tid] = !!chk.checked;
+        });
+      });
+      var renterScriptTa = bodyEl.querySelector('#bcRenterScriptTa');
+      if (renterScriptTa) {
+        renterScriptTa.addEventListener('input', function () {
+          state.renterScriptDraft = renterScriptTa.value;
+        });
+      }
+      var copyTourBtn = bodyEl.querySelector('#bcCopyTourListBtn');
+      if (copyTourBtn) {
+        copyTourBtn.addEventListener('click', async function () {
+          var data = buildRenterTourAndScriptData();
+          var txt = data.items.map(function (it, idx) { return (idx + 1) + '. [ ] ' + it.title + (it.reason ? (' — ' + it.reason) : ''); }).join('\n');
+          try {
+            await navigator.clipboard.writeText(txt);
+            copyTourBtn.textContent = L('Copied ✓', '已复制 ✓', 'Copiado ✓');
+            setTimeout(function () { copyTourBtn.textContent = L('Copy Checklist', '复制清单', 'Copiar Lista'); }, 1800);
+          } catch (_) {}
+        });
+      }
+      var copyScriptBtn = bodyEl.querySelector('#bcCopyRenterScriptBtn');
+      if (copyScriptBtn) {
+        copyScriptBtn.addEventListener('click', async function () {
+          var txt = (renterScriptTa && renterScriptTa.value) || state.renterScriptDraft || '';
+          try {
+            await navigator.clipboard.writeText(txt);
+            copyScriptBtn.textContent = L('Copied ✓', '已复制 ✓', 'Copiado ✓');
+            setTimeout(function () { copyScriptBtn.textContent = L('Copy Script', '一键复制话术', 'Copiar Guión'); }, 1800);
           } catch (_) {}
         });
       }
@@ -3294,6 +3807,7 @@
         state.regUser = getStoredUser();
         renderHeaderBar();
         if (inpEl) {
+          inpEl.setAttribute('aria-label', L('Property street address', '房产街道地址', 'Dirección de la propiedad'));
           inpEl.setAttribute('placeholder', L(
             'Enter a US property street address (e.g., 123 Synth Main St, San Jose, CA 95112)…',
             '输入美国房产街道地址（如 123 Synth Main St, San Jose, CA 95112）…',
@@ -3313,7 +3827,7 @@
   function openReportCopilotModal(slug, address, modalOpts) {
     modalOpts = modalOpts || {};
     injectStyles();
-    var curRole = readInitialRole();
+    var curRole = modalOpts.role ? normalizeAssistantRole(modalOpts.role) : readInitialRole();
     var backdrop = document.getElementById('bcReportModalBackdrop');
     if (!backdrop) {
       backdrop = document.createElement('div');
@@ -3334,6 +3848,11 @@
       });
       var closeBtn = backdrop.querySelector('#bcCloseModalBtn');
       if (closeBtn) closeBtn.addEventListener('click', function () { backdrop.classList.remove('on'); });
+      window.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && backdrop.classList.contains('on')) {
+          backdrop.classList.remove('on');
+        }
+      });
     }
     backdrop.classList.add('on');
     syncModalChrome(curRole);
@@ -3358,6 +3877,9 @@
     } else {
       modalInstance.rerender();
       modalInstance.openFn(targetFn);
+    }
+    if (modalOpts.role && modalInstance && typeof modalInstance.setRole === 'function') {
+      modalInstance.setRole(modalOpts.role);
     }
   }
 

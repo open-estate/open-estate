@@ -330,7 +330,7 @@ fn pick_subject<'a>(
 
 /// Version of the property-geometry fields (`house.footprint`, `house.additionalStructures`,
 /// `house.lotPolygon`, areas). Stored reports below this version are recomputed once when next read.
-pub const GEOMETRY_VERSION: i64 = 3;
+pub const GEOMETRY_VERSION: i64 = 5;
 
 /// `building=*` values for structures that are never the main dwelling.
 fn is_outbuilding_tag(tag: &str) -> bool {
@@ -338,6 +338,126 @@ fn is_outbuilding_tag(tag: &str) -> bool {
         tag,
         "garage" | "garages" | "detached_garage" | "carport" | "shed" | "greenhouse" | "roof"
     )
+}
+
+/// `building=*` values that represent multi-unit or non-accessory complex buildings and must never
+/// be classified as a private ADU / Guest Unit.
+fn is_complex_or_non_adu_building_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "apartments"
+            | "dormitory"
+            | "terrace"
+            | "commercial"
+            | "retail"
+            | "office"
+            | "civic"
+            | "public"
+            | "school"
+            | "church"
+            | "clubhouse"
+            | "industrial"
+            | "warehouse"
+    )
+}
+
+fn geo_has_unit_designator(geo: &Value) -> bool {
+    ["displayAddress", "input", "matchedAddress"]
+        .iter()
+        .filter_map(|k| geo.get(*k).and_then(Value::as_str))
+        .any(|s| crate::property::public_records::extract_unit_token(s).is_some())
+}
+
+/// Returns `true` when the subject property is an attached/multi-unit dwelling (condo, apartment,
+/// co-op, townhome, multi-family, unit-addressed property, or `COM` common-area parcel) whose
+/// shared parcel may contain sibling residential buildings that are NOT private ADUs of this unit.
+fn is_multi_unit_or_shared_complex(facts: &Value, geo: &Value) -> bool {
+    if geo_has_unit_designator(geo) {
+        return true;
+    }
+    if ["displayAddress", "address", "streetAddress"]
+        .iter()
+        .filter_map(|k| facts.get(*k).and_then(Value::as_str))
+        .any(|s| crate::property::public_records::extract_unit_token(s).is_some())
+    {
+        return true;
+    }
+    let parcel_type = facts
+        .pointer("/countyRawAttributes/ParcelType")
+        .or_else(|| facts.pointer("/countyRecords/parcelIdentity/parcelType"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if parcel_type.eq_ignore_ascii_case("COM") {
+        return true;
+    }
+    for ptr in [
+        "/propertyType",
+        "/buildingRegister/propertyType",
+        "/buildingRegister/assetClass",
+        "/countyRecords/buildingRecord/useDescription",
+    ] {
+        if let Some(s) = facts.pointer(ptr).and_then(Value::as_str) {
+            let l = s.to_ascii_lowercase();
+            if l.contains("condo")
+                || l.contains("co-op")
+                || l.contains("coop")
+                || l.contains("apart")
+                || l.contains("townhouse")
+                || l.contains("townhome")
+                || l.contains("rowhouse")
+                || l.contains("attached")
+                || l.contains("multi-family")
+                || l.contains("multifamily")
+                || l.contains("multi-unit")
+                || l.contains("multi unit")
+                || l.contains("2-4 unit")
+                || l.contains("duplex")
+                || l.contains("triplex")
+                || l.contains("fourplex")
+                || l.contains("quadplex")
+                || l.contains("complex")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Filters on-lot structures so sibling residential buildings in a multi-unit apartment/condo/townhome
+/// complex are treated as neutral neighbor/complex buildings (`diagram.buildings`) rather than private
+/// accessory structures (`house.additionalStructures`).
+fn is_subject_accessory_structure(
+    b: &OsmWay,
+    subject: Option<&OsmWay>,
+    facts: &Value,
+    geo: &Value,
+) -> bool {
+    let tag = building_tag(b);
+    let (area_m2, _, _) = ring_area_centroid(&b.coords);
+    let area_sqft = (area_m2 * SQM_TO_SQFT).round() as i64;
+    if is_complex_or_non_adu_building_tag(&tag) {
+        return false;
+    }
+    if is_multi_unit_or_shared_complex(facts, geo) {
+        // On a shared multi-unit / HOA complex parcel, other residential or large buildings are
+        // sibling complex buildings — never this unit's private ADU or garage.
+        if !is_outbuilding_tag(&tag) || area_sqft >= 1_000 {
+            return false;
+        }
+    }
+    let subj_large_shared = subject
+        .map(|s| {
+            let s_tag = building_tag(s);
+            let (s_m2, _, _) = ring_area_centroid(&s.coords);
+            is_complex_or_non_adu_building_tag(&s_tag) || s_m2 >= 260.0
+        })
+        .unwrap_or(false);
+    if subj_large_shared && !is_outbuilding_tag(&tag) && area_sqft >= 2_000 {
+        return false;
+    }
+    true
 }
 
 fn building_tag(b: &OsmWay) -> String {
@@ -739,7 +859,11 @@ pub(crate) fn select_property<'a>(
         if let Some(k) = kept {
             if !stands_on_lot(k) {
                 if let Some(r) = lot {
-                    if let Some(c) = carve_unit_from_shared_building(&[k], r) {
+                    if let Some(c) = carve_unit_from_shared_building(&[k], r).or_else(|| {
+                        address_parcel
+                            .then(|| carve_unit_from_shared_building(&buildings, r))
+                            .flatten()
+                    }) {
                         let w = c.unit_way.clone();
                         shared_carved = Some(c);
                         (Some(Cow::Owned(w)), found_method.clone(), true)
@@ -839,9 +963,14 @@ pub(crate) fn select_property<'a>(
         .map(|c| c.remainder_rings)
         .unwrap_or_default();
 
+    let has_unit_addr = geo_has_unit_designator(geo);
     let additional: Vec<&OsmWay> = match subject.as_deref() {
         None => Vec::new(),
         Some(s) => {
+            let subj_tag = building_tag(s);
+            let subj_area_m2 = area_of(s);
+            let subj_is_complex =
+                is_complex_or_non_adu_building_tag(&subj_tag) || (has_unit_addr && subj_area_m2 >= 220.0);
             // Houses a stray outbuilding could belong to instead.
             let other_houses: Vec<&OsmWay> = buildings
                 .iter()
@@ -855,6 +984,16 @@ pub(crate) fn select_property<'a>(
                 .copied()
                 .filter(|b| b.id != s.id)
                 .filter(|b| {
+                    let b_tag = building_tag(b);
+                    if is_complex_or_non_adu_building_tag(&b_tag) {
+                        return false;
+                    }
+                    if (has_unit_addr || subj_is_complex)
+                        && !is_outbuilding_tag(&b_tag)
+                        && (area_of(b) >= 140.0 || subj_is_complex)
+                    {
+                        return false;
+                    }
                     is_additional_structure_on_lot(
                         b,
                         s,
@@ -2982,13 +3121,17 @@ pub async fn run_fengshui_full(
         .collect();
 
     let lot_ring_opt = selection.lot.clone();
+    let main_area_sqft = subject.map(|s| (ring_area_centroid(&s.coords).0 * SQM_TO_SQFT).round() as i64);
     let mut additional_ids: HashSet<i64> = HashSet::new();
     let mut additional_json: Vec<Value> = Vec::new();
     let mut diag_additional: Vec<Vec<[f64; 2]>> = Vec::new();
     for &b in &selection.additional {
+        if !is_subject_accessory_structure(b, subject, facts, geo) {
+            continue;
+        }
         additional_ids.insert(b.id);
         diag_additional.push(to_local(&b.coords));
-        additional_json.push(structure_json(b, facts));
+        additional_json.push(structure_json_with_main(b, main_area_sqft, facts));
     }
 
     let mut diag_buildings: Vec<Vec<[f64; 2]>> = selection
@@ -3517,7 +3660,12 @@ fn tag_f64(b: &OsmWay, key: &str) -> Option<f64> {
 
 /// One on-lot structure for `house.additionalStructures`. The area is the WGS84 geodesic area of the
 /// footprint at full source precision, not of the rounded coordinates that are stored for drawing.
+#[cfg(test)]
 fn structure_json(b: &OsmWay, facts: &Value) -> Value {
+    structure_json_with_main(b, None, facts)
+}
+
+fn structure_json_with_main(b: &OsmWay, main_area_sqft: Option<i64>, facts: &Value) -> Value {
     let (area_m2, _, _) = ring_area_centroid(&b.coords);
     let area_sqft = (area_m2 * SQM_TO_SQFT).round() as i64;
     let tag = building_tag(b);
@@ -3525,6 +3673,7 @@ fn structure_json(b: &OsmWay, facts: &Value) -> Value {
         if tag.is_empty() { "yes" } else { tag.as_str() },
         b.tags.contains_key("addr:unit"),
         area_sqft,
+        main_area_sqft,
         facts,
     );
     json!({
@@ -3809,13 +3958,73 @@ fn is_additional_structure_on_lot(
     nearest_other >= (gap * 1.5).max(gap + 2.0)
 }
 
+fn facts_confirm_existing_adu(facts: &Value) -> bool {
+    if facts
+        .pointer("/countyRecords/buildingRecord/aduPermitted")
+        .and_then(Value::as_bool)
+        == Some(true)
+        || facts
+            .pointer("/countyRecords/buildingRecord/aduCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            > 0
+        || facts
+            .pointer("/countyRecords/buildingRecord/aduSqft")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            > 80.0
+        || facts.get("hasAdu").and_then(Value::as_bool) == Some(true)
+        || facts.get("hasExistingAdu").and_then(Value::as_bool) == Some(true)
+        || facts.get("aduPermitted").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    let pt = facts
+        .get("propertyType")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            facts
+                .pointer("/buildingRegister/propertyType")
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if pt.contains("adu") || pt.contains("in-law") || pt.contains("guest") || pt.contains("2nd") {
+        return true;
+    }
+    facts
+        .get("features")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter().any(|x| {
+                x.as_str()
+                    .map(|s| {
+                        let l = s.to_ascii_lowercase();
+                        l.contains("adu") || l.contains("in-law") || l.contains("guest house")
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn classify_accessory_structure(
     bldg_tag: &str,
     has_unit_tag: bool,
     area_sqft: i64,
+    main_area_sqft: Option<i64>,
     facts: &Value,
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     let t = bldg_tag.trim().to_ascii_lowercase();
+    let is_complex = is_multi_unit_or_shared_complex(facts, &Value::Null);
+    let confirmed_adu = facts_confirm_existing_adu(facts);
+    let max_adu_sqft = if confirmed_adu { 1_800 } else { 1_500 };
+    let subordinate_to_main = confirmed_adu
+        || main_area_sqft
+            .filter(|&m| m > 0)
+            .map(|m| area_sqft <= m)
+            .unwrap_or(true);
+
     match t.as_str() {
         "garage" | "garages" | "detached_garage" => (
             "garage",
@@ -3830,9 +4039,20 @@ fn classify_accessory_structure(
             "附属棚屋",
             "Cobertizo / Anexo",
         ),
-        "cabin" | "bungalow" | "house" | "residential" | "detached" | "studio" | "apartments"
-        | "dormitory"
-            if area_sqft >= 160 =>
+        tag if is_complex_or_non_adu_building_tag(tag) => (
+            "complex_building",
+            "Complex Building",
+            "园区其他建筑",
+            "Edificio del complejo",
+        ),
+        _ if is_complex => (
+            "complex_building",
+            "Complex Building",
+            "社区其他楼栋",
+            "Edificio del complejo",
+        ),
+        "cabin" | "bungalow" | "house" | "residential" | "detached" | "studio"
+            if (160..=max_adu_sqft).contains(&area_sqft) && subordinate_to_main =>
         {
             (
                 "adu",
@@ -3841,46 +4061,21 @@ fn classify_accessory_structure(
                 "ADU / Unidad anexa",
             )
         }
-        _ if has_unit_tag => (
+        _ if has_unit_tag && (160..=max_adu_sqft).contains(&area_sqft) && subordinate_to_main => (
             "adu",
             "ADU / Guest Unit",
             "附属住宅 (ADU)",
             "ADU / Unidad anexa",
         ),
         _ => {
-            let pt = facts
-                .get("propertyType")
-                .and_then(|v| v.as_str())
-                .or_else(|| {
-                    facts
-                        .pointer("/buildingRegister/propertyType")
-                        .and_then(|v| v.as_str())
-                })
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let feats_has_adu = facts
-                .get("features")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter().any(|x| {
-                        x.as_str()
-                            .map(|s| {
-                                let l = s.to_ascii_lowercase();
-                                l.contains("adu")
-                                    || l.contains("in-law")
-                                    || l.contains("guest house")
-                            })
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false);
-            if (pt.contains("adu")
-                || pt.contains("in-law")
-                || pt.contains("guest")
-                || pt.contains("2nd")
-                || feats_has_adu)
-                && area_sqft >= 220
-            {
+            if area_sqft > max_adu_sqft {
+                (
+                    "other_building",
+                    "Secondary Building",
+                    "地块内其他建筑",
+                    "Otro edificio",
+                )
+            } else if confirmed_adu && area_sqft >= 220 {
                 (
                     "adu_or_garage",
                     "ADU / Garage",
@@ -3940,16 +4135,58 @@ pub fn sync_house_footprint_into_facts(facts: &mut Value, house: &Value) {
     }
     if let Some(sq) = fobj.get("sqft").and_then(Value::as_f64).filter(|&s| s > 0.0) {
         let ratio = fp_sq / sq;
-        let check = json!({
-            "key": "footprint",
-            "text": format!(
-                "Mapped building footprint ≈ {} sq ft vs {} sq ft living area{}.",
-                fp_sq.round() as i64,
-                sq.round() as i64,
-                if ratio < 0.75 { " — suggests a multi-story layout" } else { "" }
-            ),
-            "ok": ratio > 0.45 && ratio < 1.85,
-        });
+        let pt_lc = fobj
+            .get("propertyType")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                fobj.get("buildingRegister")
+                    .and_then(|br| br.get("assetClass"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_shared_condo =
+            (pt_lc.contains("condo") || pt_lc.contains("co-op")) && ratio >= 1.85;
+        let is_shared_multi_unit = !is_shared_condo
+            && (pt_lc.contains("apart")
+                || pt_lc.contains("town")
+                || pt_lc.contains("rowhouse")
+                || pt_lc.contains("attached")
+                || pt_lc.contains("multi-family")
+                || pt_lc.contains("multifamily"))
+            && ratio >= 1.85;
+        let check = if is_shared_condo {
+            json!({
+                "key": "footprint",
+                "text": format!(
+                    "Shared condominium building footprint ≈ {} sq ft (unit living area {} sq ft).",
+                    fp_sq.round() as i64,
+                    sq.round() as i64,
+                ),
+                "ok": true,
+            })
+        } else if is_shared_multi_unit {
+            json!({
+                "key": "footprint",
+                "text": format!(
+                    "Shared multi-unit building footprint ≈ {} sq ft (unit living area {} sq ft).",
+                    fp_sq.round() as i64,
+                    sq.round() as i64,
+                ),
+                "ok": true,
+            })
+        } else {
+            json!({
+                "key": "footprint",
+                "text": format!(
+                    "Mapped building footprint ≈ {} sq ft vs {} sq ft living area{}.",
+                    fp_sq.round() as i64,
+                    sq.round() as i64,
+                    if ratio < 0.75 { " — suggests a multi-story layout" } else { "" }
+                ),
+                "ok": ratio > 0.45 && ratio < 1.85,
+            })
+        };
         if let Some(checks) = fobj.get_mut("checks").and_then(Value::as_array_mut) {
             if let Some(existing) = checks
                 .iter_mut()
@@ -3984,8 +4221,12 @@ pub async fn refresh_property_geometry(
         "lotDepthFt",
     ];
     if let Some(p) = parcel.filter(|p| p.contains_key("parcelPolygon")) {
+        let addr_matched = p.get("parcelMatch").and_then(Value::as_str) == Some("address");
         for target in ["/facts", "/modules/facts/data"] {
             if let Some(obj) = report.pointer_mut(target).and_then(Value::as_object_mut) {
+                let prev_gis = obj.get("lotGisSqft").and_then(Value::as_i64);
+                let prev_lot = obj.get("lotSqft").and_then(Value::as_i64);
+                let lot_was_gis_derived = prev_gis.is_some() && prev_lot == prev_gis;
                 // The outline and everything measured from it are replaced as one unit.
                 for k in OUTLINE_KEYS {
                     match p.get(k) {
@@ -3993,10 +4234,101 @@ pub async fn refresh_property_geometry(
                         None => obj.remove(k),
                     };
                 }
-                for k in ["apn", "lotSqft"] {
-                    if !obj.contains_key(k) {
-                        if let Some(v) = p.get(k) {
-                            obj.insert(k.to_string(), v.clone());
+                if !obj.contains_key("apn") || addr_matched {
+                    if let Some(v) = p.get("apn") {
+                        obj.insert("apn".to_string(), v.clone());
+                        if let Some(br) =
+                            obj.get_mut("buildingRegister").and_then(Value::as_object_mut)
+                        {
+                            br.insert("apn".to_string(), v.clone());
+                        }
+                    }
+                }
+                if !obj.contains_key("lotSqft") || lot_was_gis_derived {
+                    let living_sq = obj.get("sqft").and_then(Value::as_f64).filter(|&s| s > 0.0);
+                    let dims_str = match (
+                        p.get("lotFrontageFt").and_then(Value::as_i64),
+                        p.get("lotDepthFt").and_then(Value::as_i64),
+                    ) {
+                        (Some(fr), Some(dp)) => {
+                            let rear = p
+                                .get("lotRearFt")
+                                .and_then(Value::as_i64)
+                                .map(|r| format!(" ({r} ft rear)"))
+                                .unwrap_or_default();
+                            Some(format!("{fr} ft front × {dp} ft deep{rear}"))
+                        }
+                        _ => None,
+                    };
+                    if let Some(v) = p.get("lotSqft") {
+                        obj.insert("lotSqft".to_string(), v.clone());
+                        if let Some(br) =
+                            obj.get_mut("buildingRegister").and_then(Value::as_object_mut)
+                        {
+                            br.insert("lotSqft".to_string(), v.clone());
+                            if let Some(ls) = v.as_f64().filter(|&s| s > 0.0) {
+                                br.insert("lotAcres".to_string(), json!(round_n(ls / 43_560.0, 4)));
+                                if let Some(sq) = living_sq {
+                                    br.insert("farPct".to_string(), json!(round_n((sq / ls) * 100.0, 1)));
+                                    br.insert("farRatio".to_string(), json!(round_n(sq / ls, 2)));
+                                }
+                            }
+                            if let Some(ref d) = dims_str {
+                                br.insert("lotDimensions".to_string(), json!(d));
+                            }
+                            if let Some(ln) = p.get("lotNote") {
+                                br.insert("lotNote".to_string(), ln.clone());
+                            }
+                        }
+                    }
+                    for rk in ["lotReconciliation", "lotNote"] {
+                        if let Some(v) = p.get(rk) {
+                            obj.insert(rk.to_string(), v.clone());
+                        }
+                    }
+                    if let Some(lr) = p.get("lotReconciliation") {
+                        if let Some(cr_lr) = obj
+                            .get_mut("countyRecords")
+                            .and_then(|cr| cr.get_mut("lotReconciliation"))
+                            .and_then(Value::as_object_mut)
+                        {
+                            if let Some(lr_obj) = lr.as_object() {
+                                for (k, v) in lr_obj {
+                                    cr_lr.insert(k.clone(), v.clone());
+                                }
+                            }
+                            if let Some(ref d) = dims_str {
+                                cr_lr.insert("dimensions".to_string(), json!(d));
+                            }
+                            for (dk, pk) in [
+                                ("frontageFt", "lotFrontageFt"),
+                                ("depthFt", "lotDepthFt"),
+                                ("rearFt", "lotRearFt"),
+                                ("note", "lotNote"),
+                            ] {
+                                if let Some(v) = p.get(pk) {
+                                    cr_lr.insert(dk.to_string(), v.clone());
+                                }
+                            }
+                        }
+                        if let (Some(auth), Some(leg_ac), Some(leg_ls)) = (
+                            lr.get("authoritativeLotSqft").and_then(Value::as_i64),
+                            lr.get("legacyRollAcres").and_then(Value::as_f64),
+                            lr.get("legacyAcreDerivedSqft").and_then(Value::as_i64),
+                        ) {
+                            if lr.get("acreTruncationFlagged").and_then(Value::as_bool) == Some(true) {
+                                if let Some(checks) = obj.get_mut("checks").and_then(Value::as_array_mut) {
+                                    if let Some(chk) = checks.iter_mut().find(|c| c.get("key").and_then(Value::as_str) == Some("lot_reconciliation")) {
+                                        *chk = json!({
+                                            "key": "lot_reconciliation",
+                                            "text": format!(
+                                                "County lot reconciliation: {auth} sq ft authoritative roll/GIS area used instead of 2-decimal acre truncation ({leg_ac:.2} ac × 43,560 = {leg_ls} sq ft)."
+                                            ),
+                                            "ok": true,
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -4110,14 +4442,19 @@ pub async fn refresh_property_geometry(
             .collect()
     };
     let (area_m2, _, _) = ring_area_centroid(&subject.coords);
-    let additional_ids: HashSet<i64> = selection.additional.iter().map(|b| b.id).collect();
-    let additional_json: Vec<Value> = selection
+    let main_area_sqft = Some((area_m2 * SQM_TO_SQFT).round() as i64);
+    let filtered_additional: Vec<&OsmWay> = selection
         .additional
         .iter()
-        .map(|b| structure_json(b, &facts))
+        .copied()
+        .filter(|b| is_subject_accessory_structure(b, Some(subject), &facts, &geo))
         .collect();
-    let diag_additional: Vec<Vec<[f64; 2]>> = selection
-        .additional
+    let additional_ids: HashSet<i64> = filtered_additional.iter().map(|b| b.id).collect();
+    let additional_json: Vec<Value> = filtered_additional
+        .iter()
+        .map(|b| structure_json_with_main(b, main_area_sqft, &facts))
+        .collect();
+    let diag_additional: Vec<Vec<[f64; 2]>> = filtered_additional
         .iter()
         .map(|b| to_local(&b.coords))
         .collect();
@@ -4146,6 +4483,9 @@ pub async fn refresh_property_geometry(
     };
     let mut updated_house_snapshot: Option<Value> = None;
     if let Some(h) = fs_data.get_mut("house").and_then(Value::as_object_mut) {
+        if subject.id > 0 && subject.id != keep_id {
+            h.insert("osmId".into(), json!(subject.id));
+        }
         h.insert("footprint".into(), ring_json(&subject.coords));
         h.insert("areaM2".into(), json!(round_n(area_m2, 1)));
         h.insert(
@@ -4750,5 +5090,143 @@ mod property_selection_tests {
             (step_x - 2.71).abs() < 0.35 && (step_y - (-7.15)).abs() < 0.45,
             "co-registered lot step corner ({step_x:.2}, {step_y:.2}) must lock onto roof step (2.71, -7.15)"
         );
+    }
+
+    #[test]
+    fn condominium_building_on_reconstructed_master_lot_is_on_lot_and_check_is_clean() {
+        let (c_lat, c_lon) = (37.3399, -121.8943);
+        // 80 m x 60 m = 4,800 m² (~51,667 sq ft) mid-rise condo building on a 95 m x 75 m = 7,125 m² (~76,693 sq ft) master lot.
+        let condo_bldg = osm_way(
+            39018438,
+            &rect_coords(c_lat, c_lon, -40.0, -30.0, 40.0, 30.0),
+            &[("building", "apartments"), ("building:levels", "4")],
+        );
+        let master_lot = rect_coords(c_lat, c_lon, -47.5, -37.5, 47.5, 37.5);
+        let geo = json!({
+            "matchedAddress": "46 W SYNTHJULIAN ST, SAN JOSE, CA, 95110",
+            "displayAddress": "46 W Synthjulian St #217, San Jose, CA 95110"
+        });
+        let (st_lat, st_lon) = pt_at(c_lat, c_lon, -15.0, 42.0);
+        let sel = select_property(
+            std::slice::from_ref(&condo_bldg),
+            st_lat,
+            st_lon,
+            &geo,
+            Some(&master_lot),
+            Some("address"),
+            None,
+        );
+        assert_eq!(sel.subject_on_lot, Some(true));
+        assert_eq!(sel.subject.as_deref().map(|b| b.id), Some(39018438));
+        assert!(sel.lot.is_some());
+
+        let mut facts = json!({
+            "propertyType": "Condominium",
+            "sqft": 2661,
+            "lotSqft": 76693,
+            "buildingRegister": { "assetClass": "Condo / Co-op", "footprintSqft": null, "lotCoveragePct": null },
+            "checks": []
+        });
+        sync_house_footprint_into_facts(
+            &mut facts,
+            &json!({ "areaSqft": 51667, "lotAreaSqft": 76693, "onLot": true }),
+        );
+        assert_eq!(facts["buildingRegister"]["footprintSqft"], json!(51667));
+        assert!(facts["buildingRegister"]["lotCoveragePct"].as_f64().unwrap() > 60.0);
+        assert_eq!(facts["checks"][0]["ok"], json!(true));
+        assert!(
+            facts["checks"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Shared condominium building footprint")
+        );
+    }
+
+    #[test]
+    fn multi_building_apartment_or_townhome_complex_never_labels_sibling_buildings_as_adu() {
+        let (c_lat, c_lon) = (37.2844, -121.9540);
+        // Shared ~39,641 sq ft complex lot with 3 large multi-unit residential buildings
+        // (east row ~6,175 sq ft, west row ~5,632 sq ft, north row ~2,973 sq ft) tagged `building=house` in OSM.
+        let complex_lot = rect_coords(c_lat, c_lon, -26.0, -42.0, 26.0, 44.0);
+        let east_row = osm_way(
+            401516227,
+            &rect_coords(c_lat, c_lon, 4.0, -34.0, 16.0, 14.0),
+            &[("building", "house")],
+        );
+        let west_row = osm_way(
+            401516228,
+            &rect_coords(c_lat, c_lon, -18.0, -34.0, -7.0, 14.0),
+            &[("building", "house")],
+        );
+        let north_row = osm_way(
+            401516224,
+            &rect_coords(c_lat, c_lon, -11.0, 24.0, 11.0, 36.5),
+            &[("building", "house")],
+        );
+        let ways = vec![east_row.clone(), west_row.clone(), north_row.clone()];
+        let geo = json!({
+            "matchedAddress": "236 SYNTHRINCON AVE, CAMPBELL, CA, 95008",
+            "displayAddress": "236 Synthrincon Ave Unit P, Campbell, CA 95008"
+        });
+        let (q_lat, q_lon) = pt_at(c_lat, c_lon, 0.0, 10.0);
+
+        let sel = select_property(
+            &ways,
+            q_lat,
+            q_lon,
+            &geo,
+            Some(&complex_lot),
+            Some("contains"),
+            None,
+        );
+        assert!(
+            sel.additional.is_empty(),
+            "sibling residential buildings in a multi-unit complex must never be claimed as additionalStructures: {:?}",
+            ids(&sel.additional)
+        );
+
+        // Even if `classify_accessory_structure` is invoked directly on complex or oversized buildings,
+        // it must NEVER classify them as an ADU / Guest Unit.
+        let th_facts = json!({
+            "propertyType": "Townhouse",
+            "sqft": 1319,
+            "countyRawAttributes": { "ParcelType": "COM" }
+        });
+        let (k1, lbl1, _, _) = classify_accessory_structure("house", false, 2973, Some(6175), &th_facts);
+        assert_ne!(k1, "adu");
+        assert!(!lbl1.to_ascii_lowercase().contains("adu"), "got {lbl1}");
+        let (k2, lbl2, _, _) = classify_accessory_structure("apartments", false, 5632, Some(6175), &json!({}));
+        assert_ne!(k2, "adu");
+        assert!(!lbl2.to_ascii_lowercase().contains("adu"), "got {lbl2}");
+        let (k3, lbl3, _, _) = classify_accessory_structure("house", false, 2973, Some(6175), &json!({ "propertyType": "Single-family (detached)" }));
+        assert_ne!(k3, "adu");
+        assert!(!lbl3.to_ascii_lowercase().contains("adu"), "got {lbl3}");
+
+        // Genuine detached SFR backyard ADU (620 sq ft on a 2,200 sq ft SFR lot) still classifies cleanly as ADU.
+        let (k_adu, lbl_adu, _, _) = classify_accessory_structure(
+            "house",
+            false,
+            620,
+            Some(2200),
+            &json!({ "propertyType": "Single-family (detached)" }),
+        );
+        assert_eq!(k_adu, "adu");
+        assert_eq!(lbl_adu, "ADU / Guest Unit");
+
+        // Refreshing a stored report previously anchored on the wrong East row (`401516227`) snaps cleanly
+        // onto Unit P's carved footprint on the West row (`401516228`) when the address-matched unit parcel arrives.
+        let unit_p_lot = rect_coords(c_lat, c_lon, -18.5, -18.0, -6.5, -11.5);
+        let sel_ref = select_property(
+            &ways,
+            q_lat,
+            q_lon,
+            &geo,
+            Some(&unit_p_lot),
+            Some("address"),
+            Some(401516227),
+        );
+        assert_eq!(sel_ref.subject.as_deref().map(|b| b.id), Some(401516228));
+        assert_eq!(sel_ref.subject_on_lot, Some(true));
+        assert!(sel_ref.additional.is_empty());
     }
 }

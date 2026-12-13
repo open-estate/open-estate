@@ -220,6 +220,36 @@ impl LazyExecutor {
             }
         }
 
+        if job.extension_id == "solar_potential" && !extra_params.contains_key("report_json") {
+            if let Some(ref rep) = cached_rep {
+                let mut slim = serde_json::Map::new();
+                for key in [
+                    "meta",
+                    "geo",
+                    "facts",
+                    "hoaProfile",
+                    "buyerDiligence",
+                    "diligence",
+                ] {
+                    if let Some(v) = rep.get(key) {
+                        slim.insert(key.to_string(), v.clone());
+                    }
+                }
+                let mut slim_mods = serde_json::Map::new();
+                for mkey in ["fengshui", "market"] {
+                    if let Some(mv) = rep.pointer(&format!("/modules/{mkey}")) {
+                        slim_mods.insert(mkey.to_string(), mv.clone());
+                    }
+                }
+                if !slim_mods.is_empty() {
+                    slim.insert("modules".to_string(), Value::Object(slim_mods));
+                }
+                if let Ok(serialized) = serde_json::to_string(&Value::Object(slim)) {
+                    extra_params.insert("report_json".to_string(), serialized);
+                }
+            }
+        }
+
         let address = {
             let a = pick_str("address", "displayAddress");
             if a.is_empty() {
@@ -432,15 +462,48 @@ impl LazyExecutor {
             Err(_) => json!({}),
         };
 
-        let payload = json!({
+        let envelopes_val = test_res
+            .canonical_json
+            .get("envelopes")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+
+        let solar_section_data = if job.extension_id == "solar_potential"
+            || job.section_id == "solar"
+        {
+            envelopes_val.as_array().and_then(|arr| {
+                arr.iter().find_map(|env_entry| {
+                    let raw = env_entry
+                        .pointer("/envelope/payload/rawJson")
+                        .or_else(|| env_entry.pointer("/envelope/payload/RawJson"))
+                        .or_else(|| env_entry.pointer("/envelope/payload/raw_json"))
+                        .or_else(|| env_entry.pointer("/payload/rawJson"))
+                        .or_else(|| env_entry.pointer("/payload/RawJson"))?;
+                    match raw {
+                        Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                        Value::Object(_) => Some(raw.clone()),
+                        _ => None,
+                    }
+                })
+            })
+        } else {
+            None
+        };
+
+        let mut payload = json!({
             "extensionId": job.extension_id,
             "sectionId": job.section_id,
             "reportPatch": report_patch,
-            "envelopes": test_res.canonical_json.get("envelopes").cloned().unwrap_or_else(|| json!([])),
+            "envelopes": envelopes_val,
             "attributions": report_patch.get("attributions").cloned().unwrap_or_else(|| json!([])),
             "latencyMs": test_res.latency_ms,
             "envelopeCount": test_res.envelope_count,
         });
+        if let Some(solar_data) = solar_section_data {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("sectionData".to_string(), solar_data);
+            }
+        }
 
         let expires_at = policy
             .cache_ttl_secs

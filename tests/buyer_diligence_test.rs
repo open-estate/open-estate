@@ -577,19 +577,32 @@ async fn test_4_pos_mandates_nj_oil_tank_east_bay_sewer_rural_septic_well_and_fc
         json!({ "restaurant": { "oneMile": 0 } });
 
     let rural_bd = build_buyer_diligence_and_hoa_deterministic(&rural_rep).buyer_diligence;
+    // Strict provenance: large lot alone without explicit water/sewer record must NOT assert private well/septic
     assert_eq!(
         ptr(
             &rural_bd,
             "/utilitiesAndMandates/sewerAndSeptic/isLikelyPrivateSeptic"
         ),
-        &json!(true)
+        &json!(false)
     );
     assert_eq!(
         ptr(
             &rural_bd,
             "/utilitiesAndMandates/waterSource/isLikelyPrivateWell"
         ),
-        &json!(true)
+        &json!(false)
+    );
+    assert!(
+        ptr(&rural_bd, "/utilitiesAndMandates/waterSource/classification")
+            .as_str()
+            .unwrap_or("")
+            .contains("Unknown")
+    );
+    assert!(
+        ptr(&rural_bd, "/utilitiesAndMandates/sewerAndSeptic/classification")
+            .as_str()
+            .unwrap_or("")
+            .contains("Unknown")
     );
     assert_eq!(
         ptr(&rural_bd, "/connectivity/ruralSatelliteDslRiskWarning"),
@@ -600,6 +613,27 @@ async fn test_4_pos_mandates_nj_oil_tank_east_bay_sewer_rural_septic_well_and_fc
         .and_then(Value::as_str)
         .unwrap()
         .starts_with("https://broadbandmap.fcc.gov/"));
+
+    // With explicit private well & septic facts, both flags confirm true
+    let mut rural_confirmed = rural_rep.clone();
+    rural_confirmed["facts"]["waterSource"] = json!("Private drilled well");
+    rural_confirmed["facts"]["sewer"] = json!("Private septic system");
+    let rural_confirmed_bd =
+        build_buyer_diligence_and_hoa_deterministic(&rural_confirmed).buyer_diligence;
+    assert_eq!(
+        ptr(
+            &rural_confirmed_bd,
+            "/utilitiesAndMandates/sewerAndSeptic/isLikelyPrivateSeptic"
+        ),
+        &json!(true)
+    );
+    assert_eq!(
+        ptr(
+            &rural_confirmed_bd,
+            "/utilitiesAndMandates/waterSource/isLikelyPrivateWell"
+        ),
+        &json!(true)
+    );
 
     // 4D: Zero-mock transport resilience (closed local TCP port -> graceful non-panicking fallback)
     let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

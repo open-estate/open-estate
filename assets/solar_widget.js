@@ -35,11 +35,28 @@
       noFootprint: 'No building footprint was available for this address. Showing local solar climate irradiance only.',
       provLidar: 'USGS 3DEP LiDAR + NASA POWER + PVGIS',
       provFootprint: 'Building Footprint Estimate + NASA POWER',
-      provFallback: 'Clear-Sky Astronomical Fallback',
+      provFallback: 'Clear-Sky Astronomical Estimate',
+      provNoFootprint: 'Solar Climate Irradiance (No Roof Footprint)',
+      unknown: 'Unknown',
+      unavailableTitle: 'Solar potential data is currently unavailable',
+      retryBtn: 'Retry',
       suitOptimal: 'Optimal Solar Roof',
       suitGood: 'Good Solar Roof',
       suitShaded: 'Partially Shaded Roof',
       suitHoa: 'HOA / Condo Shared Roof Caution',
+      suitNoFootprint: 'Irradiance Only · Roof Unknown',
+      noRoofAreaSub: 'No building footprint',
+      requiresFootprint: 'Requires roof geometry',
+      rateUnknown: 'Electric rate unknown',
+      optYieldLbl: 'Optimal yield',
+      climateGhi: 'Solar Irradiance (GHI)',
+      climateTilt: 'Optimal Roof Tilt',
+      climateYield: 'Optimal Specific Yield',
+      climateShade: 'Roof Shading Loss',
+      climateTariff: 'Electric Tariff',
+      sourcesTitle: 'Data Sources & Provenance',
+      fallbackBanner: 'Live NASA POWER irradiance was unreachable; showing clear-sky astronomical baseline.',
+      finUnavailNote: '20-year financial projections require both building roof geometry and a verified electric utility rate.',
       existingSolar: 'Permitted PV Detected',
       kpiSunlight: 'Usable Sunlight',
       kpiRoof: 'Usable Roof Area',
@@ -118,10 +135,27 @@
       provLidar: 'USGS 3DEP 激光雷达 + NASA POWER + PVGIS',
       provFootprint: '建筑轮廓估算 + NASA POWER',
       provFallback: '晴空天文辐射备用估算',
+      provNoFootprint: '区域太阳辐射气候数据（无屋顶轮廓）',
+      unknown: '未知',
+      unavailableTitle: '暂无法获取屋顶光伏测算数据',
+      retryBtn: '重试',
       suitOptimal: '极佳光伏屋顶',
       suitGood: '良好光伏屋顶',
       suitShaded: '部分树荫遮挡',
       suitHoa: 'HOA / 联排公寓共享屋顶提示',
+      suitNoFootprint: '仅区域光照 · 屋顶未知',
+      noRoofAreaSub: '无建筑轮廓',
+      requiresFootprint: '需建筑轮廓或 LiDAR',
+      rateUnknown: '电价未知',
+      optYieldLbl: '最优比发电量',
+      climateGhi: '太阳总辐射 (GHI)',
+      climateTilt: '最优屋顶倾角',
+      climateYield: '最优装机发电',
+      climateShade: '屋顶遮挡损耗',
+      climateTariff: '当地电价方案',
+      sourcesTitle: '数据来源与溯源',
+      fallbackBanner: 'NASA POWER 实时太阳辐射数据暂不可用，当前展示晴空天文辐射基准估算。',
+      finUnavailNote: '20 年收益测算需具备建筑屋顶几何信息与当地供电公司电价。',
       existingSolar: '已检测到许可光伏',
       kpiSunlight: '年有效等效日照',
       kpiRoof: '可用屋顶面积',
@@ -200,10 +234,27 @@
       provLidar: 'USGS 3DEP LiDAR + NASA POWER + PVGIS',
       provFootprint: 'Estimación por Huella + NASA POWER',
       provFallback: 'Estimación Astronómica de Cielo Despejado',
+      provNoFootprint: 'Irradiancia Solar Local (Sin Huella de Techo)',
+      unknown: 'Desconocido',
+      unavailableTitle: 'El análisis solar no está disponible por ahora',
+      retryBtn: 'Reintentar',
       suitOptimal: 'Techo Solar Óptimo',
       suitGood: 'Buen Techo Solar',
       suitShaded: 'Parcialmente Sombreado',
       suitHoa: 'Aviso de Techo Compartido (HOA / Condo)',
+      suitNoFootprint: 'Solo irradiancia · techo desconocido',
+      noRoofAreaSub: 'Sin huella del edificio',
+      requiresFootprint: 'Requiere geometría del techo',
+      rateUnknown: 'Tarifa eléctrica desconocida',
+      optYieldLbl: 'Rendimiento óptimo',
+      climateGhi: 'Irradiancia Solar (GHI)',
+      climateTilt: 'Inclinación Óptima',
+      climateYield: 'Rendimiento Específico',
+      climateShade: 'Pérdida por Sombra',
+      climateTariff: 'Tarifa Eléctrica',
+      sourcesTitle: 'Fuentes de Datos y Trazabilidad',
+      fallbackBanner: 'No se pudo consultar NASA POWER en vivo; se muestra referencia astronómica de cielo despejado.',
+      finUnavailNote: 'La proyección financiera a 20 años requiere geometría del techo y tarifa eléctrica verificada.',
       existingSolar: 'Solar Permitido Detectado',
       kpiSunlight: 'Sol Útil Anual',
       kpiRoof: 'Área Útil de Techo',
@@ -343,16 +394,16 @@
   function injectStyles() {
     if (document.getElementById(STYLE_ID)) return;
     var css = [
-      '.oe-sol{display:flex;flex-direction:column;gap:14px;color:var(--ink);font-family:var(--font);}',
+      '.oe-sol{container-type:inline-size;display:flex;flex-direction:column;gap:14px;color:var(--ink);font-family:var(--font);}',
       '.oe-sol-hdr{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}',
-      '.oe-sol-title{margin:0;font-size:20px;font-weight:800;letter-spacing:-.3px;color:var(--ink);}',
-      '.oe-sol-sub{margin:2px 0 0;font-size:13px;color:var(--muted);}',
+      '.oe-sol-title{margin:0;font-size:20px;font-weight:800;letter-spacing:-.3px;color:var(--ink);text-wrap:balance;}',
+      '.oe-sol-sub{margin:2px 0 0;font-size:13px;color:var(--muted);text-wrap:pretty;}',
       '.oe-sol-badges{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}',
       '.oe-sol-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);white-space:nowrap;}',
-      '.oe-sol-pill.good{background:var(--goodbg);color:var(--good);border-color:color-mix(in srgb,var(--good) 28%,transparent);}',
-      '.oe-sol-pill.watch{background:var(--watchbg);color:var(--watch);border-color:color-mix(in srgb,var(--watch) 28%,transparent);}',
-      '.oe-sol-pill.brand{background:var(--brandsoft);color:var(--brand);border-color:color-mix(in srgb,var(--brand) 30%,transparent);}',
-      '.oe-sol-alert{border:1px solid var(--line-strong);background:var(--watchbg);color:var(--watch);border-radius:12px;padding:10px 13px;font-size:12.5px;line-height:1.45;font-weight:600;}',
+      '.oe-sol-pill.good{background:var(--goodbg);color:var(--good);border-color:color-mix(in oklab,var(--good) 28%,transparent);}',
+      '.oe-sol-pill.watch{background:var(--watchbg);color:var(--watch);border-color:color-mix(in oklab,var(--watch) 28%,transparent);}',
+      '.oe-sol-pill.brand{background:var(--brandsoft);color:var(--brand);border-color:color-mix(in oklab,var(--brand) 30%,transparent);}',
+      '.oe-sol-alert{border:1px solid var(--line-strong);background:var(--watchbg);color:var(--watch);border-radius:12px;padding:10px 13px;font-size:12.5px;line-height:1.45;font-weight:600;text-wrap:pretty;}',
       '.oe-sol-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;}',
       '@media(max-width:980px){.oe-sol-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}}',
       '.oe-sol-kpi{background:var(--surface-2);border:1px solid var(--line);border-radius:13px;padding:11px 13px;display:flex;flex-direction:column;gap:2px;min-width:0;}',
@@ -365,14 +416,14 @@
       '.oe-sol-mapbox{position:relative;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--surface-2);min-height:360px;display:flex;flex-direction:column;}',
       '.oe-sol-mapbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 11px;border-bottom:1px solid var(--line);background:var(--surface);}',
       '.oe-sol-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}',
-      '.oe-sol-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);border-radius:999px;padding:4px 10px;font:700 11.5px var(--font);cursor:pointer;transition:all .14s;}',
+      '.oe-sol-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);border-radius:999px;padding:4px 10px;font:700 11.5px var(--font);cursor:pointer;transition:border-color .14s,background-color .14s,color .14s;}',
       '.oe-sol-chip.on{background:var(--brandsoft);border-color:var(--brand);color:var(--brand);}',
       '.oe-sol-chip i{width:8px;height:8px;border-radius:50%;display:inline-block;}',
       '.oe-sol-mapcanvas{position:relative;flex:1 1 auto;min-height:300px;width:100%;background:var(--soft);}',
       '.oe-sol-legend{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-top:1px solid var(--line);background:var(--surface);font-size:11.5px;color:var(--muted);}',
       '.oe-sol-grad{flex:1;max-width:190px;height:8px;border-radius:999px;background:linear-gradient(90deg,#3b1d6e 0%,#b45309 35%,#f59e0b 70%,#fde047 100%);}',
       '.oe-sol-cfg{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:12px;}',
-      '.oe-sol-cfg-t{margin:0;font-size:14.5px;font-weight:800;color:var(--ink);}',
+      '.oe-sol-cfg-t{margin:0;font-size:14.5px;font-weight:800;color:var(--ink);text-wrap:balance;}',
       '.oe-sol-slider-row{display:flex;flex-direction:column;gap:5px;background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:10px 12px;}',
       '.oe-sol-slider-hdr{display:flex;justify-content:space-between;align-items:baseline;gap:8px;}',
       '.oe-sol-slider-hdr label{font-size:12.5px;font-weight:700;color:var(--ink2);}',
@@ -383,12 +434,12 @@
       '.oe-sol-chk{display:flex;align-items:center;gap:7px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:12px;font-weight:600;color:var(--ink2);cursor:pointer;user-select:none;}',
       '.oe-sol-chk input{accent-color:var(--brand);cursor:pointer;}',
       '.oe-sol-facets{display:flex;flex-wrap:wrap;gap:6px;}',
-      '.oe-sol-facet-btn{border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);border-radius:10px;padding:6px 9px;font:600 11.5px/1.3 var(--font);cursor:pointer;text-align:left;transition:all .14s;display:flex;flex-direction:column;gap:1px;}',
+      '.oe-sol-facet-btn{border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);border-radius:10px;padding:6px 9px;font:600 11.5px/1.3 var(--font);cursor:pointer;text-align:left;transition:border-color .14s,background-color .14s,color .14s;display:flex;flex-direction:column;gap:1px;}',
       '.oe-sol-facet-btn.on{border-color:var(--brand);background:var(--brandsoft);color:var(--ink);}',
       '.oe-sol-facet-btn:hover{border-color:var(--brand2);}',
       '.oe-sol-storage{display:flex;flex-direction:column;gap:7px;background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:10px 12px;}',
       '.oe-sol-seg{display:inline-flex;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px;gap:3px;flex-wrap:wrap;}',
-      '.oe-sol-seg button{border:0;background:transparent;color:var(--ink2);font:700 12px var(--font);padding:5px 12px;border-radius:999px;cursor:pointer;transition:all .14s;}',
+      '.oe-sol-seg button{border:0;background:transparent;color:var(--ink2);font:700 12px var(--font);padding:5px 12px;border-radius:999px;cursor:pointer;transition:background-color .14s,color .14s;}',
       '.oe-sol-seg button.on{background:var(--brand-solid);color:#fff;}',
       '.oe-sol-adv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}',
       '@media(max-width:600px){.oe-sol-adv{grid-template-columns:1fr;}}',
@@ -406,13 +457,29 @@
       '.oe-sol-charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;}',
       '@media(max-width:900px){.oe-sol-charts{grid-template-columns:1fr;}}',
       '.oe-sol-chartcard{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;gap:6px;}',
-      '.oe-sol-chart-t{font-size:13px;font-weight:800;color:var(--ink);}',
+      '.oe-sol-chart-t{font-size:13px;font-weight:800;color:var(--ink);text-wrap:balance;}',
       '.oe-sol-chartbox{width:100%;height:260px;}',
       '.oe-sol-env{display:grid;grid-template-columns:1.2fr repeat(4,minmax(0,1fr));gap:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:13px;padding:12px 14px;align-items:center;}',
       '@media(max-width:900px){.oe-sol-env{grid-template-columns:repeat(2,minmax(0,1fr));}}',
-      '.oe-sol-note{font-size:11.5px;color:var(--muted);line-height:1.45;}',
+      '.oe-sol-meta{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;}',
+      '@media(max-width:980px){.oe-sol-meta{grid-template-columns:repeat(2,minmax(0,1fr));}}',
+      '.oe-sol-meta-item{display:flex;flex-direction:column;gap:2px;min-width:0;}',
+      '.oe-sol-meta-k{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.35px;color:var(--muted);}',
+      '.oe-sol-meta-v{font-size:13.5px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.oe-sol-meta-s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+      '.oe-sol-sources{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px;border-radius:11px;border:1px solid var(--line);background:var(--surface-2);}',
+      '.oe-sol-sources-k{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.35px;color:var(--muted);margin-right:4px;}',
+      '.oe-sol-src-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--line);background:var(--surface);color:var(--ink2);text-decoration:none;}',
+      'a.oe-sol-src-chip:hover{border-color:var(--brand);color:var(--brand);}',
+      '.oe-sol-unavail{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink2);font-size:13px;}',
+      '.oe-sol-note{font-size:11.5px;color:var(--muted);line-height:1.45;text-wrap:pretty;}',
       '.oe-sol-btn{border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink2);border-radius:8px;padding:4px 10px;font:700 11.5px var(--font);cursor:pointer;}',
-      '.oe-sol-btn:hover{border-color:var(--brand);color:var(--brand);}'
+      '.oe-sol-btn:hover{border-color:var(--brand);color:var(--brand);}',
+      ':where(.oe-sol-chip,.oe-sol-facet-btn,.oe-sol-seg button,.oe-sol-btn,.oe-sol-src-chip,.oe-sol-numbox input,.oe-sol-slider-row input):focus-visible{outline:2px solid var(--brand);outline-offset:2px;}',
+      '@container (max-width:860px){.oe-sol-split,.oe-sol-charts{grid-template-columns:1fr;}.oe-sol-kpis,.oe-sol-meta,.oe-sol-env{grid-template-columns:repeat(2,minmax(0,1fr));}.oe-sol-fin-cards{grid-template-columns:repeat(3,minmax(0,1fr));}}',
+      '@container (max-width:540px){.oe-sol-toggles,.oe-sol-adv{grid-template-columns:1fr;}.oe-sol-fin-cards{grid-template-columns:repeat(2,minmax(0,1fr));}}',
+      '@media (prefers-reduced-motion:reduce){.oe-sol-chip,.oe-sol-facet-btn,.oe-sol-seg button{transition:none;}}',
+      '@media (forced-colors:active){.oe-sol-pill,.oe-sol-kpi,.oe-sol-fcard,.oe-sol-chip,.oe-sol-facet-btn,.oe-sol-btn,.oe-sol-cfg,.oe-sol-fin,.oe-sol-chartcard,.oe-sol-mapbox{border-color:CanvasText;}.oe-sol-chip.on,.oe-sol-facet-btn.on,.oe-sol-seg button.on{background:Highlight;color:HighlightText;border-color:Highlight;}.oe-sol-grad{forced-color-adjust:none;border:1px solid CanvasText;}:where(.oe-sol-chip,.oe-sol-facet-btn,.oe-sol-seg button,.oe-sol-btn,.oe-sol-src-chip,.oe-sol-numbox input,.oe-sol-slider-row input):focus-visible{outline:2px solid Highlight;outline-offset:2px;}}'
     ].join('');
     var st = document.createElement('style');
     st.id = STYLE_ID;
@@ -524,36 +591,100 @@
     return principal * r * Math.pow(1 + r, n) / (Math.pow(1 + r, n) - 1);
   }
 
+  function provenanceRank(d) {
+    if (!d || typeof d !== 'object') return 0;
+    if (d.lidarMeasured || d.provenance === 'lidar_3dep_measured') return 3;
+    if (d.provenance === 'estimated_footprint') return 2;
+    if (d.provenance === 'irradiance_only_no_footprint') return 1;
+    return 0;
+  }
+
+  function extractSolarFromReport(rep) {
+    if (!rep || typeof rep !== 'object') return null;
+    var candidates = [
+      rep.solarPotential,
+      rep.modules && rep.modules.solar && rep.modules.solar.data,
+      rep.modules && rep.modules.solarPotential && rep.modules.solarPotential.data,
+      (rep.solar && typeof rep.solar === 'object' && rep.solar.provenance) ? rep.solar : null
+    ];
+    var best = null;
+    var bestRank = -1;
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (c && typeof c === 'object' && (c.provenance || isN(c.usableSunHoursPerYear) || Array.isArray(c.facets))) {
+        var r = provenanceRank(c);
+        if (r > bestRank) {
+          best = c;
+          bestRank = r;
+        }
+      }
+    }
+    return best;
+  }
+
+  function buildProvenanceLabel(d) {
+    if (!d || typeof d !== 'object') return tr('unknown');
+    var l = langCode();
+    var hasNasa = d.irradianceSource === 'nasa_power_25yr_climatology';
+    var hasPvgis = d.horizonSource === 'pvgis_dem_horizon';
+    var clim = hasNasa
+      ? 'NASA POWER'
+      : (l === 'zh' ? '晴空天文估算' : (l === 'es' ? 'Referencia Cielo Despejado' : 'Clear-Sky Estimate'));
+    var hor = hasPvgis ? ' + PVGIS' : '';
+    if (d.lidarMeasured || d.provenance === 'lidar_3dep_measured') {
+      var lid = l === 'zh' ? 'USGS 3DEP 激光雷达' : 'USGS 3DEP LiDAR';
+      return lid + ' + ' + clim + hor;
+    }
+    if (d.provenance === 'irradiance_only_no_footprint') {
+      if (l === 'zh') return clim + hor + ' 区域光照（无屋顶轮廓）';
+      if (l === 'es') return 'Irradiancia ' + clim + hor + ' (Sin huella de techo)';
+      return clim + hor + ' Irradiance (No Roof Footprint)';
+    }
+    var fp = l === 'zh' ? '建筑轮廓估算' : (l === 'es' ? 'Estimación por Huella' : 'Building Footprint Estimate');
+    return fp + ' + ' + clim + hor;
+  }
+
+  function safeHttpUrl(raw) {
+    var s = String(raw || '').trim();
+    if (!/^https?:\/\//i.test(s)) return null;
+    return s;
+  }
+
   function computeInteractiveSimulation(data, state) {
     var fin = data.financials || {};
-    var rate = (isN(fin.ratePerKwhUsd) && fin.ratePerKwhUsd > 0) ? fin.ratePerKwhUsd : 0.28;
-    var peakRate = (isN(fin.peakRateKwhUsd) && fin.peakRateKwhUsd > 0) ? fin.peakRateKwhUsd : rate * 1.25;
+    var facets = Array.isArray(data.facets) ? data.facets : [];
+    var panels = Array.isArray(data.panels) ? data.panels : [];
+    var hasRoofGeometry = data.provenance !== 'irradiance_only_no_footprint' &&
+      (facets.length > 0 || panels.length > 0 || (isN(data.usableRoofSqft) && data.usableRoofSqft > 0));
+    var hasConcreteRate = isN(fin.ratePerKwhUsd) && fin.ratePerKwhUsd > 0;
+    var rate = hasConcreteRate ? fin.ratePerKwhUsd : 0;
+    var peakRate = (isN(fin.peakRateKwhUsd) && fin.peakRateKwhUsd > 0) ? fin.peakRateKwhUsd : (rate > 0 ? rate * 1.25 : 0);
     var accRate = isN(fin.accExportRateKwhUsd) ? fin.accExportRateKwhUsd : 0.065;
     var isNem3 = fin.tariffRegime === 'ca_nem_3_net_billing';
     var isCaMuni = fin.tariffRegime === 'ca_municipal_solar_schedule';
 
     var baseMonthlyBill = Math.max(50, Math.min(800, Number(state.monthlyBillUsd) || 220));
-    var baseAnnualUsage = (baseMonthlyBill / rate) * 12;
+    var baseAnnualUsage = rate > 0 ? (baseMonthlyBill / rate) * 12 : (isN(fin.annualUsageKwh) ? fin.annualUsageKwh : 0);
     var extraUsage = (state.addEv ? 3500 : 0) + (state.addHeatPump ? 4000 : 0);
-    var annualUsageKwh = baseAnnualUsage + extraUsage;
-    var annualUtilityBaseline = annualUsageKwh * rate;
+    var annualUsageKwh = hasConcreteRate ? (baseAnnualUsage + extraUsage) : (baseAnnualUsage > 0 ? baseAnnualUsage + extraUsage : 0);
+    var annualUtilityBaseline = hasConcreteRate ? annualUsageKwh * rate : 0;
 
     var monthlyUsage = SEASON_WEIGHTS.map(function (w) {
-      return Math.round((annualUsageKwh / 12) * w);
+      return annualUsageKwh > 0 ? Math.round((annualUsageKwh / 12) * w) : 0;
     });
 
     // Filter panels by enabled facets, sorted by annualKwh desc
-    var panels = Array.isArray(data.panels) ? data.panels : [];
     var enabledPanels = panels.filter(function (p) {
       return state.enabledFacets[p.facetId] !== false;
     });
     var selectedPanels = [];
     var sumKwh = 0;
     var monthlyGen = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var targetLoadKwh = annualUsageKwh > 0 ? annualUsageKwh : 9500;
 
     for (var i = 0; i < enabledPanels.length; i++) {
       var p = enabledPanels[i];
-      if (selectedPanels.length < 4 || sumKwh < annualUsageKwh * 1.03) {
+      if (selectedPanels.length < 4 || sumKwh < targetLoadKwh * 1.03) {
         selectedPanels.push(p);
         sumKwh += Number(p.annualKwh) || 0;
         var mk = Array.isArray(p.monthlyKwh) ? p.monthlyKwh : [];
@@ -566,21 +697,30 @@
     selectedPanels.forEach(function (p) { selectedIds[p.id] = true; });
 
     var panelWattsTotal = selectedPanels.reduce(function (s, p) { return s + (Number(p.watts) || 410); }, 0);
-    var systemKw = Math.round((panelWattsTotal / 1000) * 100) / 100;
-    var annualKwh = Math.round(sumKwh);
+    var systemKw = hasRoofGeometry ? Math.round((panelWattsTotal / 1000) * 100) / 100 : null;
+    var annualKwh = hasRoofGeometry ? Math.round(sumKwh) : null;
     var monthlyGenRounded = monthlyGen.map(function (v) { return Math.round(v); });
 
-    // If no panel array (no footprint), fall back cleanly to roof/climate figures
+    // If no panel array, fall back cleanly to roof/climate figures (or null when no roof footprint)
     if (panels.length === 0) {
-      systemKw = Number(data.recommendedSystemKw) || 0;
-      annualKwh = Number(data.annualKwh) || 0;
-      monthlyGenRounded = Array.isArray(data.monthlyKwh) ? data.monthlyKwh.slice() : monthlyGenRounded;
+      if (hasRoofGeometry) {
+        systemKw = Number(data.recommendedSystemKw) || 0;
+        annualKwh = Number(data.annualKwh) || 0;
+        monthlyGenRounded = Array.isArray(data.monthlyKwh) ? data.monthlyKwh.slice() : monthlyGenRounded;
+      } else {
+        systemKw = null;
+        annualKwh = null;
+        monthlyGenRounded = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      }
     }
 
-    var billOffsetPct = annualUsageKwh > 0 ? Math.min(125, Math.round((annualKwh / annualUsageKwh) * 1000) / 10) : 0;
+    var numericAnnualKwh = isN(annualKwh) ? annualKwh : 0;
+    var numericSystemKw = isN(systemKw) ? systemKw : 0;
+    var billOffsetPct = (hasRoofGeometry && annualUsageKwh > 0)
+      ? Math.min(125, Math.round((numericAnnualKwh / annualUsageKwh) * 1000) / 10)
+      : null;
 
     // Usable roof area from active facets
-    var facets = Array.isArray(data.facets) ? data.facets : [];
     var activeUsableSqft = 0;
     var activeTotalSqft = Number(data.roofAreaSqft) || 0;
     var sunSum = 0, sunWeight = 0;
@@ -592,31 +732,36 @@
         sunWeight += w;
       }
     });
-    var usableRoofSqft = facets.length ? Math.round(activeUsableSqft) : data.usableRoofSqft;
+    var usableRoofSqft = hasRoofGeometry
+      ? (facets.length ? Math.round(activeUsableSqft) : (isN(data.usableRoofSqft) ? data.usableRoofSqft : null))
+      : null;
     var usableSunHrs = sunWeight > 0 ? Math.round(sunSum / sunWeight) : (Number(data.usableSunHoursPerYear) || 0);
+    var financialsAvailable = Boolean(hasRoofGeometry && hasConcreteRate && numericSystemKw > 0);
 
     // Year-1 savings under NEM 3.0 vs Solar + Battery
     var solarOnlyYr1 = 0, withBattYr1 = 0;
-    if (isNem3) {
-      solarOnlyYr1 = Math.min(annualUtilityBaseline, annualKwh * (0.48 * rate + 0.52 * accRate));
-      withBattYr1 = Math.min(annualUtilityBaseline * 0.98, annualKwh * (0.48 * rate + 0.40 * (peakRate * 0.92) + 0.12 * accRate));
-    } else if (isCaMuni) {
-      solarOnlyYr1 = Math.min(annualUtilityBaseline * 0.96, annualKwh * rate * 0.84);
-      withBattYr1 = Math.min(annualUtilityBaseline * 0.98, annualKwh * rate * 0.92);
-    } else {
-      solarOnlyYr1 = Math.min(annualUtilityBaseline * 0.96, annualKwh * rate * 0.86);
-      withBattYr1 = Math.min(annualUtilityBaseline * 0.98, annualKwh * rate * 0.93);
+    if (financialsAvailable) {
+      if (isNem3) {
+        solarOnlyYr1 = Math.min(annualUtilityBaseline, numericAnnualKwh * (0.48 * rate + 0.52 * accRate));
+        withBattYr1 = Math.min(annualUtilityBaseline * 0.98, numericAnnualKwh * (0.48 * rate + 0.40 * (peakRate * 0.92) + 0.12 * accRate));
+      } else if (isCaMuni) {
+        solarOnlyYr1 = Math.min(annualUtilityBaseline * 0.96, numericAnnualKwh * rate * 0.84);
+        withBattYr1 = Math.min(annualUtilityBaseline * 0.98, numericAnnualKwh * rate * 0.92);
+      } else {
+        solarOnlyYr1 = Math.min(annualUtilityBaseline * 0.96, numericAnnualKwh * rate * 0.86);
+        withBattYr1 = Math.min(annualUtilityBaseline * 0.98, numericAnnualKwh * rate * 0.93);
+      }
     }
 
     var useBatt = Boolean(state.withBattery);
     var yr1Sav = useBatt ? withBattYr1 : solarOnlyYr1;
     var cpw = Math.max(1.8, Math.min(6.0, Number(state.costPerWatt) || Number(fin.costPerWattUsd) || 2.95));
     var battCost = useBatt ? (Number(fin.batteryCostUsd) || 11500) : 0;
-    var grossCost = Math.round(systemKw * 1000 * cpw) + battCost;
+    var grossCost = financialsAvailable ? (Math.round(numericSystemKw * 1000 * cpw) + battCost) : 0;
     var incPct = Math.max(0, Math.min(60, Number(state.incentivePct) || 0)) / 100;
     var escRate = Math.max(0, Math.min(12, Number(state.escalationPct) || Number(fin.utilityEscalationPct) || 3.5)) / 100;
     var degRate = (Number(fin.panelDegradationPct) || 0.5) / 100;
-    var invRefresh = systemKw > 0 ? 2100 : 0;
+    var invRefresh = numericSystemKw > 0 ? 2100 : 0;
 
     function buildPath(mode) {
       var utilCum = [0], solCum = [], netCum = [];
@@ -666,7 +811,7 @@
           var frac = (-prevNet) / Math.max(1, curNet - prevNet);
           payback = Math.round(((y - 1) + Math.max(0, Math.min(1, frac))) * 10) / 10;
         }
-        totalKwh20 += annualKwh * deg;
+        totalKwh20 += numericAnnualKwh * deg;
         utilCum.push(Math.round(cUtil));
         solCum.push(Math.round(cSol));
         netCum.push(Math.round(curNet));
@@ -685,8 +830,8 @@
         monthlyPaymentUsd: Math.round(moPmt),
         year1BillSavingsUsd: Math.round(yr1Sav),
         year1NetCashflowUsd: Math.round(yr1Sav - yr1Out),
-        paybackYears: payback,
-        netSavings20yrUsd: netCum[netCum.length - 1] || 0,
+        paybackYears: financialsAvailable ? payback : null,
+        netSavings20yrUsd: financialsAvailable ? (netCum[netCum.length - 1] || 0) : null,
         effectiveSolarKwhUsd: Math.round(effKwh * 1000) / 1000,
         cumulative20yrUtilityOutlayUsd: utilCum,
         cumulative20yrSolarOutlayUsd: solCum,
@@ -703,35 +848,40 @@
     // Environmental scaling proportional to annualKwh vs baseline
     var envBase = data.environmental || {};
     var baseKwh = Math.max(1, Number(data.annualKwh) || 1);
-    var envRatio = annualKwh / baseKwh;
-    var co2Yr = Math.round(((Number(envBase.co2OffsetMetricTonsYr) || 0) * envRatio) * 100) / 100;
-    var co2_20 = Math.round(((Number(envBase.co2OffsetMetricTons20yr) || 0) * envRatio) * 10) / 10;
-    var miles20 = Math.round((Number(envBase.eqMilesDriven20yr) || 0) * envRatio);
-    var trees10 = Math.round((Number(envBase.eqTreeSeedlings10yr) || 0) * envRatio);
+    var envRatio = hasRoofGeometry ? (numericAnnualKwh / baseKwh) : 0;
+    var co2Yr = hasRoofGeometry ? Math.round(((Number(envBase.co2OffsetMetricTonsYr) || 0) * envRatio) * 100) / 100 : null;
+    var co2_20 = hasRoofGeometry ? Math.round(((Number(envBase.co2OffsetMetricTons20yr) || 0) * envRatio) * 10) / 10 : null;
+    var miles20 = hasRoofGeometry ? Math.round((Number(envBase.eqMilesDriven20yr) || 0) * envRatio) : null;
+    var trees10 = hasRoofGeometry ? Math.round((Number(envBase.eqTreeSeedlings10yr) || 0) * envRatio) : null;
 
     return {
+      hasRoofGeometry: hasRoofGeometry,
+      hasConcreteRate: hasConcreteRate,
+      financialsAvailable: financialsAvailable,
       systemKw: systemKw,
-      panelCount: selectedPanels.length || (panels.length === 0 ? (Number(data.recommendedPanelCount) || 0) : 0),
-      maxPanelCount: enabledPanels.length,
+      panelCount: hasRoofGeometry ? (selectedPanels.length || (panels.length === 0 ? (Number(data.recommendedPanelCount) || 0) : 0)) : null,
+      maxPanelCount: hasRoofGeometry ? enabledPanels.length : null,
       selectedIds: selectedIds,
       annualKwh: annualKwh,
       monthlyKwh: monthlyGenRounded,
       monthlyUsageKwh: monthlyUsage,
       annualUsageKwh: Math.round(annualUsageKwh),
       usableRoofSqft: usableRoofSqft,
-      usableRoofPct: activeTotalSqft > 0 && usableRoofSqft != null ? Math.round((usableRoofSqft / activeTotalSqft) * 1000) / 10 : data.usableRoofPct,
+      usableRoofPct: (hasRoofGeometry && activeTotalSqft > 0 && usableRoofSqft != null)
+        ? Math.round((usableRoofSqft / activeTotalSqft) * 1000) / 10
+        : (hasRoofGeometry ? data.usableRoofPct : null),
       usableSunHours: usableSunHrs,
       billOffsetPct: billOffsetPct,
-      ratePerKwh: rate,
+      ratePerKwh: hasConcreteRate ? rate : null,
       solarOnlyYr1: Math.round(solarOnlyYr1),
       withBattYr1: Math.round(withBattYr1),
       isNem3: isNem3,
       paths: paths,
       activePath: paths[state.financeTab] || paths.cash,
       env: {
-        subregion: envBase.egridSubregion || 'US',
-        fullName: envBase.egridFullName || 'U.S. Grid',
-        co2LbPerMwh: envBase.co2LbPerMwh || 767.2,
+        subregion: envBase.egridSubregion || tr('unknown'),
+        fullName: envBase.egridFullName || tr('unknown'),
+        co2LbPerMwh: isN(envBase.co2LbPerMwh) ? envBase.co2LbPerMwh : null,
         co2Yr: co2Yr,
         co2_20: co2_20,
         miles20: miles20,
@@ -752,6 +902,10 @@
     var cashChart = null;
     var monthChart = null;
     var pollTimer = null;
+    var resizeObserver = null;
+    var mapFittedWhileVisible = false;
+    var loadState = data ? 'ready' : (opts.slug ? 'loading' : 'unavailable');
+    var loadError = '';
 
     var state = {
       basemap: 'satellite',
@@ -790,12 +944,56 @@
 
     function teardownMapsAndCharts() {
       if (mapInst) { try { mapInst.remove(); } catch (e) {} mapInst = null; }
+      mapFittedWhileVisible = false;
       basemapLayer = null;
       fluxOverlay = null;
       panelLayer = null;
       facetLayer = null;
       if (cashChart) { try { cashChart.dispose(); } catch (e) {} cashChart = null; }
       if (monthChart) { try { monthChart.dispose(); } catch (e) {} monthChart = null; }
+    }
+
+    function resolvePropertyLatLon() {
+      var origin = (data && data.fluxGrid && data.fluxGrid.origin) || {};
+      if (isN(origin.lat) && isN(origin.lon)) return [origin.lat, origin.lon];
+      var rep = (core() && typeof core().getRep === 'function') ? core().getRep() : (g.R || null);
+      if (rep && rep.geo) {
+        var rLat = (rep.geo.refined && isN(rep.geo.refined.lat)) ? rep.geo.refined.lat : rep.geo.lat;
+        var rLon = (rep.geo.refined && isN(rep.geo.refined.lon)) ? rep.geo.refined.lon : rep.geo.lon;
+        if (isN(rLat) && isN(rLon)) return [rLat, rLon];
+      }
+      if (Array.isArray(g.HOME) && isN(g.HOME[0]) && isN(g.HOME[1])) return [g.HOME[0], g.HOME[1]];
+      return null;
+    }
+
+    function resizeVisuals() {
+      var mEl = hostEl.querySelector('#oeSolMap');
+      var visibleMap = Boolean(mEl && mEl.offsetWidth > 40 && mEl.offsetHeight > 40);
+      if (mapInst && visibleMap) {
+        try { mapInst.invalidateSize({ animate: false }); } catch (e) {}
+        if (!mapFittedWhileVisible) {
+          if (data && data.fluxGrid && Array.isArray(data.fluxGrid.boundsLatLon)) {
+            try {
+              mapInst.fitBounds(data.fluxGrid.boundsLatLon, { padding: [26, 26], maxZoom: 20 });
+              mapFittedWhileVisible = true;
+            } catch (e2) {}
+          } else {
+            var ll = resolvePropertyLatLon();
+            if (ll) {
+              try {
+                mapInst.setView(ll, 19);
+                mapFittedWhileVisible = true;
+              } catch (e3) {}
+            }
+          }
+        }
+      }
+      if (cashChart && typeof cashChart.resize === 'function') {
+        try { cashChart.resize(); } catch (e4) {}
+      }
+      if (monthChart && typeof monthChart.resize === 'function') {
+        try { monthChart.resize(); } catch (e5) {}
+      }
     }
 
     function updateMapOverlays(sim) {
@@ -866,21 +1064,25 @@
 
     function initMap(mapEl, sim) {
       if (!mapEl || !data) return;
-      var origin = (data.fluxGrid && data.fluxGrid.origin) || {};
-      var lat = origin.lat || (g.HOME && g.HOME[0]);
-      var lon = origin.lon || (g.HOME && g.HOME[1]);
-      if (!isN(lat) || !isN(lon)) return;
+      var ll = resolvePropertyLatLon();
+      if (!ll) {
+        mapEl.innerHTML = '<div style="padding:24px;color:var(--muted);text-align:center;">' + esc(tr('noFootprint')) + '</div>';
+        return;
+      }
+      var lat = ll[0];
+      var lon = ll[1];
 
       if (typeof g.L === 'undefined') {
         // Minimal Canvas fallback when Leaflet is absent
         var imgInfo = renderRotatedFluxDataUrl(data.fluxGrid, state.enabledFacets);
         mapEl.innerHTML = imgInfo
-          ? '<img src="' + imgInfo.url + '" alt="Solar Flux" style="width:100%;height:100%;object-fit:contain;display:block;padding:12px;">'
+          ? '<img src="' + imgInfo.url + '" alt="Solar Flux" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:contain;display:block;padding:12px;">'
           : '<div style="padding:24px;color:var(--muted);text-align:center;">' + esc(tr('noFootprint')) + '</div>';
         return;
       }
 
       if (mapInst) { try { mapInst.remove(); } catch (e) {} }
+      mapFittedWhileVisible = false;
       var useScc = isSantaClaraOrthoBounds(lat, lon);
       var satUrl = useScc ? SCC_SJ_SAT_TMPL : USGS_SAT_TMPL;
       var maxZ = useScc ? 21 : 19;
@@ -891,6 +1093,7 @@
         minZoom: 15,
         maxZoom: 22
       }).setView([lat, lon], 20);
+      mapEl._map = mapInst;
       if (mapInst.attributionControl && !(core() && typeof core().isDisplayLinksEnabled === 'function' && core().isDisplayLinksEnabled())) {
         mapInst.attributionControl.setPrefix(false);
       }
@@ -912,10 +1115,14 @@
       panelLayer = g.L.layerGroup().addTo(mapInst);
       updateMapOverlays(sim);
 
+      var visibleNow = mapEl.offsetWidth > 40 && mapEl.offsetHeight > 40;
       if (data.fluxGrid && Array.isArray(data.fluxGrid.boundsLatLon)) {
         try {
           mapInst.fitBounds(data.fluxGrid.boundsLatLon, { padding: [26, 26], maxZoom: 20 });
+          if (visibleNow) mapFittedWhileVisible = true;
         } catch (e) {}
+      } else if (visibleNow) {
+        mapFittedWhileVisible = true;
       }
       mapEl._setSolarBase = setMapBase;
     }
@@ -986,22 +1193,90 @@
       }
     }
 
+    function renderSourcesHtml(d) {
+      var srcs = Array.isArray(d && d.sources) ? d.sources : [];
+      if (!srcs.length) return '';
+      var allowLinks = Boolean(core() && typeof core().isDisplayLinksEnabled === 'function' && core().isDisplayLinksEnabled());
+      var chips = srcs.map(function (s) {
+        if (!s || !s.name) return '';
+        var href = allowLinks ? safeHttpUrl(s.url) : null;
+        if (href) {
+          return '<a class="oe-sol-src-chip" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(s.name) + ' ↗</a>';
+        }
+        return '<span class="oe-sol-src-chip">' + esc(s.name) + '</span>';
+      }).filter(Boolean);
+      if (!chips.length) return '';
+      return '<div class="oe-sol-sources" id="oeSolSources"><span class="oe-sol-sources-k">' + esc(tr('sourcesTitle')) + '</span>' + chips.join('') + '</div>';
+    }
+
+    function isDebugModeEnabled() {
+      try {
+        if (typeof window !== 'undefined') {
+          if (window.OpenEstateCore && typeof window.OpenEstateCore.isDebugModeEnabled === 'function') {
+            return Boolean(window.OpenEstateCore.isDebugModeEnabled());
+          }
+          if (typeof window.isDebugModeEnabled === 'function') {
+            return Boolean(window.isDebugModeEnabled());
+          }
+        }
+        if (typeof location !== 'undefined' && location.href) {
+          var u = new URL(location.href, 'http://localhost');
+          if (u.searchParams.has('debug')) {
+            var q = String(u.searchParams.get('debug') || '').trim().toLowerCase();
+            return q === '1' || q === 'true';
+          }
+        }
+        if (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-debug') === '1') {
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    }
+
     function renderDom() {
       if (!data) {
-        hostEl.innerHTML = '<div class="oe-sol"><div class="oe-sol-alert">' + esc(tr('loading')) + '</div></div>';
+        teardownMapsAndCharts();
+        if (loadState === 'loading') {
+          hostEl.innerHTML = '<div class="oe-sol"><div class="oe-sol-hdr"><div><h2 class="oe-sol-title">' + esc(tr('title')) + '</h2><p class="oe-sol-sub">' + esc(tr('subTitle')) + '</p></div></div><div class="oe-sol-alert">' + esc(tr('loading')) + '</div></div>';
+          return;
+        }
+        if (!isDebugModeEnabled()) {
+          hostEl.replaceChildren();
+          return;
+        }
+        var errMsg = loadError || tr('unavailable');
+        hostEl.innerHTML = '<div class="oe-sol" data-provenance="unavailable">' +
+          '<div class="oe-sol-hdr"><div><h2 class="oe-sol-title">' + esc(tr('title')) + '</h2><p class="oe-sol-sub">' + esc(tr('subTitle')) + '</p></div>' +
+          '<div class="oe-sol-badges"><span class="oe-sol-pill watch">' + esc(tr('unknown')) + '</span></div></div>' +
+          '<div class="oe-sol-unavail"><div><b>' + esc(tr('unavailableTitle')) + '</b><div class="oe-sol-note" style="margin-top:3px;">' + esc(errMsg) + '</div></div>' +
+          (opts.slug ? '<button type="button" class="oe-sol-btn" id="oeSolRetryBtn">' + esc(tr('retryBtn')) + '</button>' : '') +
+          '</div></div>';
+        var retryBtn = hostEl.querySelector('#oeSolRetryBtn');
+        if (retryBtn && opts.slug) {
+          retryBtn.addEventListener('click', function () {
+            loadState = 'loading';
+            loadError = '';
+            renderDom();
+            fetchForSlug(opts.slug);
+          });
+        }
         return;
       }
+
       var sim = computeInteractiveSimulation(data, state);
       var fin = data.financials || {};
+      var clim = data.climateSummary || {};
       var p = sim.activePath;
-      var provLabel = data.lidarMeasured
-        ? tr('provLidar')
-        : (data.irradianceSource === 'nasa_power_25yr_climatology' ? tr('provFootprint') : tr('provFallback'));
+      var provLabel = buildProvenanceLabel(data);
 
       var suitText = data.hoaRoofCaution
         ? tr('suitHoa')
-        : (data.suitabilityBadge === 'optimal' ? tr('suitOptimal') : (data.suitabilityBadge === 'good' ? tr('suitGood') : tr('suitShaded')));
-      var suitCls = (data.hoaRoofCaution || data.suitabilityBadge === 'shaded') ? 'watch' : 'good';
+        : (data.suitabilityBadge === 'no_roof_footprint'
+          ? tr('suitNoFootprint')
+          : (data.suitabilityBadge === 'optimal'
+            ? tr('suitOptimal')
+            : (data.suitabilityBadge === 'good' ? tr('suitGood') : tr('suitShaded'))));
+      var suitCls = (data.hoaRoofCaution || data.suitabilityBadge === 'shaded' || data.suitabilityBadge === 'no_roof_footprint') ? 'watch' : 'good';
 
       var html = [];
       html.push('<div class="oe-sol" data-provenance="' + esc(data.provenance || '') + '">');
@@ -1024,14 +1299,48 @@
       if (data.provenance === 'irradiance_only_no_footprint') {
         html.push('<div class="oe-sol-alert">' + esc(tr('noFootprint')) + '</div>');
       }
+      if (data.irradianceSource && data.irradianceSource !== 'nasa_power_25yr_climatology') {
+        html.push('<div class="oe-sol-alert">' + esc(tr('fallbackBanner')) + '</div>');
+      }
 
       // KPI Hero Strip
+      var roofVal = sim.usableRoofSqft != null ? fmtNum(sim.usableRoofSqft) : tr('unknown');
+      var roofSub = sim.usableRoofSqft != null
+        ? (esc(tr('sqft')) + (sim.usableRoofPct != null ? (' · ' + sim.usableRoofPct + '% ' + esc(tr('ofRoof'))) : ''))
+        : esc(tr('noRoofAreaSub'));
+      var kwVal = sim.systemKw != null ? (fmtNum(sim.systemKw, 2) + ' kW') : tr('unknown');
+      var kwSub = sim.panelCount != null
+        ? (fmtNum(sim.panelCount) + ' ' + esc(tr('panels')) + ' (' + esc(tr('maxPanels')) + ' ' + fmtNum(sim.maxPanelCount) + ')')
+        : esc(tr('requiresFootprint'));
+      var kwhVal = sim.annualKwh != null ? (fmtNum(sim.annualKwh) + ' kWh') : tr('unknown');
+      var kwhSub = sim.billOffsetPct != null
+        ? (fmtNum(sim.billOffsetPct, 0) + '% ' + esc(tr('billOffset')))
+        : (isN(clim.optimalSpecificYieldKwhPerKw)
+          ? (esc(tr('optYieldLbl')) + ': ' + fmtNum(clim.optimalSpecificYieldKwhPerKw) + ' kWh/kW/yr')
+          : esc(tr('requiresFootprint')));
+      var net20Val = sim.financialsAvailable && p.netSavings20yrUsd != null ? fmtUsd(p.netSavings20yrUsd) : tr('unknown');
+      var net20Sub = sim.financialsAvailable
+        ? (esc(tr('paybackYr')) + ': ' + (p.paybackYears === 0 ? esc(tr('immediate')) : (p.paybackYears != null ? p.paybackYears : esc(tr('noPayback')))))
+        : esc(sim.hasRoofGeometry ? tr('rateUnknown') : tr('requiresFootprint'));
+      var net20Cls = (sim.financialsAvailable && isN(p.netSavings20yrUsd) && p.netSavings20yrUsd >= 0) ? 'good' : '';
+
       html.push('<div class="oe-sol-kpis" id="oeSolKpis">');
       html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiSunlight')) + '</span><span class="oe-sol-kpi-v" data-k="sun">' + fmtNum(sim.usableSunHours) + '</span><span class="oe-sol-kpi-s">' + esc(tr('hrsYr')) + ' · ' + fmtNum(data.sunHoursPerDay, 1) + ' hr/day</span></div>');
-      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiRoof')) + '</span><span class="oe-sol-kpi-v" data-k="roof">' + (sim.usableRoofSqft != null ? fmtNum(sim.usableRoofSqft) : '—') + '</span><span class="oe-sol-kpi-s">' + esc(tr('sqft')) + (sim.usableRoofPct != null ? (' · ' + sim.usableRoofPct + '% ' + esc(tr('ofRoof'))) : '') + '</span></div>');
-      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiArray')) + '</span><span class="oe-sol-kpi-v" data-k="kw">' + fmtNum(sim.systemKw, 2) + ' kW</span><span class="oe-sol-kpi-s">' + fmtNum(sim.panelCount) + ' ' + esc(tr('panels')) + ' (' + esc(tr('maxPanels')) + ' ' + fmtNum(sim.maxPanelCount) + ')</span></div>');
-      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiOutput')) + '</span><span class="oe-sol-kpi-v" data-k="kwh">' + fmtNum(sim.annualKwh) + ' kWh</span><span class="oe-sol-kpi-s">' + fmtNum(sim.billOffsetPct, 0) + '% ' + esc(tr('billOffset')) + '</span></div>');
-      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiNet20')) + '</span><span class="oe-sol-kpi-v ' + (p.netSavings20yrUsd >= 0 ? 'good' : '') + '" data-k="net20">' + esc(fmtUsd(p.netSavings20yrUsd)) + '</span><span class="oe-sol-kpi-s">' + esc(tr('paybackYr')) + ': ' + (p.paybackYears === 0 ? esc(tr('immediate')) : (p.paybackYears != null ? p.paybackYears : esc(tr('noPayback')))) + '</span></div>');
+      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiRoof')) + '</span><span class="oe-sol-kpi-v" data-k="roof">' + esc(roofVal) + '</span><span class="oe-sol-kpi-s">' + roofSub + '</span></div>');
+      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiArray')) + '</span><span class="oe-sol-kpi-v" data-k="kw">' + esc(kwVal) + '</span><span class="oe-sol-kpi-s">' + kwSub + '</span></div>');
+      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiOutput')) + '</span><span class="oe-sol-kpi-v" data-k="kwh">' + esc(kwhVal) + '</span><span class="oe-sol-kpi-s">' + kwhSub + '</span></div>');
+      html.push('<div class="oe-sol-kpi"><span class="oe-sol-kpi-k">' + esc(tr('kpiNet20')) + '</span><span class="oe-sol-kpi-v ' + net20Cls + '" data-k="net20">' + esc(net20Val) + '</span><span class="oe-sol-kpi-s">' + net20Sub + '</span></div>');
+      html.push('</div>');
+
+      // Solar Climate & Utility Tariff Summary Strip
+      var tariffMain = sim.hasConcreteRate ? ('$' + sim.ratePerKwh.toFixed(3) + '/kWh') : tr('unknown');
+      var tariffSub = [fin.carrierName, fin.rateSchedule].filter(Boolean).join(' · ') || (data.tariffSource && data.tariffSource !== 'unknown' ? data.tariffSource : tr('rateUnknown'));
+      html.push('<div class="oe-sol-meta" id="oeSolMeta">');
+      html.push('<div class="oe-sol-meta-item"><span class="oe-sol-meta-k">' + esc(tr('climateGhi')) + '</span><span class="oe-sol-meta-v">' + (isN(clim.annualGhiKwhM2Day) ? (fmtNum(clim.annualGhiKwhM2Day, 2) + ' kWh/m²/day') : esc(tr('unknown'))) + '</span><span class="oe-sol-meta-s">' + esc(data.irradianceSource === 'nasa_power_25yr_climatology' ? 'NASA POWER 25-yr' : tr('provFallback')) + '</span></div>');
+      html.push('<div class="oe-sol-meta-item"><span class="oe-sol-meta-k">' + esc(tr('climateTilt')) + '</span><span class="oe-sol-meta-v">' + (isN(clim.optimalTiltDeg) ? (fmtNum(clim.optimalTiltDeg, 1) + '°') : esc(tr('unknown'))) + '</span><span class="oe-sol-meta-s">' + (isN(clim.avgCloudPct) ? (fmtNum(clim.avgCloudPct, 0) + '% cloud avg') : '') + '</span></div>');
+      html.push('<div class="oe-sol-meta-item"><span class="oe-sol-meta-k">' + esc(tr('climateYield')) + '</span><span class="oe-sol-meta-v">' + (isN(clim.optimalSpecificYieldKwhPerKw) ? (fmtNum(clim.optimalSpecificYieldKwhPerKw) + ' kWh/kW/yr') : esc(tr('unknown'))) + '</span><span class="oe-sol-meta-s">' + esc(data.horizonSource === 'pvgis_dem_horizon' ? 'EU JRC PVGIS horizon' : 'Flat horizon') + '</span></div>');
+      html.push('<div class="oe-sol-meta-item"><span class="oe-sol-meta-k">' + esc(tr('climateShade')) + '</span><span class="oe-sol-meta-v">' + (sim.hasRoofGeometry && isN(data.shadingLossPct) ? (fmtNum(data.shadingLossPct, 1) + '%') : esc(tr('unknown'))) + '</span><span class="oe-sol-meta-s">' + esc(data.lidarMeasured ? 'USGS 3DEP 3D raycast' : (sim.hasRoofGeometry ? 'Footprint estimate' : tr('noRoofAreaSub'))) + '</span></div>');
+      html.push('<div class="oe-sol-meta-item"><span class="oe-sol-meta-k">' + esc(tr('climateTariff')) + '</span><span class="oe-sol-meta-v">' + esc(tariffMain) + '</span><span class="oe-sol-meta-s" title="' + esc(tariffSub) + '">' + esc(tariffSub) + '</span></div>');
       html.push('</div>');
 
       // Split Map + Configurator
@@ -1039,98 +1348,118 @@
       html.push('<div class="oe-sol-mapbox">');
       html.push('<div class="oe-sol-mapbar">');
       html.push('<div class="oe-sol-chips">');
-      html.push('<button type="button" class="oe-sol-chip ' + (state.showFlux ? 'on' : '') + '" data-layer="flux"><i style="background:#f59e0b"></i>' + esc(tr('mapFluxLayer')) + '</button>');
-      html.push('<button type="button" class="oe-sol-chip ' + (state.showPanels ? 'on' : '') + '" data-layer="panels"><i style="background:#38bdf8"></i>' + esc(tr('mapPanelsLayer')) + '</button>');
-      html.push('<button type="button" class="oe-sol-chip ' + (state.showFacets ? 'on' : '') + '" data-layer="facets"><i style="background:#2dd4bf"></i>' + esc(tr('mapFacetsLayer')) + '</button>');
+      if (sim.hasRoofGeometry) {
+        html.push('<button type="button" class="oe-sol-chip ' + (state.showFlux ? 'on' : '') + '" data-layer="flux"><i style="background:#f59e0b"></i>' + esc(tr('mapFluxLayer')) + '</button>');
+        html.push('<button type="button" class="oe-sol-chip ' + (state.showPanels ? 'on' : '') + '" data-layer="panels"><i style="background:#38bdf8"></i>' + esc(tr('mapPanelsLayer')) + '</button>');
+        html.push('<button type="button" class="oe-sol-chip ' + (state.showFacets ? 'on' : '') + '" data-layer="facets"><i style="background:#2dd4bf"></i>' + esc(tr('mapFacetsLayer')) + '</button>');
+      }
       html.push('</div>');
       html.push('<div class="oe-sol-seg" role="group">');
       html.push('<button type="button" class="' + (state.basemap === 'satellite' ? 'on' : '') + '" data-bm="satellite">' + esc(tr('mapSat')) + '</button>');
       html.push('<button type="button" class="' + (state.basemap === 'streets' ? 'on' : '') + '" data-bm="streets">' + esc(tr('mapStreets')) + '</button>');
       html.push('</div></div>');
       html.push('<div class="oe-sol-mapcanvas" id="oeSolMap"></div>');
-      html.push('<div class="oe-sol-legend"><span>' + esc(tr('legendLow')) + '</span><div class="oe-sol-grad"></div><span>' + esc(tr('legendPeak')) + ' (' + fmtNum((data.fluxGrid && data.fluxGrid.maxVal) || sim.usableSunHours) + ' kWh/m²/yr)</span></div>');
+      if (sim.hasRoofGeometry) {
+        html.push('<div class="oe-sol-legend"><span>' + esc(tr('legendLow')) + '</span><div class="oe-sol-grad"></div><span>' + esc(tr('legendPeak')) + ' (' + fmtNum((data.fluxGrid && data.fluxGrid.maxVal) || sim.usableSunHours) + ' kWh/m²/yr)</span></div>');
+      }
       html.push('</div>');
 
       // Right Configurator
       html.push('<div class="oe-sol-cfg">');
       html.push('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><h3 class="oe-sol-cfg-t">' + esc(tr('cfgTitle')) + '</h3><button type="button" class="oe-sol-btn" id="oeSolResetBtn">' + esc(tr('resetBtn')) + '</button></div>');
 
-      html.push('<div class="oe-sol-slider-row">');
-      html.push('<div class="oe-sol-slider-hdr"><label for="oeSolBillRange">' + esc(tr('billLabel')) + '</label><span class="oe-sol-slider-val" id="oeSolBillVal">' + esc(fmtUsd(state.monthlyBillUsd)) + '/mo</span></div>');
-      html.push('<input type="range" id="oeSolBillRange" min="50" max="800" step="10" value="' + state.monthlyBillUsd + '">');
-      html.push('<div class="oe-sol-note" id="oeSolLoadNote">' + esc(tr('impliedUse')) + ': <b>' + fmtNum(sim.annualUsageKwh) + ' kWh/yr</b> @ $' + sim.ratePerKwh.toFixed(3) + '/kWh' + (fin.carrierName ? (' (' + esc(fin.carrierName) + ')') : '') + '</div>');
-      html.push('</div>');
+      if (!sim.hasRoofGeometry) {
+        html.push('<div class="oe-sol-note">' + esc(tr('finUnavailNote')) + '</div>');
+      } else {
+        html.push('<div class="oe-sol-slider-row">');
+        html.push('<div class="oe-sol-slider-hdr"><label for="oeSolBillRange">' + esc(tr('billLabel')) + '</label><span class="oe-sol-slider-val" id="oeSolBillVal">' + esc(fmtUsd(state.monthlyBillUsd)) + '/mo</span></div>');
+        html.push('<input type="range" id="oeSolBillRange" min="50" max="800" step="10" value="' + state.monthlyBillUsd + '">');
+        var rateNoteTxt = sim.hasConcreteRate
+          ? (esc(tr('impliedUse')) + ': <b>' + fmtNum(sim.annualUsageKwh) + ' kWh/yr</b> @ $' + sim.ratePerKwh.toFixed(3) + '/kWh' + (fin.carrierName ? (' (' + esc(fin.carrierName) + ')') : ''))
+          : esc(tr('rateUnknown'));
+        html.push('<div class="oe-sol-note" id="oeSolLoadNote">' + rateNoteTxt + '</div>');
+        html.push('</div>');
 
-      html.push('<div class="oe-sol-toggles">');
-      html.push('<label class="oe-sol-chk"><input type="checkbox" id="oeSolEvChk" ' + (state.addEv ? 'checked' : '') + '><span>' + esc(tr('evToggle')) + '</span></label>');
-      html.push('<label class="oe-sol-chk"><input type="checkbox" id="oeSolHpChk" ' + (state.addHeatPump ? 'checked' : '') + '><span>' + esc(tr('hpToggle')) + '</span></label>');
-      html.push('</div>');
+        html.push('<div class="oe-sol-toggles">');
+        html.push('<label class="oe-sol-chk"><input type="checkbox" id="oeSolEvChk" ' + (state.addEv ? 'checked' : '') + '><span>' + esc(tr('evToggle')) + '</span></label>');
+        html.push('<label class="oe-sol-chk"><input type="checkbox" id="oeSolHpChk" ' + (state.addHeatPump ? 'checked' : '') + '><span>' + esc(tr('hpToggle')) + '</span></label>');
+        html.push('</div>');
 
-      if (Array.isArray(data.facets) && data.facets.length) {
-        html.push('<div><div class="oe-sol-fcard-k" style="margin-bottom:6px;">' + esc(tr('facetsTitle')) + '</div><div class="oe-sol-facets" id="oeSolFacets">');
-        data.facets.forEach(function (f) {
-          var on = state.enabledFacets[f.id] !== false;
-          var suitTag = f.suitability === 'optimal' ? tr('facetOptimal') : (f.suitability === 'good' ? tr('facetGood') : (f.suitability === 'fair' ? tr('facetFair') : tr('facetShaded')));
-          html.push('<button type="button" class="oe-sol-facet-btn ' + (on ? 'on' : '') + '" data-fid="' + f.id + '">' +
-            '<b>' + esc(f.label) + ' · ' + esc(suitTag) + '</b>' +
-            '<span>' + fmtNum(f.usableAreaSqft) + ' ' + esc(tr('sqft')) + ' · ' + fmtNum(f.panelCapacity) + ' ' + esc(tr('panels')) + ' · ' + fmtNum(f.shadingLossPct, 0) + '% ' + esc(tr('shadeLbl')) + '</span>' +
-            '</button>');
-        });
-        html.push('</div></div>');
+        if (Array.isArray(data.facets) && data.facets.length) {
+          html.push('<div><div class="oe-sol-fcard-k" style="margin-bottom:6px;">' + esc(tr('facetsTitle')) + '</div><div class="oe-sol-facets" id="oeSolFacets">');
+          data.facets.forEach(function (f) {
+            var on = state.enabledFacets[f.id] !== false;
+            var suitTag = f.suitability === 'optimal' ? tr('facetOptimal') : (f.suitability === 'good' ? tr('facetGood') : (f.suitability === 'fair' ? tr('facetFair') : tr('facetShaded')));
+            html.push('<button type="button" class="oe-sol-facet-btn ' + (on ? 'on' : '') + '" data-fid="' + f.id + '">' +
+              '<b>' + esc(f.label) + ' · ' + esc(suitTag) + '</b>' +
+              '<span>' + fmtNum(f.usableAreaSqft) + ' ' + esc(tr('sqft')) + ' · ' + fmtNum(f.panelCapacity) + ' ' + esc(tr('panels')) + ' · ' + fmtNum(f.shadingLossPct, 0) + '% ' + esc(tr('shadeLbl')) + '</span>' +
+              '</button>');
+          });
+          html.push('</div></div>');
+        }
+
+        if (sim.financialsAvailable) {
+          html.push('<div class="oe-sol-storage">');
+          html.push('<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;"><span class="oe-sol-fcard-k">' + esc(tr('storageTitle')) + '</span>' + (sim.isNem3 ? '<span class="oe-sol-pill brand">' + esc(tr('nemBadge')) + '</span>' : '') + '</div>');
+          html.push('<div class="oe-sol-seg" id="oeSolBattSeg" role="group">' +
+            '<button type="button" class="' + (!state.withBattery ? 'on' : '') + '" data-batt="0">' + esc(tr('solarOnlyBtn')) + ' (' + esc(fmtUsd(sim.solarOnlyYr1)) + '/yr)</button>' +
+            '<button type="button" class="' + (state.withBattery ? 'on' : '') + '" data-batt="1">' + esc(tr('solarBattBtn')) + ' (' + esc(fmtUsd(sim.withBattYr1)) + '/yr)</button>' +
+            '</div>');
+          if (fin.nem3ArbitrageNote) {
+            html.push('<div class="oe-sol-note">' + esc(fin.nem3ArbitrageNote) + '</div>');
+          }
+          html.push('</div>');
+
+          html.push('<div class="oe-sol-adv">');
+          html.push('<label class="oe-sol-numbox"><span>' + esc(tr('costPerWatt')) + '</span><input type="number" id="oeSolCpwInp" min="1.8" max="6.0" step="0.05" value="' + state.costPerWatt.toFixed(2) + '"></label>');
+          html.push('<label class="oe-sol-numbox"><span>' + esc(tr('incentivePct')) + '</span><input type="number" id="oeSolIncInp" min="0" max="60" step="5" value="' + state.incentivePct + '"></label>');
+          html.push('<label class="oe-sol-numbox"><span>' + esc(tr('escPct')) + '</span><input type="number" id="oeSolEscInp" min="0" max="12" step="0.5" value="' + state.escalationPct + '"></label>');
+          html.push('</div>');
+        } else {
+          html.push('<div class="oe-sol-note">' + esc(tr('finUnavailNote')) + '</div>');
+        }
       }
-
-      html.push('<div class="oe-sol-storage">');
-      html.push('<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;"><span class="oe-sol-fcard-k">' + esc(tr('storageTitle')) + '</span>' + (sim.isNem3 ? '<span class="oe-sol-pill brand">' + esc(tr('nemBadge')) + '</span>' : '') + '</div>');
-      html.push('<div class="oe-sol-seg" id="oeSolBattSeg" role="group">' +
-        '<button type="button" class="' + (!state.withBattery ? 'on' : '') + '" data-batt="0">' + esc(tr('solarOnlyBtn')) + ' (' + esc(fmtUsd(sim.solarOnlyYr1)) + '/yr)</button>' +
-        '<button type="button" class="' + (state.withBattery ? 'on' : '') + '" data-batt="1">' + esc(tr('solarBattBtn')) + ' (' + esc(fmtUsd(sim.withBattYr1)) + '/yr)</button>' +
-        '</div>');
-      if (fin.nem3ArbitrageNote) {
-        html.push('<div class="oe-sol-note">' + esc(fin.nem3ArbitrageNote) + '</div>');
-      }
-      html.push('</div>');
-
-      html.push('<div class="oe-sol-adv">');
-      html.push('<label class="oe-sol-numbox"><span>' + esc(tr('costPerWatt')) + '</span><input type="number" id="oeSolCpwInp" min="1.8" max="6.0" step="0.05" value="' + state.costPerWatt.toFixed(2) + '"></label>');
-      html.push('<label class="oe-sol-numbox"><span>' + esc(tr('incentivePct')) + '</span><input type="number" id="oeSolIncInp" min="0" max="60" step="5" value="' + state.incentivePct + '"></label>');
-      html.push('<label class="oe-sol-numbox"><span>' + esc(tr('escPct')) + '</span><input type="number" id="oeSolEscInp" min="0" max="12" step="0.5" value="' + state.escalationPct + '"></label>');
-      html.push('</div>');
 
       html.push('</div></div>'); // end split
 
-      // Finance Tabs + Cashflow & Monthly Charts
-      html.push('<div class="oe-sol-fin">');
-      html.push('<div class="oe-sol-fin-top">');
-      html.push('<div class="oe-sol-seg" id="oeSolFinTabs" role="tablist">');
-      html.push('<button type="button" role="tab" class="' + (state.financeTab === 'cash' ? 'on' : '') + '" data-mode="cash">' + esc(tr('finCash')) + '</button>');
-      html.push('<button type="button" role="tab" class="' + (state.financeTab === 'loan' ? 'on' : '') + '" data-mode="loan">' + esc(tr('finLoan')) + '</button>');
-      html.push('<button type="button" role="tab" class="' + (state.financeTab === 'lease' ? 'on' : '') + '" data-mode="lease">' + esc(tr('finLease')) + '</button>');
-      html.push('</div>');
-      html.push('<div class="oe-sol-note">' + esc(fin.taxCreditNote || '') + '</div>');
-      html.push('</div>');
+      // Finance Tabs + Cashflow & Monthly Charts (only when concrete roof & rate are available)
+      if (sim.financialsAvailable) {
+        html.push('<div class="oe-sol-fin">');
+        html.push('<div class="oe-sol-fin-top">');
+        html.push('<div class="oe-sol-seg" id="oeSolFinTabs" role="tablist">');
+        html.push('<button type="button" role="tab" class="' + (state.financeTab === 'cash' ? 'on' : '') + '" data-mode="cash">' + esc(tr('finCash')) + '</button>');
+        html.push('<button type="button" role="tab" class="' + (state.financeTab === 'loan' ? 'on' : '') + '" data-mode="loan">' + esc(tr('finLoan')) + '</button>');
+        html.push('<button type="button" role="tab" class="' + (state.financeTab === 'lease' ? 'on' : '') + '" data-mode="lease">' + esc(tr('finLease')) + '</button>');
+        html.push('</div>');
+        html.push('<div class="oe-sol-note">' + esc(fin.taxCreditNote || '') + '</div>');
+        html.push('</div>');
 
-      html.push('<div class="oe-sol-fin-cards" id="oeSolFinCards">');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('grossCost')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.grossCostUsd)) + '</div><div class="oe-sol-fcard-s">$' + state.costPerWatt.toFixed(2) + '/W</div></div>');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('incentives')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.incentiveUsd)) + '</div><div class="oe-sol-fcard-s">' + (state.financeTab === 'lease' ? '30% §48E' : (state.incentivePct + '%')) + '</div></div>');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(state.financeTab === 'cash' ? tr('netCost') : tr('monthlyPmt')) + '</div><div class="oe-sol-fcard-v">' + esc(state.financeTab === 'cash' ? fmtUsd(p.netCostUsd) : (fmtUsd(p.monthlyPaymentUsd) + '/mo')) + '</div><div class="oe-sol-fcard-s">' + (state.financeTab === 'loan' ? '6.99% APR · $0 down' : (state.financeTab === 'lease' ? '$0 down · 2.9%/yr' : 'Upfront net')) + '</div></div>');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('yr1Savings')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + esc(fmtUsd(p.year1BillSavingsUsd)) + '</div><div class="oe-sol-fcard-s">' + esc(tr('yr1Net')) + ': ' + esc(fmtUsd(p.year1NetCashflowUsd)) + '</div></div>');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('paybackYr')) + '</div><div class="oe-sol-fcard-v">' + (p.paybackYears === 0 ? esc(tr('immediate')) : (p.paybackYears != null ? ('Yr ' + p.paybackYears) : esc(tr('noPayback')))) + '</div><div class="oe-sol-fcard-s">20-yr: ' + esc(fmtUsd(p.netSavings20yrUsd)) + '</div></div>');
-      html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('effRate')) + '</div><div class="oe-sol-fcard-v">$' + p.effectiveSolarKwhUsd.toFixed(3) + '/kWh</div><div class="oe-sol-fcard-s">' + esc(tr('vsUtility')) + ' $' + sim.ratePerKwh.toFixed(3) + '</div></div>');
-      html.push('</div>');
+        html.push('<div class="oe-sol-fin-cards" id="oeSolFinCards">');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('grossCost')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.grossCostUsd)) + '</div><div class="oe-sol-fcard-s">$' + state.costPerWatt.toFixed(2) + '/W</div></div>');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('incentives')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.incentiveUsd)) + '</div><div class="oe-sol-fcard-s">' + (state.financeTab === 'lease' ? '30% §48E' : (state.incentivePct + '%')) + '</div></div>');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(state.financeTab === 'cash' ? tr('netCost') : tr('monthlyPmt')) + '</div><div class="oe-sol-fcard-v">' + esc(state.financeTab === 'cash' ? fmtUsd(p.netCostUsd) : (fmtUsd(p.monthlyPaymentUsd) + '/mo')) + '</div><div class="oe-sol-fcard-s">' + (state.financeTab === 'loan' ? '6.99% APR · $0 down' : (state.financeTab === 'lease' ? '$0 down · 2.9%/yr' : 'Upfront net')) + '</div></div>');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('yr1Savings')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + esc(fmtUsd(p.year1BillSavingsUsd)) + '</div><div class="oe-sol-fcard-s">' + esc(tr('yr1Net')) + ': ' + esc(fmtUsd(p.year1NetCashflowUsd)) + '</div></div>');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('paybackYr')) + '</div><div class="oe-sol-fcard-v">' + (p.paybackYears === 0 ? esc(tr('immediate')) : (p.paybackYears != null ? ('Yr ' + p.paybackYears) : esc(tr('noPayback')))) + '</div><div class="oe-sol-fcard-s">20-yr: ' + esc(fmtUsd(p.netSavings20yrUsd)) + '</div></div>');
+        html.push('<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('effRate')) + '</div><div class="oe-sol-fcard-v">$' + p.effectiveSolarKwhUsd.toFixed(3) + '/kWh</div><div class="oe-sol-fcard-s">' + esc(tr('vsUtility')) + ' $' + sim.ratePerKwh.toFixed(3) + '</div></div>');
+        html.push('</div>');
 
-      html.push('<div class="oe-sol-charts">');
-      html.push('<div class="oe-sol-chartcard"><div class="oe-sol-chart-t">' + esc(tr('chartCashTitle')) + '</div><div class="oe-sol-chartbox" id="oeSolCashChart"></div></div>');
-      html.push('<div class="oe-sol-chartcard"><div class="oe-sol-chart-t">' + esc(tr('chartMonthlyTitle')) + '</div><div class="oe-sol-chartbox" id="oeSolMonthChart"></div></div>');
-      html.push('</div></div>'); // end fin
+        html.push('<div class="oe-sol-charts">');
+        html.push('<div class="oe-sol-chartcard"><div class="oe-sol-chart-t">' + esc(tr('chartCashTitle')) + '</div><div class="oe-sol-chartbox" id="oeSolCashChart"></div></div>');
+        html.push('<div class="oe-sol-chartcard"><div class="oe-sol-chart-t">' + esc(tr('chartMonthlyTitle')) + '</div><div class="oe-sol-chartbox" id="oeSolMonthChart"></div></div>');
+        html.push('</div></div>'); // end fin
+      }
 
       // EPA eGRID Environmental Impact Bar
       html.push('<div class="oe-sol-env" id="oeSolEnv">');
-      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('envTitle')) + '</div><div style="font-size:14px;font-weight:800;color:var(--ink);">' + esc(sim.env.subregion) + ' · ' + esc(sim.env.fullName) + '</div><div class="oe-sol-note">' + fmtNum(sim.env.co2LbPerMwh, 1) + ' lb CO2/MWh</div></div>');
-      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('co2Yr')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + fmtNum(sim.env.co2Yr, 2) + ' ' + esc(tr('metricTons')) + '</div></div>');
-      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('co2_20')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.co2_20, 1) + ' ' + esc(tr('metricTons')) + '</div></div>');
-      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('eqMiles')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.miles20) + ' ' + esc(tr('milesUnit')) + '</div></div>');
-      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('eqTrees')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.trees10) + ' ' + esc(tr('treesUnit')) + '</div></div>');
+      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('envTitle')) + '</div><div style="font-size:14px;font-weight:800;color:var(--ink);">' + esc(sim.env.subregion) + ' · ' + esc(sim.env.fullName) + '</div><div class="oe-sol-note">' + (sim.env.co2LbPerMwh != null ? (fmtNum(sim.env.co2LbPerMwh, 1) + ' lb CO2/MWh') : esc(tr('unknown'))) + '</div></div>');
+      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('co2Yr')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + (sim.env.co2Yr != null ? (fmtNum(sim.env.co2Yr, 2) + ' ' + esc(tr('metricTons'))) : esc(tr('unknown'))) + '</div></div>');
+      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('co2_20')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.co2_20 != null ? (fmtNum(sim.env.co2_20, 1) + ' ' + esc(tr('metricTons'))) : esc(tr('unknown'))) + '</div></div>');
+      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('eqMiles')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.miles20 != null ? (fmtNum(sim.env.miles20) + ' ' + esc(tr('milesUnit'))) : esc(tr('unknown'))) + '</div></div>');
+      html.push('<div><div class="oe-sol-fcard-k">' + esc(tr('eqTrees')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.trees10 != null ? (fmtNum(sim.env.trees10) + ' ' + esc(tr('treesUnit'))) : esc(tr('unknown'))) + '</div></div>');
       html.push('</div>');
+
+      // Concrete Data Sources & Provenance Chips
+      html.push(renderSourcesHtml(data));
 
       html.push('<div class="oe-sol-note">' + esc(tr('disclaimer')) + '</div>');
       html.push('</div>');
@@ -1139,7 +1468,9 @@
       hostEl.innerHTML = html.join('');
       bindEvents(sim);
       initMap(hostEl.querySelector('#oeSolMap'), sim);
-      renderCharts(sim);
+      if (sim.financialsAvailable) {
+        renderCharts(sim);
+      }
     }
 
     function refreshDynamicViews() {
@@ -1155,16 +1486,28 @@
           if (el) el.textContent = txt;
         };
         setK('sun', fmtNum(sim.usableSunHours));
-        setK('roof', sim.usableRoofSqft != null ? fmtNum(sim.usableRoofSqft) : '—');
-        setK('kw', fmtNum(sim.systemKw, 2) + ' kW');
-        setK('kwh', fmtNum(sim.annualKwh) + ' kWh');
-        setK('net20', fmtUsd(p.netSavings20yrUsd));
+        setK('roof', sim.usableRoofSqft != null ? fmtNum(sim.usableRoofSqft) : tr('unknown'));
+        setK('kw', sim.systemKw != null ? (fmtNum(sim.systemKw, 2) + ' kW') : tr('unknown'));
+        setK('kwh', sim.annualKwh != null ? (fmtNum(sim.annualKwh) + ' kWh') : tr('unknown'));
+        setK('net20', (sim.financialsAvailable && p.netSavings20yrUsd != null) ? fmtUsd(p.netSavings20yrUsd) : tr('unknown'));
         var kwSub = kpis.querySelector('[data-k="kw"] + .oe-sol-kpi-s');
-        if (kwSub) kwSub.textContent = fmtNum(sim.panelCount) + ' ' + tr('panels') + ' (' + tr('maxPanels') + ' ' + fmtNum(sim.maxPanelCount) + ')';
+        if (kwSub) {
+          kwSub.textContent = sim.panelCount != null
+            ? (fmtNum(sim.panelCount) + ' ' + tr('panels') + ' (' + tr('maxPanels') + ' ' + fmtNum(sim.maxPanelCount) + ')')
+            : tr('requiresFootprint');
+        }
         var kwhSub = kpis.querySelector('[data-k="kwh"] + .oe-sol-kpi-s');
-        if (kwhSub) kwhSub.textContent = fmtNum(sim.billOffsetPct, 0) + '% ' + tr('billOffset');
+        if (kwhSub) {
+          kwhSub.textContent = sim.billOffsetPct != null
+            ? (fmtNum(sim.billOffsetPct, 0) + '% ' + tr('billOffset'))
+            : tr('requiresFootprint');
+        }
         var netSub = kpis.querySelector('[data-k="net20"] + .oe-sol-kpi-s');
-        if (netSub) netSub.textContent = tr('paybackYr') + ': ' + (p.paybackYears === 0 ? tr('immediate') : (p.paybackYears != null ? p.paybackYears : tr('noPayback')));
+        if (netSub) {
+          netSub.textContent = sim.financialsAvailable
+            ? (tr('paybackYr') + ': ' + (p.paybackYears === 0 ? tr('immediate') : (p.paybackYears != null ? p.paybackYears : tr('noPayback'))))
+            : (sim.hasRoofGeometry ? tr('rateUnknown') : tr('requiresFootprint'));
+        }
       }
 
       var bVal = hostEl.querySelector('#oeSolBillVal');
@@ -1172,7 +1515,9 @@
       var lNote = hostEl.querySelector('#oeSolLoadNote');
       if (lNote) {
         var fin = data.financials || {};
-        lNote.innerHTML = esc(tr('impliedUse')) + ': <b>' + fmtNum(sim.annualUsageKwh) + ' kWh/yr</b> @ $' + sim.ratePerKwh.toFixed(3) + '/kWh' + (fin.carrierName ? (' (' + esc(fin.carrierName) + ')') : '');
+        lNote.innerHTML = sim.hasConcreteRate
+          ? (esc(tr('impliedUse')) + ': <b>' + fmtNum(sim.annualUsageKwh) + ' kWh/yr</b> @ $' + sim.ratePerKwh.toFixed(3) + '/kWh' + (fin.carrierName ? (' (' + esc(fin.carrierName) + ')') : ''))
+          : esc(tr('rateUnknown'));
       }
 
       var fBtns = hostEl.querySelectorAll('#oeSolFacets .oe-sol-facet-btn');
@@ -1194,7 +1539,7 @@
       });
 
       var finCards = hostEl.querySelector('#oeSolFinCards');
-      if (finCards) {
+      if (finCards && sim.financialsAvailable) {
         finCards.innerHTML = [
           '<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('grossCost')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.grossCostUsd)) + '</div><div class="oe-sol-fcard-s">$' + state.costPerWatt.toFixed(2) + '/W</div></div>',
           '<div class="oe-sol-fcard"><div class="oe-sol-fcard-k">' + esc(tr('incentives')) + '</div><div class="oe-sol-fcard-v">' + esc(fmtUsd(p.incentiveUsd)) + '</div><div class="oe-sol-fcard-s">' + (state.financeTab === 'lease' ? '30% §48E' : (state.incentivePct + '%')) + '</div></div>',
@@ -1208,16 +1553,18 @@
       var envEl = hostEl.querySelector('#oeSolEnv');
       if (envEl) {
         envEl.innerHTML = [
-          '<div><div class="oe-sol-fcard-k">' + esc(tr('envTitle')) + '</div><div style="font-size:14px;font-weight:800;color:var(--ink);">' + esc(sim.env.subregion) + ' · ' + esc(sim.env.fullName) + '</div><div class="oe-sol-note">' + fmtNum(sim.env.co2LbPerMwh, 1) + ' lb CO2/MWh</div></div>',
-          '<div><div class="oe-sol-fcard-k">' + esc(tr('co2Yr')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + fmtNum(sim.env.co2Yr, 2) + ' ' + esc(tr('metricTons')) + '</div></div>',
-          '<div><div class="oe-sol-fcard-k">' + esc(tr('co2_20')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.co2_20, 1) + ' ' + esc(tr('metricTons')) + '</div></div>',
-          '<div><div class="oe-sol-fcard-k">' + esc(tr('eqMiles')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.miles20) + ' ' + esc(tr('milesUnit')) + '</div></div>',
-          '<div><div class="oe-sol-fcard-k">' + esc(tr('eqTrees')) + '</div><div class="oe-sol-fcard-v">' + fmtNum(sim.env.trees10) + ' ' + esc(tr('treesUnit')) + '</div></div>'
+          '<div><div class="oe-sol-fcard-k">' + esc(tr('envTitle')) + '</div><div style="font-size:14px;font-weight:800;color:var(--ink);">' + esc(sim.env.subregion) + ' · ' + esc(sim.env.fullName) + '</div><div class="oe-sol-note">' + (sim.env.co2LbPerMwh != null ? (fmtNum(sim.env.co2LbPerMwh, 1) + ' lb CO2/MWh') : esc(tr('unknown'))) + '</div></div>',
+          '<div><div class="oe-sol-fcard-k">' + esc(tr('co2Yr')) + '</div><div class="oe-sol-fcard-v" style="color:var(--good);">' + (sim.env.co2Yr != null ? (fmtNum(sim.env.co2Yr, 2) + ' ' + esc(tr('metricTons'))) : esc(tr('unknown'))) + '</div></div>',
+          '<div><div class="oe-sol-fcard-k">' + esc(tr('co2_20')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.co2_20 != null ? (fmtNum(sim.env.co2_20, 1) + ' ' + esc(tr('metricTons'))) : esc(tr('unknown'))) + '</div></div>',
+          '<div><div class="oe-sol-fcard-k">' + esc(tr('eqMiles')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.miles20 != null ? (fmtNum(sim.env.miles20) + ' ' + esc(tr('milesUnit'))) : esc(tr('unknown'))) + '</div></div>',
+          '<div><div class="oe-sol-fcard-k">' + esc(tr('eqTrees')) + '</div><div class="oe-sol-fcard-v">' + (sim.env.trees10 != null ? (fmtNum(sim.env.trees10) + ' ' + esc(tr('treesUnit'))) : esc(tr('unknown'))) + '</div></div>'
         ].join('');
       }
 
       updateMapOverlays(sim);
-      renderCharts(sim);
+      if (sim.financialsAvailable) {
+        renderCharts(sim);
+      }
 
       try {
         g.dispatchEvent(new CustomEvent('openestate:solar-update', { detail: { state: state, sim: sim } }));
@@ -1318,7 +1665,14 @@
     }
 
     function setData(nextData) {
+      if (!nextData) return;
+      // Never downgrade a live 3DEP LiDAR dataset with a weaker footprint/no-footprint payload
+      if (data && provenanceRank(nextData) < provenanceRank(data)) {
+        return;
+      }
       data = nextData;
+      loadState = 'ready';
+      loadError = '';
       seedStateFromData(data);
       renderDom();
     }
@@ -1327,16 +1681,39 @@
       if (!slug) return;
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       fetch('/api/solar/' + encodeURIComponent(slug), { credentials: 'same-origin' })
-        .then(function (r) { return r.json(); })
-        .then(function (payload) {
+        .then(function (r) {
+          return r.json().then(function (payload) {
+            return { ok: r.ok, status: r.status, payload: payload };
+          }).catch(function () {
+            return { ok: r.ok, status: r.status, payload: null };
+          });
+        })
+        .then(function (res) {
+          var payload = res.payload;
+          if (payload && payload.disabled === true) {
+            hostEl.hidden = true;
+            teardownMapsAndCharts();
+            hostEl.replaceChildren();
+            return;
+          }
           if (payload && payload.solar) {
             setData(payload.solar);
+          } else if (!data) {
+            loadState = 'unavailable';
+            loadError = (payload && payload.error) ? String(payload.error) : tr('unavailable');
+            renderDom();
           }
           if (payload && payload.pending) {
             pollTimer = setTimeout(function () { fetchForSlug(slug); }, payload.retryAfterMs || 2500);
           }
         })
-        .catch(function () {});
+        .catch(function () {
+          if (!data) {
+            loadState = 'unavailable';
+            loadError = tr('unavailable');
+            renderDom();
+          }
+        });
     }
 
     if (data) {
@@ -1344,28 +1721,47 @@
     }
     renderDom();
     var repForUpgrade = (core() && typeof core().getRep === 'function') ? core().getRep() : (g.R || null);
-    var upgradeToLidar = Boolean(
-      data &&
-      !data.lidarMeasured &&
+    var canFetchHttp = Boolean(
       opts.slug &&
-      !(repForUpgrade && repForUpgrade.house3dDisabled) &&
+      typeof fetch === 'function' &&
       typeof location !== 'undefined' &&
       /^https?:$/.test(location.protocol || '')
     );
-    if ((!data || upgradeToLidar) && opts.slug) {
+    var upgradeToLidar = Boolean(
+      data &&
+      !data.lidarMeasured &&
+      canFetchHttp &&
+      !(repForUpgrade && repForUpgrade.house3dDisabled)
+    );
+    if ((!data && canFetchHttp) || upgradeToLidar) {
       fetchForSlug(opts.slug);
+    } else if (!data && !canFetchHttp) {
+      loadState = 'unavailable';
+      renderDom();
     }
 
-    // Live theme & language reactivity
+    // Live theme, language, display-links & container visibility reactivity
     var onTheme = function () {
-      if (data) renderCharts(computeInteractiveSimulation(data, state));
+      if (data) {
+        var sim = computeInteractiveSimulation(data, state);
+        if (sim.financialsAvailable) renderCharts(sim);
+      }
+    };
+    var onDisplayLinks = function () {
+      if (data) renderDom();
+    };
+    var onWinResize = function () {
+      resizeVisuals();
     };
     g.addEventListener('openestate:themechange', onTheme);
+    g.addEventListener('oe:display-links-change', onDisplayLinks);
+    g.addEventListener('resize', onWinResize);
     if (core() && typeof core().onSystemColorSchemeChange === 'function') {
       core().onSystemColorSchemeChange(onTheme);
     }
+    var mo = null;
     if (typeof MutationObserver !== 'undefined') {
-      var mo = new MutationObserver(function (muts) {
+      mo = new MutationObserver(function (muts) {
         var langChanged = muts.some(function (m) { return m.attributeName === 'lang'; });
         var themeChanged = muts.some(function (m) { return m.attributeName === 'data-theme'; });
         if (langChanged) renderDom();
@@ -1373,34 +1769,75 @@
       });
       mo.observe(document.documentElement, { attributes: true, attributeFilter: ['lang', 'data-theme'] });
     }
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        resizeObserver = new ResizeObserver(function () {
+          resizeVisuals();
+        });
+        resizeObserver.observe(hostEl);
+      } catch (e) {}
+    }
+
+    function destroy() {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      teardownMapsAndCharts();
+      try { g.removeEventListener('openestate:themechange', onTheme); } catch (e) {}
+      try { g.removeEventListener('oe:display-links-change', onDisplayLinks); } catch (e) {}
+      try { g.removeEventListener('resize', onWinResize); } catch (e) {}
+      if (mo) { try { mo.disconnect(); } catch (e) {} mo = null; }
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
+    }
 
     return {
       setData: setData,
       refresh: refreshDynamicViews,
       rerender: renderDom,
+      resize: resizeVisuals,
+      destroy: destroy,
       fetchForSlug: fetchForSlug,
       getState: function () { return state; },
       getData: function () { return data; }
     };
   }
 
-  function autoMount() {
+  function syncFromReport(repOverride) {
     var sec = document.getElementById('solar');
     if (!sec) return null;
-    var rep = (core() && typeof core().getRep === 'function') ? core().getRep() : (g.R || null);
+    var rep = repOverride || ((core() && typeof core().getRep === 'function') ? core().getRep() : (g.R || null));
     if (rep && (rep.solarPotentialDisabled === true || (rep.modules && rep.modules.solar && rep.modules.solar.disabled === true))) {
+      if (sec._oeSolarCtrl && typeof sec._oeSolarCtrl.destroy === 'function') {
+        sec._oeSolarCtrl.destroy();
+      }
       sec.hidden = true;
-      sec.innerHTML = '';
+      sec.replaceChildren();
       sec._oeSolarCtrl = null;
       return null;
     }
     sec.hidden = false;
-    if (sec._oeSolarCtrl) return sec._oeSolarCtrl;
-    var initial = rep && (rep.solarPotential || (rep.modules && rep.modules.solar && rep.modules.solar.data) || (rep.modules && rep.modules.solarPotential && rep.modules.solarPotential.data));
+    var next = extractSolarFromReport(rep);
     var slug = rep && rep.meta && rep.meta.slug;
-    var ctrl = createWidgetController(sec, initial || null, { slug: slug });
+    if (sec._oeSolarCtrl) {
+      var cur = sec._oeSolarCtrl.getData();
+      if (next && (!cur || provenanceRank(next) > provenanceRank(cur) || (next.computedAt && next.computedAt !== cur.computedAt && provenanceRank(next) >= provenanceRank(cur)))) {
+        sec._oeSolarCtrl.setData(next);
+      }
+      sec._oeSolarCtrl.resize();
+      return sec._oeSolarCtrl;
+    }
+    var ctrl = createWidgetController(sec, next || null, { slug: slug });
     sec._oeSolarCtrl = ctrl;
     return ctrl;
+  }
+
+  function autoMount() {
+    return syncFromReport(null);
+  }
+
+  function resizeMounted() {
+    var sec = document.getElementById('solar');
+    if (sec && sec._oeSolarCtrl && typeof sec._oeSolarCtrl.resize === 'function') {
+      sec._oeSolarCtrl.resize();
+    }
   }
 
   if (typeof document !== 'undefined') {
@@ -1415,7 +1852,13 @@
     if (!targetEl) return autoMount();
     var el = typeof targetEl === 'string' ? document.querySelector(targetEl) : targetEl;
     if (!el) return null;
-    if (el._oeSolarCtrl && !data) return el._oeSolarCtrl;
+    if (el._oeSolarCtrl && !data) {
+      el._oeSolarCtrl.resize();
+      return el._oeSolarCtrl;
+    }
+    if (el._oeSolarCtrl && typeof el._oeSolarCtrl.destroy === 'function') {
+      el._oeSolarCtrl.destroy();
+    }
     var ctrl = createWidgetController(el, data || null, opts || {});
     el._oeSolarCtrl = ctrl;
     return ctrl;
@@ -1426,6 +1869,8 @@
     render: mountTarget,
     mount: mountTarget,
     autoMount: autoMount,
+    syncFromReport: syncFromReport,
+    resize: resizeMounted,
     simulate: computeInteractiveSimulation,
     renderFluxCanvas: renderRotatedFluxDataUrl
   };

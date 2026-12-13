@@ -952,7 +952,7 @@ pub fn summarize_report(report: &Value) -> Value {
         .cloned()
         .unwrap_or_else(|| json!([]));
 
-    json!({
+    let mut summary_obj = json!({
         "scores": scores,
         "weights": { "investment": 0.30, "safety": 0.25, "environment": 0.15, "livability": 0.20, "fengshui": 0.10 },
         "verdict": verdict,
@@ -975,7 +975,94 @@ pub fn summarize_report(report: &Value) -> Value {
             "verify": watch.iter().take(4).cloned().collect::<Vec<_>>(),
             "source": "deterministic",
         }
-    })
+    });
+    if let Some(renter_summary) = build_renter_summary(report) {
+        if let Some(obj) = summary_obj.as_object_mut() {
+            obj.insert("renterSummary".into(), renter_summary);
+        }
+    }
+    summary_obj
+}
+
+/// Builds a concise, grounded `renterSummary` block for brief/verdict hero cards whenever
+/// `modules.renterIntel.data` (or top-level `renterIntel`) is present on `report`.
+/// Never fabricates asking rent, fees, or comps when absent.
+pub fn build_renter_summary(report: &Value) -> Option<Value> {
+    let ri = report
+        .pointer("/modules/renterIntel/data")
+        .filter(|v| v.is_object())
+        .or_else(|| report.get("renterIntel").filter(|v| v.is_object()))?;
+
+    let mc = ri.get("monthlyCost").unwrap_or(&Value::Null);
+    let mi = ri.get("moveInCash").unwrap_or(&Value::Null);
+    let fr = ri.get("fairRent").unwrap_or(&Value::Null);
+    let tp = ri.get("tenantProtections").unwrap_or(&Value::Null);
+    let hb = ri.get("habitabilityAndRisk").unwrap_or(&Value::Null);
+    let mu = ri.get("multiUnitGuard").unwrap_or(&Value::Null);
+
+    let mode = ri
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("standard");
+    let asking_rent = mc.get("askingRent").cloned().unwrap_or(Value::Null);
+    let net_effective_rent = mc.get("netEffectiveRent").cloned().unwrap_or(Value::Null);
+    let true_all_in_monthly = mc.get("trueAllInMonthly").cloned().unwrap_or(Value::Null);
+    let tenant_paid_utilities = mc
+        .get("tenantPaidUtilitiesTotal")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let recurring_fees = mc.get("recurringFeesTotal").cloned().unwrap_or(Value::Null);
+    let ho4_monthly = mc.get("ho4InsuranceMonthly").cloned().unwrap_or(Value::Null);
+    let move_in_cash = mi
+        .get("estimatedTotalMoveInCash")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let deposit_exceeds_cap = mi
+        .get("depositExceedsStateCap")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let fair_verdict = fr
+        .get("verdict")
+        .and_then(Value::as_str)
+        .unwrap_or("insufficient_data");
+    let scam_risk = fr
+        .get("scamRiskFlag")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let fair_tone = match fair_verdict {
+        "below_market" | "fair" => "good",
+        "above_market" => "watch",
+        "suspiciously_low" => "bad",
+        _ => "neutral",
+    };
+
+    Some(json!({
+        "mode": mode,
+        "askingRent": asking_rent,
+        "netEffectiveRent": net_effective_rent,
+        "trueAllInMonthly": true_all_in_monthly,
+        "tenantPaidUtilitiesTotal": tenant_paid_utilities,
+        "recurringFeesTotal": recurring_fees,
+        "ho4InsuranceMonthly": ho4_monthly,
+        "estimatedTotalMoveInCash": move_in_cash,
+        "depositExceedsStateCap": deposit_exceeds_cap,
+        "depositCapMaxUsd": mi.get("depositCapMaxUsd").cloned().unwrap_or(Value::Null),
+        "fairRentVerdict": fair_verdict,
+        "fairRentTone": fair_tone,
+        "fairRentDeltaPct": fr.get("deltaPct").cloned().unwrap_or(Value::Null),
+        "compMedianMonthly": fr.get("compMedianMonthly").cloned().unwrap_or(Value::Null),
+        "compCount": fr.get("compCount").cloned().unwrap_or(json!(0)),
+        "scamRiskFlag": scam_risk,
+        "rentControlStatus": tp.get("rentControlStatus").cloned().unwrap_or(Value::Null),
+        "rentControlProgram": tp.get("rentControlProgram").cloned().unwrap_or(Value::Null),
+        "securityDepositCapMonths": tp.get("securityDepositCapMonths").cloned().unwrap_or(Value::Null),
+        "preForeclosureOrDistressFlag": hb.get("preForeclosureOrDistressFlag").and_then(Value::as_bool).unwrap_or(false),
+        "openCodeViolationsCount": hb.get("openCodeViolationsCount").cloned().unwrap_or(json!(0)),
+        "leadPaintPre1978": hb.get("leadPaintPre1978").and_then(Value::as_bool).unwrap_or(false),
+        "nighttimeNoiseDb": hb.get("nighttimeNoiseDb").cloned().unwrap_or(Value::Null),
+        "hasFiber": hb.pointer("/wfhInternetSummary/hasFiber").cloned().unwrap_or(Value::Null),
+        "isMultiUnitBuildingParcel": mu.get("isMultiUnitBuildingParcel").and_then(Value::as_bool).unwrap_or(false),
+    }))
 }
 
 fn risk_level_zh(score: i64) -> &'static str {

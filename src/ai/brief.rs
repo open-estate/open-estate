@@ -16,8 +16,14 @@ pub const DEFAULT_MAX_BRIEF_BYTES: usize = 30_000;
 
 static BRIEF_MEMO_CACHE: Lazy<SyncCache<(String, String, usize), Value>> = Lazy::new(|| {
     SyncCache::builder()
-        .max_capacity(256)
+        .weigher(|k: &(String, String, usize), v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.0.len() + k.1.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(8 * 1024 * 1024)
         .time_to_live(Duration::from_secs(3600))
+        .time_to_idle(Duration::from_secs(900))
         .build()
 });
 
@@ -1016,6 +1022,19 @@ fn hazards_brief(h: &Value) -> Value {
         })
     });
 
+    let water_origin = h.get("waterOrigin").map(|wo| {
+        json!({
+            "originStatus": wo.get("originStatus"),
+            "supplierStatus": wo.get("supplierStatus"),
+            "primarySourceLabel": wo.get("primarySourceLabel"),
+            "sourceMixSummary": wo.get("sourceMixSummary"),
+            "supplyChainSummary": wo.get("supplyChainSummary"),
+            "supplier": pick_keys(wo.get("supplier"), &["name", "pwsid", "sourceWaterType", "populationServed"]),
+            "watershed": pick_keys(wo.get("watershed"), &["huc12", "huc12Name", "huc8Name", "huc6Name"]),
+            "aquifer": pick_keys(wo.get("aquifer"), &["name", "rockType", "mapped"]),
+        })
+    });
+
     json!({
         "elevationFt": h.pointer("/location/elevationFt"),
         "flood": flood,
@@ -1032,6 +1051,7 @@ fn hazards_brief(h: &Value) -> Value {
         "nri": nri,
         "radon": radon,
         "other": other,
+        "waterOrigin": water_origin,
         "caNaturalHazardDisclosure": h.get("caNaturalHazardDisclosure"),
         "scores": h.get("scores"),
         "scoreBasis": h.get("scoreBasis"),

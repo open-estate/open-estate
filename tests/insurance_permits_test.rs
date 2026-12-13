@@ -197,9 +197,34 @@ fn test_2_miami_dade_coastal_wind_pool_and_condo_ho6_walls_in() {
         out_fl.data["insurabilityTier"],
         json!("High Non-Renewal / State FAIR or Wind Pool Risk")
     );
+    // Strict provenance: without a concrete reroof permit or explicit roofYear, roof age & cutoff are unknown (null)
+    assert!(
+        out_fl.data["roofUnderwriting"]["exceedsCarrierAgeCutoff"].is_null(),
+        "unsourced roof age must not fabricate exceedsCarrierAgeCutoff: {}",
+        out_fl.data["roofUnderwriting"]
+    );
+    assert!(out_fl.data["roofUnderwriting"]["estimatedAgeYears"].is_null());
     assert_eq!(
-        out_fl.data["roofUnderwriting"]["exceedsCarrierAgeCutoff"],
+        out_fl.data["roofUnderwriting"]["verificationStatus"],
+        json!("unknown")
+    );
+    // With a concrete recorded roofYear exceeding FL 15-yr cutoff, exceedsCarrierAgeCutoff MUST flip to true
+    let mut fl_aged_facts = fl_older["raw"]["facts"].clone();
+    fl_aged_facts["roofYear"] = json!(2004);
+    fl_aged_facts["roof"] = json!("Composition shingle");
+    let out_fl_aged = run_insurance(
+        &fl_aged_facts,
+        &Value::Null,
+        &Value::Null,
+        &fl_older["raw"]["geo"],
+    );
+    assert_eq!(
+        out_fl_aged.data["roofUnderwriting"]["exceedsCarrierAgeCutoff"],
         json!(true)
+    );
+    assert_eq!(
+        out_fl_aged.data["roofUnderwriting"]["verificationStatus"],
+        json!("explicit_record")
     );
     assert!(
         out_fl.data["annualPremiumRangeUSD"]["baseHomeownersOrFairPlan"]["policyType"]
@@ -359,16 +384,59 @@ fn test_3_era_hazard_flags_unpermitted_area_screen_and_valuation_integration() {
             capex_mod["eraHazardFlags"].as_array().unwrap().is_empty(),
             "{modern_id} modern construction should have zero eraHazardFlags"
         );
+        // Strict provenance: with zero verified system permits and no <=15-yr new_construction permit,
+        // CapEx dollar totals must remain null rather than fabricating ages from yearBuilt.
         assert!(
-            capex_mod["capex5YrSummary"]["fiveYearExpectedUSD"]
-                .as_i64()
-                .unwrap()
-                < capex_1974["capex5YrSummary"]["fiveYearExpectedUSD"]
-                    .as_i64()
-                    .unwrap(),
-            "{modern_id} 5yr CapEx must be lower than unrenovated 1974 SFR"
+            capex_mod["capex5YrSummary"]["fiveYearExpectedUSD"].is_null(),
+            "{modern_id} without concrete system permits must keep fiveYearExpectedUSD null: {}",
+            capex_mod["capex5YrSummary"]
         );
     }
+    assert!(
+        capex_1974["capex5YrSummary"]["fiveYearExpectedUSD"].is_null(),
+        "unpermitted 1968 SFR must not fabricate 5-yr CapEx dollars from yearBuilt alone"
+    );
+
+    // Contrasting concrete verified-permit CapEx: aging 2003 verified roof+HVAC > fresh 2023 verified roof+HVAC
+    let old_permits = vec![
+        json!({ "category": "reroof", "status": "Finaled", "finalDate": "2003-06-15", "description": "Composition shingle reroof", "sourceName": "City Building Dept" }),
+        json!({ "category": "hvac", "status": "Finaled", "finalDate": "2005-05-10", "description": "Central HVAC condenser & furnace", "sourceName": "City Building Dept" }),
+    ];
+    let new_permits = vec![
+        json!({ "category": "reroof", "status": "Finaled", "finalDate": "2023-06-15", "description": "Composition shingle reroof", "sourceName": "City Building Dept" }),
+        json!({ "category": "hvac", "status": "Finaled", "finalDate": "2023-05-10", "description": "Central heat pump HVAC", "sourceName": "City Building Dept" }),
+    ];
+    let capex_old_verified = evaluate_condition_and_capex(
+        &primary["facts"],
+        &old_permits,
+        None,
+        &primary["geo"],
+        None,
+    );
+    let capex_new_verified = evaluate_condition_and_capex(
+        &primary["facts"],
+        &new_permits,
+        None,
+        &primary["geo"],
+        None,
+    );
+    assert!(
+        capex_new_verified["capex5YrSummary"]["fiveYearExpectedUSD"]
+            .as_i64()
+            .unwrap()
+            < capex_old_verified["capex5YrSummary"]["fiveYearExpectedUSD"]
+                .as_i64()
+                .unwrap(),
+        "fresh 2023 verified roof+HVAC CapEx must be lower than aging 2003/2005 verified roof+HVAC"
+    );
+
+    // Zero-signal condition grading must return Unknown rather than fabricating Well-Maintained
+    let bare_cond = score_property_condition_from_photos(&json!({
+        "yearBuilt": 1974,
+        "sqft": 2040
+    }));
+    assert_eq!(bare_cond["grade"], json!("Unknown"));
+    assert!(bare_cond["conditionScore"].is_null());
 
     // 2. Deterministic condition grading on synthetic property records
     let primary_cond = score_property_condition_from_photos(&json!({
@@ -531,7 +599,11 @@ async fn test_4_live_municipal_open_data_permits_pii_scrub_and_zoning_synthesis(
             sea_geo,
             None,
         );
-        assert!(capex_with_live_permits["capex5YrSummary"]["fiveYearExpectedUSD"].is_number());
+        assert!(
+            capex_with_live_permits["capex5YrSummary"]["fiveYearExpectedUSD"].is_number()
+                || capex_with_live_permits["capex5YrSummary"]["fiveYearExpectedUSD"].is_null()
+        );
+        assert!(capex_with_live_permits["capex5YrSummary"]["verifiedSystemsCount"].is_number());
     }
 
     // 3. Live Chicago Data Portal (`data.cityofchicago.org`) on synthetic Chicago residential parcel
@@ -628,7 +700,11 @@ async fn test_4_live_municipal_open_data_permits_pii_scrub_and_zoning_synthesis(
     .expect("run_permits_and_condition on synthetic Campbell report");
     assert!(cond_out.data["systems"]["roof"].is_object());
     assert!(cond_out.data["zoning"].is_object());
-    assert!(cond_out.data["capex5YrSummary"]["fiveYearExpectedUSD"].is_number());
+    assert!(
+        cond_out.data["capex5YrSummary"]["fiveYearExpectedUSD"].is_number()
+            || cond_out.data["capex5YrSummary"]["fiveYearExpectedUSD"].is_null()
+    );
+    assert!(cond_out.data["capex5YrSummary"]["verifiedSystemsCount"].is_number());
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
@@ -898,7 +974,11 @@ async fn test_5_ssrf_prompt_sanitization_condition_score_http_and_orchestrator_w
     assert!(full_rep["modules"]["insurance"]["data"].is_object());
     assert!(full_rep["modules"]["condition"]["data"].is_object());
     assert!(full_rep["insurance"]["insurabilityTier"].is_string());
-    assert!(full_rep["condition"]["capex5YrSummary"]["fiveYearExpectedUSD"].is_number());
+    assert!(
+        full_rep["condition"]["capex5YrSummary"]["fiveYearExpectedUSD"].is_number()
+            || full_rep["condition"]["capex5YrSummary"]["fiveYearExpectedUSD"].is_null()
+    );
+    assert!(full_rep["condition"]["capex5YrSummary"]["verifiedSystemsCount"].is_number());
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

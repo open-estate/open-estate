@@ -326,6 +326,343 @@ fn attach_optional_engagement_fields(obj: &mut Map<String, Value>, raw: &Value) 
     {
         obj.insert("virtualTourUrl".into(), Value::String(tour.to_string()));
     }
+    if let Some(oh) = extract_open_house_from_listing_value(raw, obj.get("url").and_then(Value::as_str)) {
+        obj.insert("openHouse".into(), oh);
+    }
+}
+
+fn clean_http_url_opt(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if (trimmed.starts_with("https://") || trimmed.starts_with("http://")) && trimmed.len() <= 2048 {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn compact_open_house_date_token(raw: &str) -> String {
+    let t = raw.trim();
+    // Convert `November-22-2026 01:00 PM` -> `Nov 22, 1:00 PM` (or strip leading zero on hour)
+    let mut parts = t.split_whitespace();
+    let Some(first) = parts.next() else {
+        return String::new();
+    };
+    let rest: Vec<&str> = parts.collect();
+    let date_pretty = if let Some(iso) = parse_portal_date_iso(first) {
+        let mo_idx: usize = iso[5..7].parse().unwrap_or(0);
+        let dy: u32 = iso[8..10].parse().unwrap_or(0);
+        const MONTHS: [&str; 13] = [
+            "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        if (1..=12).contains(&mo_idx) && (1..=31).contains(&dy) {
+            format!("{} {dy}", MONTHS[mo_idx])
+        } else {
+            first.to_string()
+        }
+    } else {
+        first.to_string()
+    };
+    if rest.is_empty() {
+        return date_pretty;
+    }
+    let time_part = rest.join(" ");
+    let time_clean = time_part
+        .strip_prefix('0')
+        .filter(|s| s.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or(&time_part);
+    format!("{date_pretty}, {time_clean}")
+}
+
+fn extract_time_only(raw: &str) -> Option<String> {
+    let mut parts = raw.trim().split_whitespace();
+    let first = parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        // Check ISO `YYYY-MM-DDTHH:MM`
+        if let Some((_, t_raw)) = first.split_once('T') {
+            let hhmm = t_raw.get(..5)?;
+            return Some(hhmm.to_string());
+        }
+        return None;
+    }
+    let time_part = rest.join(" ");
+    let time_clean = time_part
+        .strip_prefix('0')
+        .filter(|s| s.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or(&time_part);
+    Some(time_clean.to_string())
+}
+
+/// Normalizes real MLS / CSV open-house schedule fields into a structured JSON object.
+/// Returns `None` when neither a schedule start time nor an explicit open-house URL is present
+/// (never fabricates open-house dates or URLs).
+pub fn build_open_house_value(
+    start: Option<&str>,
+    end: Option<&str>,
+    url: Option<&str>,
+    source: Option<&str>,
+) -> Option<Value> {
+    let start_clean = start.map(str::trim).filter(|s| !s.is_empty());
+    let end_clean = end.map(str::trim).filter(|s| !s.is_empty());
+    let url_clean = clean_http_url_opt(url);
+
+    if start_clean.is_none() && url_clean.is_none() {
+        return None;
+    }
+
+    let schedule_text = match (start_clean, end_clean) {
+        (Some(st), Some(en)) => {
+            let st_date = st.split_whitespace().next().and_then(parse_portal_date_iso);
+            let en_date = en.split_whitespace().next().and_then(parse_portal_date_iso);
+            let st_pretty = compact_open_house_date_token(st);
+            if st_date.is_some() && st_date == en_date {
+                if let Some(en_time) = extract_time_only(en) {
+                    format!("{st_pretty}–{en_time}")
+                } else {
+                    st_pretty
+                }
+            } else {
+                let en_pretty = compact_open_house_date_token(en);
+                if en_pretty.is_empty() {
+                    st_pretty
+                } else {
+                    format!("{st_pretty} – {en_pretty}")
+                }
+            }
+        }
+        (Some(st), None) => compact_open_house_date_token(st),
+        (None, Some(en)) => compact_open_house_date_token(en),
+        (None, None) => String::new(),
+    };
+
+    let mut obj = Map::new();
+    if let Some(st) = start_clean {
+        obj.insert("startTime".into(), json!(st));
+    }
+    if let Some(en) = end_clean {
+        obj.insert("endTime".into(), json!(en));
+    }
+    if !schedule_text.is_empty() {
+        obj.insert("scheduleText".into(), json!(schedule_text));
+    }
+    if let Some(u) = url_clean {
+        obj.insert("url".into(), json!(u));
+    }
+    if let Some(src) = source
+        .map(crate::shared::scrub_competitor_brands)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("source".into(), json!(src));
+    }
+    Some(Value::Object(obj))
+}
+
+fn extract_open_house_from_listing_value(raw: &Value, fallback_url: Option<&str>) -> Option<Value> {
+    let direct_url = raw
+        .get("OpenHouseURL")
+        .or_else(|| raw.get("VirtualOpenHouseURL"))
+        .or_else(|| raw.get("openHouseUrl"))
+        .or_else(|| raw.get("virtualOpenHouseUrl"))
+        .and_then(Value::as_str)
+        .or(fallback_url);
+
+    let top_start = raw
+        .get("NextOpenHouseStartTime")
+        .or_else(|| raw.get("nextOpenHouseStartTime"))
+        .or_else(|| raw.get("OpenHouseStartTime"))
+        .and_then(Value::as_str);
+    let top_end = raw
+        .get("NextOpenHouseEndTime")
+        .or_else(|| raw.get("nextOpenHouseEndTime"))
+        .or_else(|| raw.get("OpenHouseEndTime"))
+        .and_then(Value::as_str);
+    if top_start.is_some()
+        || raw
+            .get("OpenHouseURL")
+            .or_else(|| raw.get("VirtualOpenHouseURL"))
+            .or_else(|| raw.get("openHouseUrl"))
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        if let Some(v) = build_open_house_value(top_start, top_end, direct_url, Some("MLS Listing"))
+        {
+            return Some(v);
+        }
+    }
+
+    let first_oh = raw
+        .get("OpenHouse")
+        .or_else(|| raw.get("OpenHouses"))
+        .or_else(|| raw.get("openHouse"))
+        .or_else(|| raw.get("openHouses"))
+        .and_then(|v| {
+            if let Some(arr) = v.as_array() {
+                arr.first()
+            } else if v.is_object() {
+                Some(v)
+            } else {
+                None
+            }
+        })?;
+    let st = first_oh
+        .get("OpenHouseStartTime")
+        .or_else(|| first_oh.get("startTime"))
+        .or_else(|| first_oh.get("start"))
+        .or_else(|| first_oh.get("OpenHouseDate"))
+        .and_then(Value::as_str);
+    let en = first_oh
+        .get("OpenHouseEndTime")
+        .or_else(|| first_oh.get("endTime"))
+        .or_else(|| first_oh.get("end"))
+        .and_then(Value::as_str);
+    let oh_url = first_oh
+        .get("OpenHouseURL")
+        .or_else(|| first_oh.get("VirtualOpenHouseURL"))
+        .or_else(|| first_oh.get("url"))
+        .and_then(Value::as_str)
+        .or(direct_url);
+    build_open_house_value(st, en, oh_url, Some("MLS Listing"))
+}
+
+/// Extracts up to 48 ordered RESO `Media` items (preserving `MediaCategory`, `ShortDescription`,
+/// and `Order` so floor plans at the end of MLS galleries are retained cleanly) plus up to 10 docs.
+pub fn extract_reso_media_and_docs(p: &Value) -> (Vec<String>, Vec<Value>, Vec<Value>) {
+    let mut photos: Vec<String> = Vec::new();
+    let mut media_items: Vec<Value> = Vec::new();
+    let mut media_docs: Vec<Value> = Vec::new();
+
+    if let Some(arr) = p.get("Media").and_then(|m| m.as_array()) {
+        let mut indexed: Vec<(i64, usize, &Value)> = arr
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let order = m
+                    .get("Order")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_f64().map(|f| f.round() as i64))
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    })
+                    .unwrap_or(i64::MAX);
+                (order, idx, m)
+            })
+            .collect();
+        indexed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut floorplan_deferred: Vec<(String, Value)> = Vec::new();
+        let mut regular_photos: Vec<(String, Value)> = Vec::new();
+
+        for (order_val, _idx, m) in indexed {
+            let Some(url_str) = m
+                .get("MediaURL")
+                .or_else(|| m.get("MediaUrl"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let raw_cat = m
+                .get("MediaCategory")
+                .or_else(|| m.get("MediaType"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let cat_lc = raw_cat.unwrap_or("").to_ascii_lowercase();
+            let mime_lc = m
+                .get("MimeType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let desc = m
+                .get("ShortDescription")
+                .or_else(|| m.get("LongDescription"))
+                .or_else(|| m.get("MediaObjectID"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let url_lc = url_str.to_ascii_lowercase();
+            let is_floorplan = cat_lc.contains("floor plan")
+                || cat_lc.contains("floorplan")
+                || cat_lc.contains("floor_plan")
+                || cat_lc.contains("floor-plan");
+            let is_doc = !is_floorplan
+                && (cat_lc.contains("document")
+                    || cat_lc.contains("disclosure")
+                    || cat_lc.contains("supplement")
+                    || cat_lc.contains("flyer")
+                    || mime_lc.contains("pdf")
+                    || url_lc.ends_with(".pdf")
+                    || url_lc.contains(".pdf?")
+                    || url_lc.contains("inspection")
+                    || url_lc.contains("disclosure")
+                    || url_lc.contains("termite")
+                    || url_lc.contains("prelim"));
+            if is_doc {
+                if media_docs.len() < 10 {
+                    media_docs.push(json!({
+                        "title": desc.unwrap_or("MLS Property Document"),
+                        "category": raw_cat.unwrap_or("Document"),
+                        "url": url_str,
+                    }));
+                }
+                continue;
+            }
+
+            let mut item = json!({
+                "url": url_str,
+                "MediaURL": url_str,
+            });
+            if let Some(c) = raw_cat {
+                item["MediaCategory"] = json!(c);
+                if is_floorplan {
+                    item["category"] = json!("floorplan");
+                    item["roomTag"] = json!("Floor Plan");
+                }
+            }
+            if let Some(d) = desc {
+                item["ShortDescription"] = json!(d);
+                item["caption"] = json!(d);
+            }
+            if order_val != i64::MAX {
+                item["Order"] = json!(order_val);
+            }
+            if let Some(ts) = m
+                .get("MediaModificationTimestamp")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                item["capturedAt"] = json!(ts);
+            }
+
+            if is_floorplan {
+                floorplan_deferred.push((url_str.to_string(), item));
+            } else {
+                regular_photos.push((url_str.to_string(), item));
+            }
+        }
+
+        // Preserve original Order across up to 48 items while ensuring Floor Plan assets are never dropped
+        let max_regular = 48usize.saturating_sub(floorplan_deferred.len().min(6));
+        let mut combined: Vec<(i64, String, Value)> = Vec::with_capacity(48);
+        for (u, it) in regular_photos.into_iter().take(max_regular) {
+            let ord = it.get("Order").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            combined.push((ord, u, it));
+        }
+        for (u, it) in floorplan_deferred.into_iter().take(6) {
+            let ord = it.get("Order").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            combined.push((ord, u, it));
+        }
+        combined.sort_by_key(|(ord, _, _)| *ord);
+        for (_, u, it) in combined {
+            photos.push(u);
+            media_items.push(it);
+        }
+    }
+
+    (photos, media_items, media_docs)
 }
 
 async fn fetch_reso(
@@ -440,62 +777,7 @@ async fn fetch_reso(
     });
 
     let p = &rows[0];
-    let mut photos: Vec<String> = Vec::new();
-    let mut media_docs: Vec<Value> = Vec::new();
-    if let Some(arr) = p.get("Media").and_then(|m| m.as_array()) {
-        for m in arr {
-            let Some(url_str) = m
-                .get("MediaURL")
-                .or_else(|| m.get("MediaUrl"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let cat_lc = m
-                .get("MediaCategory")
-                .or_else(|| m.get("MediaType"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let mime_lc = m
-                .get("MimeType")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let desc = m
-                .get("ShortDescription")
-                .or_else(|| m.get("LongDescription"))
-                .or_else(|| m.get("MediaObjectID"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let url_lc = url_str.to_ascii_lowercase();
-            let is_doc = cat_lc.contains("document")
-                || cat_lc.contains("disclosure")
-                || cat_lc.contains("supplement")
-                || cat_lc.contains("flyer")
-                || mime_lc.contains("pdf")
-                || url_lc.ends_with(".pdf")
-                || url_lc.contains(".pdf?")
-                || url_lc.contains("inspection")
-                || url_lc.contains("disclosure")
-                || url_lc.contains("termite")
-                || url_lc.contains("prelim");
-            if is_doc {
-                if media_docs.len() < 10 {
-                    media_docs.push(json!({
-                        "title": desc.unwrap_or("MLS Property Document"),
-                        "category": if cat_lc.is_empty() { "Document" } else { m.get("MediaCategory").and_then(|v| v.as_str()).unwrap_or("Document") },
-                        "url": url_str,
-                    }));
-                }
-            } else if photos.len() < 12 {
-                photos.push(url_str.to_string());
-            }
-        }
-    }
+    let (photos, reso_media, media_docs) = extract_reso_media_and_docs(p);
 
     let map_listing = |row: &Value, inc_photos: bool| -> Value {
         let mut obj = json!({
@@ -527,6 +809,9 @@ async fn fetch_reso(
         });
         if inc_photos {
             obj["photos"] = json!(photos);
+            if !reso_media.is_empty() {
+                obj["media"] = json!(reso_media);
+            }
             if !media_docs.is_empty() {
                 obj["documents"] = json!(media_docs);
             }
@@ -609,6 +894,17 @@ async fn fetch_reso(
     if let Some(apn) = p.get("ParcelNumber").filter(|v| !v.is_null()) {
         facts.insert("apn".into(), apn.clone());
     }
+    if let Some(oh) = mls_listing.get("openHouse").cloned() {
+        facts.insert("openHouse".into(), oh);
+    }
+    if let Some(lu) = mls_listing.get("url").and_then(Value::as_str) {
+        let low = lu.to_ascii_lowercase();
+        if low.contains("redfin.com") {
+            facts.entry("redfinUrl".to_string()).or_insert_with(|| json!(lu));
+        } else if low.contains("zillow.com") {
+            facts.entry("zillowUrl".to_string()).or_insert_with(|| json!(lu));
+        }
+    }
     facts.insert("mlsListing".into(), mls_listing.clone());
     facts.insert("pastListings".into(), json!(past_listings));
 
@@ -684,6 +980,17 @@ async fn fetch_simplyrets(
     }
     if let Some(yb) = prop.get("yearBuilt").filter(|v| !v.is_null()) {
         facts.insert("yearBuilt".into(), yb.clone());
+    }
+    if let Some(oh) = mls_listing.get("openHouse").cloned() {
+        facts.insert("openHouse".into(), oh);
+    }
+    if let Some(lu) = mls_listing.get("url").and_then(Value::as_str) {
+        let low = lu.to_ascii_lowercase();
+        if low.contains("redfin.com") {
+            facts.entry("redfinUrl".to_string()).or_insert_with(|| json!(lu));
+        } else if low.contains("zillow.com") {
+            facts.entry("zillowUrl".to_string()).or_insert_with(|| json!(lu));
+        }
     }
     facts.insert("mlsListing".into(), mls_listing);
     Ok(MlsAndRecordsOutput {
@@ -1222,6 +1529,22 @@ pub fn parse_public_gis_active_csv(
     let c_ppsf = find_col(&["$/square feet", "price/sqft"], &["$/square feet"]);
     let c_hoa = find_col(&["hoa/month", "hoa"], &["hoa/month"]);
     let c_status = find_col(&["status"], &["status"]);
+    let c_oh_start = find_col(
+        &[
+            "next open house start time",
+            "open house start time",
+            "open house start",
+        ],
+        &["open house start"],
+    );
+    let c_oh_end = find_col(
+        &[
+            "next open house end time",
+            "open house end time",
+            "open house end",
+        ],
+        &["open house end"],
+    );
     let c_url = headers
         .iter()
         .position(|h| h == "url" || h.starts_with("url "));
@@ -1381,6 +1704,13 @@ pub fn parse_public_gis_active_csv(
         let url = cell(c_url)
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
             .map(ToOwned::to_owned);
+        let oh_start = cell(c_oh_start);
+        let oh_end = cell(c_oh_end);
+        let open_house_val = if oh_start.is_some() {
+            build_open_house_value(oh_start, oh_end, url.as_deref(), Some(&source))
+        } else {
+            None
+        };
 
         let beds_val = match beds {
             Some(b) if (b - b.round()).abs() < 1e-9 => json!(b.round() as i64),
@@ -1394,7 +1724,7 @@ pub fn parse_public_gis_active_csv(
         };
 
         let dist_r = round_n(dist_mi, 2);
-        let item = json!({
+        let mut item = json!({
             "address": full_addr,
             "status": status_lbl,
             "price": price,
@@ -1415,6 +1745,9 @@ pub fn parse_public_gis_active_csv(
             "lon": round_n(rlon, 6),
             "distanceMi": dist_r,
         });
+        if let Some(oh) = open_house_val {
+            item["openHouse"] = oh;
+        }
         candidates.push((dist_mi, price, item));
     }
 
@@ -1587,6 +1920,22 @@ pub fn parse_public_gis_csv_all(
     let c_ppsf = find_col(&["$/square feet", "price/sqft"], &["$/square feet"]);
     let c_hoa = find_col(&["hoa/month", "hoa"], &["hoa/month"]);
     let c_status = find_col(&["status"], &["status"]);
+    let c_oh_start = find_col(
+        &[
+            "next open house start time",
+            "open house start time",
+            "open house start",
+        ],
+        &["open house start"],
+    );
+    let c_oh_end = find_col(
+        &[
+            "next open house end time",
+            "open house end time",
+            "open house end",
+        ],
+        &["open house end"],
+    );
     let c_url = headers
         .iter()
         .position(|h| h == "url" || h.starts_with("url "));
@@ -1716,6 +2065,13 @@ pub fn parse_public_gis_csv_all(
         let url = cell(c_url)
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
             .map(ToOwned::to_owned);
+        let oh_start = cell(c_oh_start);
+        let oh_end = cell(c_oh_end);
+        let open_house_val = if oh_start.is_some() {
+            build_open_house_value(oh_start, oh_end, url.as_deref(), Some(&source_lbl))
+        } else {
+            None
+        };
 
         let beds_val = match beds {
             Some(b) if (b - b.round()).abs() < 1e-9 => json!(b.round() as i64),
@@ -1761,14 +2117,30 @@ pub fn parse_public_gis_csv_all(
                     .or_insert_with(|| json!(ls));
             }
             if let Some(ref u) = url {
-                subj_spec_facts
-                    .entry("redfinUrl".to_string())
-                    .or_insert_with(|| json!(u));
-                if let Some(caps) = RE_REDFIN_HOME_ID.captures(u) {
+                let u_low = u.to_ascii_lowercase();
+                if u_low.contains("zillow.com") {
                     subj_spec_facts
-                        .entry("redfinPropertyId".to_string())
-                        .or_insert_with(|| json!(&caps[1]));
+                        .entry("zillowUrl".to_string())
+                        .or_insert_with(|| json!(u));
+                } else if u_low.contains("redfin.com") {
+                    subj_spec_facts
+                        .entry("redfinUrl".to_string())
+                        .or_insert_with(|| json!(u));
+                    if let Some(caps) = RE_REDFIN_HOME_ID.captures(u) {
+                        subj_spec_facts
+                            .entry("redfinPropertyId".to_string())
+                            .or_insert_with(|| json!(&caps[1]));
+                    }
+                } else {
+                    subj_spec_facts
+                        .entry("listingUrl".to_string())
+                        .or_insert_with(|| json!(u));
                 }
+            }
+            if let Some(ref oh) = open_house_val {
+                subj_spec_facts
+                    .entry("openHouse".to_string())
+                    .or_insert_with(|| oh.clone());
             }
             if let Some(yb) = year_built {
                 subj_spec_facts
@@ -1815,14 +2187,18 @@ pub fn parse_public_gis_csv_all(
                         } else {
                             "Active"
                         };
-                    subj_active_mls = Some(json!({
+                    let mut mls_obj = json!({
                         "mlsNumber": mls_num,
                         "status": status_lbl,
                         "listPrice": price,
                         "daysOnMarket": dom,
                         "url": url,
                         "source": source_lbl,
-                    }));
+                    });
+                    if let Some(ref oh) = open_house_val {
+                        mls_obj["openHouse"] = oh.clone();
+                    }
+                    subj_active_mls = Some(mls_obj);
                 }
             }
             continue;
@@ -1944,7 +2320,7 @@ pub fn parse_public_gis_csv_all(
                 } else {
                     "Active"
                 };
-            let item = json!({
+            let mut item = json!({
                 "address": full_addr,
                 "status": status_lbl,
                 "price": price,
@@ -1965,6 +2341,9 @@ pub fn parse_public_gis_csv_all(
                 "lon": round_n(rlon, 6),
                 "distanceMi": round_n(dist_mi, 2),
             });
+            if let Some(oh) = open_house_val {
+                item["openHouse"] = oh;
+            }
             active_candidates.push((dist_mi, price, item));
         }
     }
@@ -2179,5 +2558,54 @@ mod tests {
         assert_eq!(parsed.sold_comps[0]["listPrice"], Value::Null);
         assert_eq!(parsed.sold_comps[0]["mlsNumber"], json!("SYNTH-MLS-214"));
         assert_eq!(parsed.sold_comps[0]["isSynthetic"], json!(false));
+    }
+
+    #[test]
+    fn test_parse_public_gis_csv_all_preserves_open_house_and_portal_urls() {
+        let sample_csv = concat!(
+            "SALE TYPE,SOLD DATE,PROPERTY TYPE,ADDRESS,CITY,STATE OR PROVINCE,ZIP OR POSTAL CODE,PRICE,BEDS,BATHS,LOCATION,SQUARE FEET,LOT SIZE,YEAR BUILT,DAYS ON MARKET,$/SQUARE FEET,HOA/MONTH,STATUS,NEXT OPEN HOUSE START TIME,NEXT OPEN HOUSE END TIME,URL (SEE https://mls.example/cma FOR INFO ON PRICING),SOURCE,MLS#,FAVORITE,INTERESTED,LATITUDE,LONGITUDE\n",
+            "MLS Listing,,Condo/Co-op,243 E Synthgrove Ave #4,Campbell,CA,95008,599888,2,1.0,Campbell,798,,1971,77,752,566,Active,November-22-2026 01:00 PM,November-22-2026 04:00 PM,https://www.redfin.com/CA/Campbell/243-E-Synthgrove-Ave-95008/unit-4/home/990001,MLSListings,SYNTH-MLS-973,N,Y,37.290916,-121.946746\n"
+        );
+        let geo = json!({
+            "displayAddress": "243 E Synthgrove Ave #4, Campbell, CA 95008",
+            "city": "Campbell",
+            "state": "CA",
+            "zip": "95008",
+            "lat": 37.290916,
+            "lon": -121.946746,
+        });
+        let parsed = parse_public_gis_csv_all(
+            sample_csv,
+            "243 E Synthgrove Ave #4, Campbell, CA 95008",
+            &geo,
+            37.290916,
+            -121.946746,
+        );
+        assert_eq!(
+            parsed.subject_facts.get("redfinUrl"),
+            Some(&json!(
+                "https://www.redfin.com/CA/Campbell/243-E-Synthgrove-Ave-95008/unit-4/home/990001"
+            ))
+        );
+        assert_eq!(
+            parsed.subject_facts.get("redfinPropertyId"),
+            Some(&json!("990001"))
+        );
+        let oh = parsed
+            .subject_facts
+            .get("openHouse")
+            .expect("openHouse extracted for subject");
+        assert_eq!(oh["scheduleText"], json!("Nov 22, 1:00 PM–4:00 PM"));
+        assert_eq!(
+            oh["url"],
+            json!("https://www.redfin.com/CA/Campbell/243-E-Synthgrove-Ave-95008/unit-4/home/990001")
+        );
+        assert_eq!(
+            parsed.subject_facts["mlsListing"]["openHouse"]["scheduleText"],
+            json!("Nov 22, 1:00 PM–4:00 PM")
+        );
+
+        // When no open house columns are populated, build_open_house_value returns None (never fabricates)
+        assert!(build_open_house_value(None, None, None, Some("MLS")).is_none());
     }
 }

@@ -24,7 +24,7 @@ const MAX_POLITE_TIMEOUT_MS: u64 = 3_500;
 const HARD_CAP_TIMEOUT_MS: u64 = 4_000;
 const MAX_HTML_BYTES: usize = 655_360;
 const MAX_PORTAL_URLS: usize = 4;
-const MAX_SALE_PHOTOS: usize = 24;
+const MAX_SALE_PHOTOS: usize = 48;
 
 use crate::registry::endpoints::{
     ARCGIS_BASEMAPS_WORLD_IMAGERY_BASE_URL, DEFAULT_MAPILLARY_API_BASE, DEFAULT_WIKIMEDIA_API_URL,
@@ -710,6 +710,13 @@ fn classify_listing_photo(
     if hay.contains("aerial") || hay.contains("drone") || hay.contains("bird") || hay.contains("overhead") {
         return ("aerial", "Listing Aerial".to_string());
     }
+    if hay.contains("floorplan")
+        || hay.contains("floor plan")
+        || hay.contains("floor-plan")
+        || hay.contains("floor_plan")
+    {
+        return ("floorplan", "Floor Plan".to_string());
+    }
     if hay.contains("kitchen") || hay.contains("pantry") || hay.contains("breakfast") || hay.contains("chef") {
         return ("staging", "Kitchen".to_string());
     }
@@ -779,7 +786,7 @@ fn classify_listing_photo(
     {
         return ("exterior", "Front Exterior".to_string());
     }
-    if hay.contains("plat") || hay.contains("parcel") || hay.contains("floorplan") || hay.contains("floor plan") {
+    if hay.contains("plat") || hay.contains("parcel") {
         return ("parcel", "Floor Plan / Plat".to_string());
     }
 
@@ -890,16 +897,16 @@ fn extract_structured_sale_photos(
     }
 
     let direct_arrays = [
+        report.pointer("/facts/mlsListing/media"),
+        report.pointer("/modules/facts/data/mlsListing/media"),
+        report.pointer("/facts/media"),
         report.pointer("/facts/photos"),
         report.pointer("/facts/listingPhotos"),
         report.pointer("/facts/images"),
-        report.pointer("/facts/media"),
         report.pointer("/facts/mlsListing/photos"),
-        report.pointer("/facts/mlsListing/media"),
         report.pointer("/modules/facts/data/photos"),
         report.pointer("/modules/facts/data/listingPhotos"),
         report.pointer("/modules/facts/data/mlsListing/photos"),
-        report.pointer("/modules/facts/data/mlsListing/media"),
         report.pointer("/property/photos"),
     ];
 
@@ -1047,7 +1054,7 @@ fn extract_structured_sale_photos(
                     .into_iter()
                     .find_map(|k| obj.get(k).and_then(Value::as_str))
                     .unwrap_or("");
-                    let mut raw_room = ["roomTag", "room", "space", "category"]
+                    let mut raw_room = ["roomTag", "room", "space", "category", "MediaCategory"]
                         .into_iter()
                         .find_map(|k| obj.get(k).and_then(Value::as_str))
                         .unwrap_or("")
@@ -1068,6 +1075,7 @@ fn extract_structured_sale_photos(
                         classify_listing_photo(idx, &raw_room, raw_caption, &url);
                     let category = obj
                         .get("category")
+                        .or_else(|| obj.get("MediaCategory"))
                         .and_then(Value::as_str)
                         .and_then(strict_category_opt)
                         .unwrap_or(inferred_cat);
@@ -1124,6 +1132,7 @@ fn strict_category_opt(raw: &str) -> Option<&'static str> {
         "street" => Some("street"),
         "aerial" => Some("aerial"),
         "parcel" => Some("parcel"),
+        "floorplan" | "floor plan" | "floor-plan" | "floor_plan" => Some("floorplan"),
         _ => None,
     }
 }
@@ -2125,6 +2134,167 @@ pub fn resolve_satellite_source(
     descriptor_for_kind(selected)
 }
 
+/// Default AWS Open Data Mapzen Terrarium DEM tile template (fallback when no higher-res DEM is configured).
+pub const AWS_TERRARIUM_DEM_TILE_URL: &str =
+    "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+/// Open 1 m Mapterhorn Terrarium-encoded WebP DEM tiles.
+pub const MAPTERHORN_DEM_TILE_URL: &str = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
+
+fn is_safe_tile_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return false;
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control() || matches!(c, ' ' | '"' | '\'' | '<' | '>' | '\\' | '`')
+    }) {
+        return false;
+    }
+    trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || (trimmed.starts_with('/') && !trimmed.starts_with("//"))
+}
+
+/// Non-secret DEM / elevation tile configuration serialized into `report["meta"]["elevation"]`.
+///
+/// Reads `GEO3D_ELEVATION_URL` (accepting `"mapterhorn"`, `https://tiles.mapterhorn.com/{z}/{x}/{y}.webp`,
+/// a shared `/v1/map/elevation` gateway, or any valid `{z}/{x}/{y}` HTTP(S)/relative template), always
+/// preserving AWS Terrarium as a seamless fallback so Hero 3D terrain works offline or if a custom
+/// gateway is unavailable.
+pub fn build_report_elevation_meta(env: &EnvConfig) -> Value {
+    let fallback_url = AWS_TERRARIUM_DEM_TILE_URL;
+    let fallback_tile_size = 256u32;
+    let fallback_max_zoom = 14u8;
+    let fallback_encoding = "terrarium";
+    let fallback_attr = "Terrain © Mapzen, AWS Open Data";
+
+    let raw_cfg = env
+        .get("GEO3D_ELEVATION_URL")
+        .map(str::trim)
+        .unwrap_or("");
+    let raw_lower = raw_cfg.to_ascii_lowercase();
+
+    let (source, tile_url, default_tile_size, default_max_zoom, default_attr, is_high_res) =
+        if raw_cfg.is_empty() || matches!(raw_lower.as_str(), "aws" | "terrarium" | "default") {
+            (
+                "aws_terrarium",
+                fallback_url.to_string(),
+                fallback_tile_size,
+                fallback_max_zoom,
+                fallback_attr.to_string(),
+                false,
+            )
+        } else if matches!(raw_lower.as_str(), "mapterhorn" | "mapterhorn_1m" | "mapterhorn-1m") {
+            (
+                "mapterhorn_1m",
+                MAPTERHORN_DEM_TILE_URL.to_string(),
+                512u32,
+                15u8,
+                "Terrain © Mapterhorn (CC BY 4.0)".to_string(),
+                true,
+            )
+        } else if is_safe_tile_url(raw_cfg) {
+            let normalized = if raw_cfg.contains("{z}")
+                && raw_cfg.contains("{x}")
+                && raw_cfg.contains("{y}")
+            {
+                raw_cfg.to_string()
+            } else if raw_lower.contains("/v1/map/elevation") {
+                format!(
+                    "{}/{{z}}/{{x}}/{{y}}?fmt=webp",
+                    raw_cfg.trim_end_matches('/')
+                )
+            } else {
+                format!("{}/{{z}}/{{x}}/{{y}}.webp", raw_cfg.trim_end_matches('/'))
+            };
+            let norm_lower = normalized.to_ascii_lowercase();
+            let is_mapterhorn = norm_lower.contains("mapterhorn");
+            let is_gateway = norm_lower.contains("/v1/map/elevation");
+            let is_webp = norm_lower.ends_with(".webp")
+                || norm_lower.contains(".webp?")
+                || norm_lower.contains("fmt=webp");
+            let tile_sz = if is_mapterhorn || is_gateway || is_webp {
+                512u32
+            } else {
+                256u32
+            };
+            let max_z = if is_mapterhorn || is_gateway { 15u8 } else { 14u8 };
+            let src = if is_mapterhorn {
+                "mapterhorn_1m"
+            } else if is_gateway {
+                "geo3d_elevation_gateway"
+            } else {
+                "custom_dem"
+            };
+            let attr = if is_mapterhorn {
+                "Terrain © Mapterhorn (CC BY 4.0)"
+            } else if is_gateway {
+                "Terrain © Mapterhorn / USGS 3DEP"
+            } else {
+                "Terrain © Mapterhorn, Mapzen, AWS Open Data"
+            };
+            (
+                src,
+                normalized,
+                tile_sz,
+                max_z,
+                attr.to_string(),
+                tile_sz >= 512 || max_z >= 15 || is_mapterhorn || is_gateway,
+            )
+        } else {
+            (
+                "aws_terrarium",
+                fallback_url.to_string(),
+                fallback_tile_size,
+                fallback_max_zoom,
+                fallback_attr.to_string(),
+                false,
+            )
+        };
+
+    let tile_size = env
+        .get("GEO3D_ELEVATION_TILE_SIZE")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&sz| sz == 256 || sz == 512)
+        .unwrap_or(default_tile_size);
+    let max_zoom = env
+        .get("GEO3D_ELEVATION_MAX_ZOOM")
+        .and_then(|s| s.trim().parse::<u8>().ok())
+        .map(|z| z.clamp(10, 18))
+        .unwrap_or(default_max_zoom);
+    let encoding = match env
+        .get("GEO3D_ELEVATION_ENCODING")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mapbox") => "mapbox",
+        _ => "terrarium",
+    };
+    let attribution = env
+        .get("GEO3D_ELEVATION_ATTRIBUTION")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .map(ToString::to_string)
+        .unwrap_or(default_attr);
+    let proxied = tile_url.starts_with('/');
+
+    json!({
+        "source": source,
+        "tileUrl": tile_url,
+        "tileSize": tile_size,
+        "maxZoom": max_zoom,
+        "encoding": encoding,
+        "attribution": attribution,
+        "isHighRes": is_high_res,
+        "proxied": proxied,
+        "fallbackTileUrl": fallback_url,
+        "fallbackTileSize": fallback_tile_size,
+        "fallbackMaxZoom": fallback_max_zoom,
+        "fallbackEncoding": fallback_encoding,
+        "fallbackAttribution": fallback_attr
+    })
+}
+
 /// Non-secret client configuration serialized into `report["meta"]["satellite"]`.
 pub fn build_report_satellite_meta(env: &EnvConfig, coords: Option<(f64, f64)>) -> Value {
     let s = resolve_satellite_source(env, coords);
@@ -2145,7 +2315,8 @@ pub fn build_report_satellite_meta(env: &EnvConfig, coords: Option<(f64, f64)>) 
     })
 }
 
-/// Attach or refresh `report["meta"]["satellite"]` using the provided `EnvConfig` (zero secrets).
+/// Attach or refresh `report["meta"]["satellite"]` and `report["meta"]["elevation"]` using the
+/// provided `EnvConfig` (zero secrets).
 pub fn attach_satellite_meta_to_report(report: &mut Value, env: &EnvConfig) {
     let Some(root) = report.as_object() else {
         return;
@@ -2153,6 +2324,7 @@ pub fn attach_satellite_meta_to_report(report: &mut Value, env: &EnvConfig) {
     let _ = root;
     let ctx = build_context(report);
     let sat_meta = build_report_satellite_meta(env, ctx.coords);
+    let elev_meta = build_report_elevation_meta(env);
     let Some(obj) = report.as_object_mut() else {
         return;
     };
@@ -2162,6 +2334,7 @@ pub fn attach_satellite_meta_to_report(report: &mut Value, env: &EnvConfig) {
     }
     if let Some(meta_obj) = meta_entry.as_object_mut() {
         meta_obj.insert("satellite".to_string(), sat_meta);
+        meta_obj.insert("elevation".to_string(), elev_meta);
     }
 }
 
@@ -3013,4 +3186,77 @@ async fn enrich_property_media_with_config_and_env(
         );
     }
     attach_satellite_meta_to_report(report, env);
+}
+
+#[cfg(test)]
+mod elevation_meta_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn elevation_meta_defaults_to_aws_terrarium_and_supports_mapterhorn_and_gateway() {
+        let env_default = EnvConfig::from_map(HashMap::new());
+        let def = build_report_elevation_meta(&env_default);
+        assert_eq!(def["source"], "aws_terrarium");
+        assert_eq!(def["tileUrl"], AWS_TERRARIUM_DEM_TILE_URL);
+        assert_eq!(def["tileSize"], 256);
+        assert_eq!(def["maxZoom"], 14);
+        assert_eq!(def["encoding"], "terrarium");
+        assert_eq!(def["fallbackTileUrl"], AWS_TERRARIUM_DEM_TILE_URL);
+        assert_eq!(def["isHighRes"], false);
+
+        let env_mapterhorn = EnvConfig::from_map(HashMap::from([(
+            "GEO3D_ELEVATION_URL".to_string(),
+            "mapterhorn".to_string(),
+        )]));
+        let mh = build_report_elevation_meta(&env_mapterhorn);
+        assert_eq!(mh["source"], "mapterhorn_1m");
+        assert_eq!(mh["tileUrl"], MAPTERHORN_DEM_TILE_URL);
+        assert_eq!(mh["tileSize"], 512);
+        assert_eq!(mh["maxZoom"], 15);
+        assert_eq!(mh["encoding"], "terrarium");
+        assert_eq!(mh["isHighRes"], true);
+        assert_eq!(mh["proxied"], false);
+        assert_eq!(mh["fallbackTileUrl"], AWS_TERRARIUM_DEM_TILE_URL);
+
+        let env_gateway = EnvConfig::from_map(HashMap::from([(
+            "GEO3D_ELEVATION_URL".to_string(),
+            "/v1/map/elevation".to_string(),
+        )]));
+        let gw = build_report_elevation_meta(&env_gateway);
+        assert_eq!(gw["source"], "geo3d_elevation_gateway");
+        assert_eq!(gw["tileUrl"], "/v1/map/elevation/{z}/{x}/{y}?fmt=webp");
+        assert_eq!(gw["tileSize"], 512);
+        assert_eq!(gw["maxZoom"], 15);
+        assert_eq!(gw["proxied"], true);
+        assert_eq!(gw["isHighRes"], true);
+        assert_eq!(gw["fallbackTileUrl"], AWS_TERRARIUM_DEM_TILE_URL);
+
+        let env_gateway_abs = EnvConfig::from_map(HashMap::from([(
+            "GEO3D_ELEVATION_URL".to_string(),
+            "https://geo3d.example.com/v1/map/elevation/".to_string(),
+        )]));
+        let gw_abs = build_report_elevation_meta(&env_gateway_abs);
+        assert_eq!(gw_abs["source"], "geo3d_elevation_gateway");
+        assert_eq!(
+            gw_abs["tileUrl"],
+            "https://geo3d.example.com/v1/map/elevation/{z}/{x}/{y}?fmt=webp"
+        );
+        assert_eq!(gw_abs["proxied"], false);
+
+        // Unsafe URL schemes must never leak into report metadata; fall back to AWS Terrarium.
+        let env_unsafe = EnvConfig::from_map(HashMap::from([(
+            "GEO3D_ELEVATION_URL".to_string(),
+            "javascript:alert(1)".to_string(),
+        )]));
+        let safe = build_report_elevation_meta(&env_unsafe);
+        assert_eq!(safe["source"], "aws_terrarium");
+        assert_eq!(safe["tileUrl"], AWS_TERRARIUM_DEM_TILE_URL);
+
+        // attach_satellite_meta_to_report attaches both satellite and elevation configs.
+        let mut rep = json!({ "geo": { "lat": 37.258, "lon": -121.898 } });
+        attach_satellite_meta_to_report(&mut rep, &env_mapterhorn);
+        assert_eq!(rep["meta"]["elevation"]["tileUrl"], MAPTERHORN_DEM_TILE_URL);
+        assert!(rep["meta"]["satellite"]["tileUrl"].is_string());
+    }
 }

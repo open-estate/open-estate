@@ -1128,6 +1128,32 @@ fn merge_hazards(cands: &[&ExtensionEnvelopeProto]) -> Option<HazardSummaryProto
                         cur.highlights.push(hl.clone());
                     }
                 }
+                if !h.recent_earthquakes.is_empty() {
+                    let mut seen_eq: std::collections::HashSet<String> = cur
+                        .recent_earthquakes
+                        .iter()
+                        .map(|q| q.id.clone())
+                        .collect();
+                    for q in &h.recent_earthquakes {
+                        if seen_eq.insert(q.id.clone()) {
+                            cur.recent_earthquakes.push(q.clone());
+                        }
+                    }
+                    cur.recent_earthquakes.sort_by(|a, b| {
+                        b.time_ms
+                            .cmp(&a.time_ms)
+                            .then_with(|| {
+                                b.mag
+                                    .partial_cmp(&a.mag)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .then_with(|| a.id.cmp(&b.id))
+                    });
+                    cur.recent_earthquakes.truncate(10);
+                }
+                cur.recent_earthquakes_radius_km = cur
+                    .recent_earthquakes_radius_km
+                    .or(h.recent_earthquakes_radius_km);
                 cur
             }
         });

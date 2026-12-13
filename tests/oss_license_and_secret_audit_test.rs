@@ -229,7 +229,7 @@ fn audit_vendored_assets_and_docker_hygiene() {
 
     // 1. Vendored JS assets must contain zero copyleft / NC license headers
     let forbid_vendor = Regex::new(
-        r"(?i)(?:gnu general public|affero general public|cc[- ]by[- ]nc|sspl|commons clause)",
+        r"(?i)(?:gnu general public|affero general public|cc[- ]by[- ]nc|\bsspl\b|commons clause)",
     )
     .unwrap();
     for rel_dir in ["assets/vendor", "extension/vendor"] {
@@ -501,6 +501,33 @@ fn audit_zero_secrets_cluster_ips_and_real_street_addresses() {
             concat!("/home/", "kev", "in").to_string(),
         ),
         ("developer handle", concat!("kev", "in").to_string()),
+        (
+            "corporate email domain",
+            concat!("@", "goo", "gle.com").to_string(),
+        ),
+        (
+            "corporate internal domain",
+            concat!("corp.", "goo", "gle").to_string(),
+        ),
+        ("internal CLI token", concat!("anti", "gravity").to_string()),
+        ("internal codename token", concat!("jet", "ski").to_string()),
+        (
+            "internal auth path token",
+            concat!("gemini-", "auths").to_string(),
+        ),
+        (
+            "AI search redirect domain",
+            concat!("vertex", "aisearch").to_string(),
+        ),
+        (
+            "proprietary typeface token",
+            concat!("goo", "gle sans").to_string(),
+        ),
+        ("internal monorepo token", concat!("goo", "gle3").to_string()),
+        ("internal doc token", concat!("g3", "doc").to_string()),
+        ("internal staff token", concat!("goo", "gler").to_string()),
+        ("internal lab token", concat!("deep", "mind").to_string()),
+        ("internal campus token", concat!("goo", "gleplex").to_string()),
     ];
 
     // Structural street-address check: reject any `<num> <TitleCaseWords> <StreetSuffix>` unless synthetic

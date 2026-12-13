@@ -7,7 +7,7 @@
 //! - Listing photos remain disabled per connector in v1 (`ALLOW_LISTING_PHOTOS_*` default false), and
 //!   Google Street View and RapidAPI images are hard-blocked (`false` even if env var is set).
 
-use crate::ai::llm::{parse_json_loose, resolve_models};
+use crate::ai::llm::{parse_json_loose, resolve_llm_spec_for_call};
 use crate::guardrails::{inspect_output_guardrail, scrub_sensitive_text, IMMUTABLE_SYSTEM_PREAMBLE};
 use crate::scoring::catalog::{style_families_for_value, Feature, StyleFamily};
 use crate::scoring::factors::{HomeFactors, StyleSource};
@@ -221,6 +221,13 @@ fn scan_permit_categories(facts: &Value) -> BTreeSet<&'static str> {
         return cats;
     };
     for p in permits {
+        if p.get("isParentLot").and_then(Value::as_bool) == Some(true)
+            || p.get("scope").and_then(Value::as_str) == Some("parent_lot")
+            || p.get("verified").and_then(Value::as_bool) == Some(false)
+            || p.get("finaled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
         let status = p
             .get("status")
             .and_then(Value::as_str)
@@ -230,65 +237,59 @@ fn scan_permit_categories(facts: &Value) -> BTreeSet<&'static str> {
             || status.contains("void")
             || status.contains("denied")
             || status.contains("withdrawn")
+            || status.contains("unverified")
+            || status.contains("expired")
         {
             continue;
         }
-        let mut blob = String::new();
-        for k in ["type", "category", "description", "workType", "title"] {
-            if let Some(s) = p.get(k).and_then(Value::as_str) {
-                blob.push(' ');
-                blob.push_str(s);
+        let raw_type = p
+            .get("rawType")
+            .or_else(|| p.get("workType"))
+            .or_else(|| p.get("type"))
+            .or_else(|| p.get("category"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let desc = p
+            .get("description")
+            .or_else(|| p.get("summary"))
+            .or_else(|| p.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if raw_type.trim().is_empty() && desc.trim().is_empty() {
+            continue;
+        }
+        let cat = crate::property::permits_condition::classify_permit_category(raw_type, desc);
+        let low = format!("{raw_type} {desc}").to_ascii_lowercase();
+        match cat {
+            "reroof" => {
+                cats.insert("roof");
             }
-        }
-        let low = blob.to_ascii_lowercase();
-        if low.trim().is_empty() {
-            continue;
-        }
-        if low.contains("roof") || low.contains("reroof") || low.contains("shingle") {
-            cats.insert("roof");
-        }
-        if low.contains("hvac")
-            || low.contains("furnace")
-            || low.contains("air condition")
-            || low.contains("a/c")
-            || low.contains("heat pump")
-            || low.contains("mechanical")
-        {
-            cats.insert("hvac");
-        }
-        if low.contains("electr")
-            || low.contains("panel")
-            || low.contains("rewire")
-            || low.contains("amp")
-            || low.contains("ev ")
-            || low.contains("charger")
-        {
-            cats.insert("electrical");
-        }
-        if low.contains("plumb")
-            || low.contains("repipe")
-            || low.contains("water heater")
-            || low.contains("tankless")
-            || low.contains("sewer")
-        {
-            cats.insert("plumbing");
-        }
-        if low.contains("kitchen") {
-            cats.insert("kitchen");
-        }
-        if low.contains("bath") || low.contains("shower") {
-            cats.insert("bath");
-        }
-        if low.contains("remodel")
-            || low.contains("renovat")
-            || low.contains("addition")
-            || low.contains("adu")
-            || low.contains("solar")
-            || low.contains("photovoltaic")
-            || low.contains("seismic")
-            || low.contains("foundation")
-        {
-            cats.insert("remodel_or_major");
+            "hvac" => {
+                cats.insert("hvac");
+            }
+            "electrical" => {
+                cats.insert("electrical");
+            }
+            "plumbing" | "water_heater" => {
+                cats.insert("plumbing");
+            }
+            "remodel" | "addition" | "adu" | "solar" | "seismic" | "foundation" => {
+                if low.contains("kitchen") {
+                    cats.insert("kitchen");
+                }
+                if low.contains("bath") || low.contains("shower") {
+                    cats.insert("bath");
+                }
+                cats.insert("remodel_or_major");
+            }
+            _ => {
+                if low.contains("kitchen") {
+                    cats.insert("kitchen");
+                }
+                if low.contains("bath") || low.contains("shower") {
+                    cats.insert("bath");
+                }
+            }
         }
     }
     cats
@@ -360,8 +361,10 @@ pub fn compute_home_quality(report: &Value) -> HomeQualityScore {
         || corpus.contains("updated kitchen")
         || corpus.contains("remodeled bath")
         || corpus.contains("upgraded bath");
-    let has_new_roof = corpus.contains("new roof")
-        || corpus.contains("newer roof")
+    let has_new_roof = ((corpus.contains("new roof") || corpus.contains("newer roof"))
+        && !corpus.contains("needs new roof")
+        && !corpus.contains("need new roof")
+        && !corpus.contains("no new roof"))
         || permit_cats.contains("roof");
     let has_central_hvac = corpus.contains("central a/c")
         || corpus.contains("central air")
@@ -1238,7 +1241,13 @@ async fn call_vision_photo_endpoint(
         }
     });
 
-    let models = resolve_models(env, &[]);
+    let models = resolve_llm_spec_for_call(
+        env,
+        None,
+        Some("buyer_photo_analysis"),
+        Some("extraction_fast"),
+    )
+    .models;
     let mut errors = Vec::new();
     for spec in &models {
         let mut body = json!({

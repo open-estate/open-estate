@@ -161,7 +161,7 @@ pub fn redact_title_pii(raw_text: &str) -> PiiRedactionResult {
     text = SSN_HYPHEN_RE
         .replace_all(&text, |caps: &Captures| {
             let m = caps.get(0).unwrap();
-            let prefix_start = m.start().saturating_sub(24);
+            let prefix_start = full_snapshot.floor_char_boundary(m.start().saturating_sub(24));
             let before = full_snapshot[prefix_start..m.start()].to_lowercase();
             if before.contains("apn") || before.contains("parcel") || before.contains("instrument")
             {

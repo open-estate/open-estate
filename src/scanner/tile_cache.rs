@@ -54,9 +54,29 @@ impl Default for SpatialTileCache {
 
 impl SpatialTileCache {
     pub fn new(max_capacity: u64, ttl: Duration) -> Self {
+        let default_max_bytes = crate::memory_guard::cache_budget_bytes(
+            "SPATIAL_TILE_CACHE_MAX_BYTES",
+            16 * 1024 * 1024,
+            512 * 1024,
+            128 * 1024 * 1024,
+        );
+        let max_bytes = max_capacity
+            .max(256)
+            .saturating_mul(2 * 1024)
+            .clamp(512 * 1024, default_max_bytes);
+        Self::new_with_max_bytes(max_bytes, ttl)
+    }
+
+    pub fn new_with_max_bytes(max_bytes: u64, ttl: Duration) -> Self {
         let cache = Cache::builder()
-            .max_capacity(max_capacity.max(256))
+            .weigher(|k: &String, v: &Value| {
+                crate::memory_guard::weigh_bytes(
+                    k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+                )
+            })
+            .max_capacity(max_bytes.max(64 * 1024))
             .time_to_live(ttl)
+            .time_to_idle(ttl.min(Duration::from_secs(3_600)))
             .build();
         Self {
             cache,
@@ -135,6 +155,9 @@ impl SpatialTileCache {
         if let Some(existing) = self.by_namespace.get(ns) {
             return Arc::clone(existing.value());
         }
+        if self.by_namespace.len() >= 256 {
+            return Arc::new(NamespaceCounters::default());
+        }
         Arc::clone(
             self.by_namespace
                 .entry(ns.to_string())
@@ -202,6 +225,18 @@ impl SpatialTileCache {
 
     pub fn invalidate_all(&self) {
         self.cache.invalidate_all();
+    }
+
+    pub async fn run_pending_tasks(&self) {
+        self.cache.run_pending_tasks().await;
+    }
+
+    pub fn weighted_size(&self) -> u64 {
+        self.cache.weighted_size()
+    }
+
+    pub fn namespace_count(&self) -> usize {
+        self.by_namespace.len()
     }
 
     pub fn hits(&self) -> u64 {

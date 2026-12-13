@@ -1,7 +1,7 @@
 id: permit_roof_extractor
 name: "Permit Roof Lifecycle Extractor"
 version: "1.0.0"
-description: "Stage-2 dependent DAG extractor deriving verified reroof vs new-construction vs unverified roof lifecycle strictly from upstream DOMAIN_PERMITS records, explicitly excluding Solar PV / photovoltaic / skylight / HVAC permits."
+description: "Stage-2 dependent DAG extractor deriving verified reroof vs recent new-construction vs unknown roof lifecycle strictly from upstream DOMAIN_PERMITS records, explicitly excluding Solar PV / photovoltaic / skylight / HVAC permits and never falling back to yearBuilt."
 domain: permit_intel
 domains:
   - permit_intel
@@ -44,6 +44,6 @@ rate_limit:
 cache_ttl_secs: 86400
 source_attribution:
   name: "Stage-2 Roof Lifecycle Permit Extractor"
-  url: "https://www.mgoconnect.org/cp?JID=187"
-  reference_url_template: "https://www.mgoconnect.org/cp?JID=187"
-  notes: "Skipped cleanly if all Stage-1 permit fetchers fail or are disabled; never claims Solar PV permits or yearBuilt fallbacks as verified reroofs."
+  url: "https://www.iccsafe.org/"
+  reference_url_template: "https://www.iccsafe.org/"
+  notes: "Skipped cleanly if all Stage-1 permit fetchers fail or are disabled; strictly reports Unknown unless backed by a verified finaled subject reroof permit or recent new-construction permit (never Solar PV or yearBuilt fallback)."

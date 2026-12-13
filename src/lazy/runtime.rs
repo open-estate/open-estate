@@ -13,25 +13,20 @@ use crate::lazy::types::{
     LazyArtifactMetaView, LazyExtensionPolicy, LazyJobStatusView, LazySectionStatusKind,
     LazyStatusReport, SectionNotificationOutcome,
 };
+use crate::memory_guard::{KeyedMutexGuard, KeyedMutexPool};
 use crate::search::mailer::{send_section_ready_email, SectionReadyNotification};
 use crate::shared::{sanitize_user_warning, EnvConfig, HttpClient};
 use crate::web::hooks::ServerExtensionHooks;
 use anyhow::{anyhow, Result};
-use dashmap::DashMap;
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
-static SLUG_PATCH_LOCKS: Lazy<DashMap<String, Arc<Mutex<()>>>> = Lazy::new(DashMap::new);
+static SLUG_PATCH_LOCKS: Lazy<KeyedMutexPool> = Lazy::new(KeyedMutexPool::new);
 
-fn slug_lock(slug: &str) -> Arc<Mutex<()>> {
-    Arc::clone(
-        SLUG_PATCH_LOCKS
-            .entry(slug.trim().to_ascii_lowercase())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .value(),
-    )
+async fn lock_slug_patch(slug: &str) -> KeyedMutexGuard<'static> {
+    SLUG_PATCH_LOCKS
+        .lock(slug.trim().to_ascii_lowercase())
+        .await
 }
 
 #[derive(Debug, Clone)]
@@ -226,8 +221,7 @@ pub async fn patch_cached_report_for_slug(
         return Ok((false, None));
     }
 
-    let lock = slug_lock(clean_slug);
-    let _guard = lock.lock().await;
+    let _guard = lock_slug_patch(clean_slug).await;
 
     let Some(mut rec) = db.get_cached_report_from_db_bypass_l1(clean_slug).await? else {
         return Ok((false, None));

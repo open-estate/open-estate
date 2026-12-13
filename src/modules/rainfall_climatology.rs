@@ -65,8 +65,14 @@ const DAYS_IN_MONTH: [f64; 12] = [
 /// Process-wide 30-day cache for static RCC-ACIS POST responses (PRISM 10-yr summary + station normals).
 static ACIS_STATIC_CACHE: Lazy<Cache<String, Value>> = Lazy::new(|| {
     Cache::builder()
-        .max_capacity(1_024)
+        .weigher(|k: &String, v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(8 * 1024 * 1024)
         .time_to_live(Duration::from_secs(30 * 86_400))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build()
 });
 

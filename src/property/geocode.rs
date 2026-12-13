@@ -748,8 +748,10 @@ pub async fn geocode_address(http: &HttpClient, address: &str) -> Result<ModuleO
                 crate::property::permit_pipeline::CAMPBELL_ADDRESSES_LAYER,
             ));
             if let Some(obj) = out.data.as_object_mut() {
-                if let Some(apn) = pt.apn.filter(|s| !s.is_empty()) {
-                    obj.insert("apn".to_string(), json!(apn));
+                if pt.unit_matched {
+                    if let Some(apn) = pt.apn.filter(|s| !s.is_empty()) {
+                        obj.insert("apn".to_string(), json!(apn));
+                    }
                 }
             }
             return Ok(out);

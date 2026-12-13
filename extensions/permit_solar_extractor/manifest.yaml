@@ -44,6 +44,6 @@ rate_limit:
 cache_ttl_secs: 86400
 source_attribution:
   name: "Stage-2 Solar PV Permit Extractor"
-  url: "https://www.mgoconnect.org/cp?JID=187"
-  reference_url_template: "https://www.mgoconnect.org/cp?JID=187"
-  notes: "Skipped cleanly if all Stage-1 permit fetchers fail or are disabled."
+  url: "https://www.iccsafe.org/"
+  reference_url_template: "https://www.iccsafe.org/"
+  notes: "Skipped cleanly if all Stage-1 permit fetchers fail or are disabled; inherits upstream municipal permit portal attribution per record."

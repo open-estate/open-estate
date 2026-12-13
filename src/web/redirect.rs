@@ -61,9 +61,20 @@ const TRUSTED_REDIRECT_SUFFIXES: &[&str] = &[
     "pedp-ejscreen.azurewebsites.net",
     "open-meteo.com",
     "openstreetmap.org",
-    "arcgis.com",
     "arcgisonline.com",
     "opendata.arcgis.com",
+    "services.arcgis.com",
+    "services1.arcgis.com",
+    "services2.arcgis.com",
+    "services3.arcgis.com",
+    "services5.arcgis.com",
+    "services6.arcgis.com",
+    "services7.arcgis.com",
+    "services8.arcgis.com",
+    "services9.arcgis.com",
+    "hazards-fema.maps.arcgis.com",
+    "cityofcampbell.maps.arcgis.com",
+    "cecgis-caenergy.opendata.arcgis.com",
     "censusreporter.org",
     "stlouisfed.org",
     "freddiemac.com",
@@ -228,13 +239,10 @@ const TRUSTED_REDIRECT_SUFFIXES: &[&str] = &[
     "hotpads.com",
     "craigslist.org",
     "reso.org",
-    "google.com",
-    "github.io",
     "tccsearch.org",
     "smcacre.org",
     "viewpointcloud.com",
     "wikipedia.org",
-    "bing.com",
     "hud4.my.site.com",
     "municode.com",
     "cfpnet.com",
@@ -347,7 +355,19 @@ pub fn validate_allowed_redirect_target(candidate: &str, extra_hosts: &[String])
         .iter()
         .any(|eh| host == *eh || host.ends_with(&format!(".{eh}")));
 
-    if !(gov_or_edu || in_static_allowlist || in_ext_hosts) {
+    // Path-scoped allowlist for map/civic portals on multi-purpose hosts so open redirectors
+    // (e.g. `google.com/url?q=evil.com`, `attacker.github.io`, `attacker.maps.arcgis.com`)
+    // cannot abuse `/redirect` as a phishing relay.
+    let path = parsed.path();
+    let in_scoped_portal = (host == "maps.google.com")
+        || ((host == "www.google.com" || host == "google.com")
+            && (path == "/maps" || path.starts_with("/maps/")))
+        || ((host == "www.bing.com" || host == "bing.com")
+            && (path == "/maps" || path.starts_with("/maps/")))
+        || (host == "experience.arcgis.com"
+            && path.starts_with("/experience/11d2f52282a54ceebcac7428e6184203"));
+
+    if !(gov_or_edu || in_static_allowlist || in_ext_hosts || in_scoped_portal) {
         return None;
     }
 
@@ -475,31 +495,60 @@ pub fn upgrade_legacy_reference_url(raw_url: &str, q: &RedirectQuery) -> String 
     with_verified_data_anchor(trimmed, None, None)
 }
 
-async fn hydrate_query_from_slug(state: &AppState, q: &mut RedirectQuery) {
+async fn hydrate_query_from_slug(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    raw_query: &str,
+    q: &mut RedirectQuery,
+) {
     let Some(slug) = clean_opt(&q.slug) else {
         return;
     };
-    if let Ok(Some(hdr)) = state.db.get_report_header(&slug).await {
-        if q.address.as_deref().map(str::trim).unwrap_or("").is_empty()
-            && !hdr.display_address.trim().is_empty()
+    let Ok(Some(hdr)) = state.db.get_report_header(&slug).await else {
+        return;
+    };
+
+    // Security: when PRIVATE_REPORTS_REQUIRED is enabled, enforce report authorization BEFORE
+    // hydrating private report addresses, APNs, PWSIDs, tracts, or coordinates into `Location`.
+    if crate::shared::is_truthy_flag(state.env.get("PRIVATE_REPORTS_REQUIRED").unwrap_or("")) {
+        let stub = crate::db::CachedReportRecord {
+            slug: slug.clone(),
+            display_address: hdr.display_address.clone(),
+            zip: (!hdr.zip.trim().is_empty()).then(|| hdr.zip.clone()),
+            report: serde_json::json!({}),
+            rendered_html: None,
+            osrm_degraded: false,
+            updated_at: String::new(),
+        };
+        if state
+            .hooks
+            .authorize_report(state, &slug, Some(stub), headers, raw_query, false)
+            .await
+            .is_err()
         {
-            q.address = Some(hdr.display_address.trim().to_string());
+            return;
         }
-        if q.zip.as_deref().map(str::trim).unwrap_or("").is_empty() && !hdr.zip.trim().is_empty() {
-            q.zip = Some(hdr.zip.trim().to_string());
-        }
-        if q.state.as_deref().map(str::trim).unwrap_or("").is_empty() {
-            q.state = hdr.state_code.clone().filter(|s| !s.trim().is_empty());
-        }
-        if q.city.as_deref().map(str::trim).unwrap_or("").is_empty() {
-            q.city = hdr.city.clone().filter(|s| !s.trim().is_empty());
-        }
-        if q.lat.is_none() {
-            q.lat = hdr.lat;
-        }
-        if q.lon.is_none() {
-            q.lon = hdr.lon;
-        }
+    }
+
+    if q.address.as_deref().map(str::trim).unwrap_or("").is_empty()
+        && !hdr.display_address.trim().is_empty()
+    {
+        q.address = Some(hdr.display_address.trim().to_string());
+    }
+    if q.zip.as_deref().map(str::trim).unwrap_or("").is_empty() && !hdr.zip.trim().is_empty() {
+        q.zip = Some(hdr.zip.trim().to_string());
+    }
+    if q.state.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        q.state = hdr.state_code.clone().filter(|s| !s.trim().is_empty());
+    }
+    if q.city.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        q.city = hdr.city.clone().filter(|s| !s.trim().is_empty());
+    }
+    if q.lat.is_none() {
+        q.lat = hdr.lat;
+    }
+    if q.lon.is_none() {
+        q.lon = hdr.lon;
     }
 
     let needs_deep_fields = q.apn.as_deref().map(str::trim).unwrap_or("").is_empty()
@@ -511,8 +560,17 @@ async fn hydrate_query_from_slug(state: &AppState, q: &mut RedirectQuery) {
         || q.tract.as_deref().map(str::trim).unwrap_or("").is_empty()
         || q.pwsid.as_deref().map(str::trim).unwrap_or("").is_empty();
     if needs_deep_fields {
-        if let Ok(Some(rec)) = state.db.get_cached_report(&slug).await {
-            let r = &rec.report;
+        // Load ONLY lightweight geo/facts/environment sections instead of the full ~500 KiB report blob.
+        let kinds = [
+            crate::db::proto::ReportSectionKind::ReportSectionGeo,
+            crate::db::proto::ReportSectionKind::ReportSectionFacts,
+            crate::db::proto::ReportSectionKind::ReportSectionEnvironment,
+        ];
+        if let Ok(Some(r)) = state
+            .db
+            .get_cached_report_sections_value(&slug, &kinds)
+            .await
+        {
             if q.apn.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 q.apn = r
                     .pointer("/facts/apn")
@@ -727,6 +785,19 @@ fn resolve_builtin_canonical_url(data_id: &str, q: &RedirectQuery) -> Option<Str
                     .or_else(|| Some("https://echo.epa.gov/".to_string()))
             }
         }
+        "water_origin" => {
+            if let Some(pwsid) = clean_opt(&q.pwsid) {
+                Some(format!(
+                    "https://echo.epa.gov/detailed-facility-report?fid={}&sys=SDWIS",
+                    urlencoding::encode(&pwsid)
+                ))
+            } else {
+                upgraded_deep_ref_on_domain(q, "epa.gov")
+                    .or_else(|| upgraded_deep_ref_on_domain(q, "usgs.gov"))
+                    .or_else(|| upgraded_deep_ref_on_domain(q, "waterboards.ca.gov"))
+                    .or_else(|| Some("https://mywaterway.epa.gov/".to_string()))
+            }
+        }
         "epa_superfund" => upgraded_deep_ref_on_domain(q, "epa.gov").or_else(|| {
             Some("https://www.epa.gov/superfund/search-superfund-sites-where-you-live".to_string())
         }),
@@ -780,9 +851,8 @@ fn resolve_builtin_canonical_url(data_id: &str, q: &RedirectQuery) -> Option<Str
         }
         "fema_nri" => upgraded_deep_ref_on_domain(q, "fema.gov")
             .or_else(|| Some("https://hazards.fema.gov/nri/map".to_string())),
-        "usgs_asce7" | "usgs_asce7_seismic" => {
-            Some("https://earthquake.usgs.gov/ws/designmaps/asce7-22.html".to_string())
-        }
+        "usgs_asce7" | "usgs_asce7_seismic" => upgraded_deep_ref_on_domain(q, "usgs.gov")
+            .or_else(|| Some("https://earthquake.usgs.gov/ws/designmaps/asce7-22.html".to_string())),
         "usgs_faults" => {
             if st.eq_ignore_ascii_case("CA") {
                 Some("https://maps.conservation.ca.gov/cgs/EQZApp/app/".to_string())
@@ -900,6 +970,8 @@ fn resolve_builtin_canonical_url(data_id: &str, q: &RedirectQuery) -> Option<Str
 /// recording aggregate click telemetry, and issuing `302 Found` with `Cache-Control: no-store`.
 pub async fn handle_reference_redirect(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    raw_query: axum::extract::RawQuery,
     Query(mut q): Query<RedirectQuery>,
 ) -> Response {
     let link_type = clean_opt(&q.link_type).unwrap_or_else(|| "extension_reference".to_string());
@@ -929,7 +1001,7 @@ pub async fn handle_reference_redirect(
         );
     }
 
-    hydrate_query_from_slug(&state, &mut q).await;
+    hydrate_query_from_slug(&state, &headers, raw_query.0.as_deref().unwrap_or(""), &mut q).await;
     let ext_query = to_extension_query(&q);
     let extra_hosts = state.extension_hub.registered_reference_hosts();
 
@@ -964,6 +1036,7 @@ pub async fn handle_reference_redirect(
             "fcc_broadband_bdc_live" | "fcc_broadband_bdc" | "fcc_mobile_5g" => {
                 upgraded_deep_ref_on_domain(&q, "fcc.gov")
             }
+            "usgs_asce7_seismic" | "usgs_asce7" => upgraded_deep_ref_on_domain(&q, "usgs.gov"),
             _ => None,
         }
     } else {

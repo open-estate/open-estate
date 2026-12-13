@@ -134,8 +134,9 @@ pub const OSRM_ATTRIBUTION: &str =
 /// Where the OpenStreetMap attribution and ODbL licence are explained.
 pub const OSM_COPYRIGHT_URL: &str = "https://www.openstreetmap.org/copyright";
 
-const CACHE_CAPACITY: u64 = 250_000;
+const CACHE_CAPACITY: u64 = 65_536;
 const CACHE_TTL: Duration = Duration::from_secs(7 * 86_400);
+const CACHE_TTI: Duration = Duration::from_secs(6 * 3_600);
 const MAX_WARNINGS: usize = 3;
 
 // ------------------------------------------------------------------------------------------
@@ -767,6 +768,7 @@ static CELL_CACHE: Lazy<Cache<CellKey, Resolved>> = Lazy::new(|| {
     Cache::builder()
         .max_capacity(CACHE_CAPACITY)
         .time_to_live(CACHE_TTL)
+        .time_to_idle(CACHE_TTI)
         .build()
 });
 
@@ -1539,6 +1541,9 @@ impl RoutingClient {
                                 let version: Arc<str> =
                                     Arc::from(table.data_version.as_deref().unwrap_or(""));
                                 if known_version.as_ref() != Some(&version) {
+                                    if DATA_VERSIONS.len() > 1_024 {
+                                        DATA_VERSIONS.clear();
+                                    }
                                     DATA_VERSIONS.insert(router.clone(), version.clone());
                                 }
                                 if let Some(ref dv) = table.data_version {

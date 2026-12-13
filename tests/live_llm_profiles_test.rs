@@ -55,9 +55,10 @@ fn load_live_public_env_with_profiles() -> (EnvConfig, String) {
     for (key, effort) in [
         ("LLM_PROFILE_DEEP_ANALYSIS", "max"),
         ("LLM_PROFILE_REASONING_STANDARD", "high"),
+        ("LLM_PROFILE_INTERACTIVE_CHAT", "low"),
         ("LLM_PROFILE_WRITING_LIGHT", "low"),
         ("LLM_PROFILE_EXTRACTION_FAST", "low"),
-        ("LLM_PROFILE_UNSPECIFIED", "max"),
+        ("LLM_PROFILE_UNSPECIFIED", "low"),
     ] {
         if base
             .get(key)
@@ -74,7 +75,7 @@ fn load_live_public_env_with_profiles() -> (EnvConfig, String) {
         .filter(|s| !s.is_empty())
         .is_none()
     {
-        overrides.push(("LLM_EFFORT".to_string(), "max".to_string()));
+        overrides.push(("LLM_EFFORT".to_string(), "low".to_string()));
     }
 
     (base.with_overrides(overrides), live_model)
@@ -272,6 +273,19 @@ fn deterministic_llm_profile_and_env_precedence_matrix() {
             None,
             None,
             None,
+            Some("interactive_chat")
+        )
+        .models[0]
+            .effort
+            .as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        resolve_llm_spec_for_call_with_active(
+            &oss_only_env,
+            None,
+            None,
+            None,
             Some("writing_light")
         )
         .models[0]
@@ -337,6 +351,66 @@ async fn deterministic_active_llm_spec_propagates_across_meterscope_and_spawn() 
     );
     assert_eq!(spawned_resolved.models[0].model, "light-model");
     assert_eq!(spawned_resolved.models[0].effort.as_deref(), Some("low"));
+}
+
+#[tokio::test]
+async fn deterministic_scoped_llm_effort_overrides_precedence() {
+    use open_estate::ai::llm::{with_llm_effort_overrides, LlmEffortOverrides};
+
+    let base_env = EnvConfig::from_map(HashMap::from([
+        ("LLM_MODEL".to_string(), "base-model".to_string()),
+        ("LLM_EFFORT".to_string(), "low".to_string()),
+        ("LLM_FALLBACK_MODEL".to_string(), "none".to_string()),
+        (
+            "LLM_PROFILE_DEEP_ANALYSIS".to_string(),
+            "profile-deep@max".to_string(),
+        ),
+        (
+            "LLM_PROFILE_INTERACTIVE_CHAT".to_string(),
+            "profile-chat@low".to_string(),
+        ),
+    ]));
+
+    let overrides = LlmEffortOverrides::new()
+        .with_override("interactive_chat", "medium")
+        .with_override("unspecified", "high");
+
+    let (chat_res, deep_res, unspec_res) = with_llm_effort_overrides(overrides.clone(), async {
+        (
+            resolve_llm_spec_for_call(&base_env, None, Some("property_qa"), Some("interactive_chat")),
+            resolve_llm_spec_for_call(&base_env, None, Some("inspection_analysis"), Some("deep_analysis")),
+            resolve_llm_spec_for_call(&base_env, None, None, None),
+        )
+    })
+    .await;
+
+    // Scoped override updates effort while preserving base profile model
+    assert_eq!(chat_res.models[0].model, "profile-chat");
+    assert_eq!(chat_res.models[0].effort.as_deref(), Some("medium"));
+    // Omitted profile falls back cleanly to base profile default
+    assert_eq!(deep_res.models[0].model, "profile-deep");
+    assert_eq!(deep_res.models[0].effort.as_deref(), Some("max"));
+    // Unspecified call honors scoped `unspecified` override
+    assert_eq!(unspec_res.models[0].model, "base-model");
+    assert_eq!(unspec_res.models[0].effort.as_deref(), Some("high"));
+
+    // Explicit env effort-only pin beats scoped override
+    let env_pinned = base_env.with_overrides([
+        (
+            "LLM_PROFILE_INTERACTIVE_CHAT_EFFORT".to_string(),
+            "minimal".to_string(),
+        ),
+        ("LLM_EFFORT__SAMPLE_EXT".to_string(), "low".to_string()),
+    ]);
+    let (pinned_chat, pinned_ext) = with_llm_effort_overrides(overrides, async {
+        (
+            resolve_llm_spec_for_call(&env_pinned, None, Some("property_qa"), Some("interactive_chat")),
+            resolve_llm_spec_for_call(&env_pinned, Some("sample_ext"), None, Some("interactive_chat")),
+        )
+    })
+    .await;
+    assert_eq!(pinned_chat.models[0].effort.as_deref(), Some("minimal"));
+    assert_eq!(pinned_ext.models[0].effort.as_deref(), Some("low"));
 }
 
 #[tokio::test]
@@ -448,7 +522,8 @@ async fn live_keyed_all_profiles_echo_model_effort_and_record_usage() {
         price_table.cost_micros(ext_out.usage.as_ref().expect("usage"), &ext_out.model);
     assert_eq!(ext_ev.dims.llm_cost_micros, expected_ext_cost);
 
-    // 5. unspecified (no profile, no task, no manifest) -> global LLM_MODEL / LLM_EFFORT (max)
+    // 5. unspecified (no profile, no task, no manifest) -> global LLM_MODEL / LLM_EFFORT (low default)
+    let expected_unspec_effort = env.get("LLM_EFFORT").unwrap_or("low");
     let mut unspec_opts = LlmCallOptions::new(
         "property_qa",
         "civic_unspecified_default",
@@ -476,9 +551,9 @@ async fn live_keyed_all_profiles_echo_model_effort_and_record_usage() {
     .await;
     let unspec_out = unspec_res.expect("live unspecified call must succeed");
     assert_eq!(unspec_out.model, live_model);
-    assert_eq!(unspec_out.effort.as_deref(), Some("max"));
+    assert_eq!(unspec_out.effort.as_deref(), Some(expected_unspec_effort));
     assert_eq!(unspec_ev.llm_model.as_deref(), Some(live_model.as_str()));
-    assert_eq!(unspec_ev.llm_effort.as_deref(), Some("max"));
+    assert_eq!(unspec_ev.llm_effort.as_deref(), Some(expected_unspec_effort));
     assert!(unspec_ev.dims.llm_input_tokens > 0);
     assert!(unspec_ev.dims.llm_output_tokens > 0);
 }

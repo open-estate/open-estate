@@ -101,6 +101,29 @@
     return 'Open' + ' Estate';
   }
 
+  function assistantBrandTitle() {
+    try {
+      if (window.__OPEN_ESTATE_BRAND__ && window.__OPEN_ESTATE_BRAND__.aiName) {
+        var an = String(window.__OPEN_ESTATE_BRAND__.aiName).trim();
+        if (an) return an;
+      }
+      if (window.OPEN_ESTATE_BRAND && window.OPEN_ESTATE_BRAND.aiName) {
+        var an2 = String(window.OPEN_ESTATE_BRAND.aiName).trim();
+        if (an2) return an2;
+      }
+      var rep = window.__REPORT__ || window.R;
+      if (rep && rep.brand && rep.brand.aiName && String(rep.brand.aiName).trim()) {
+        return String(rep.brand.aiName).trim();
+      }
+      if (rep && rep.meta && rep.meta.brand && rep.meta.brand.aiName && String(rep.meta.brand.aiName).trim()) {
+        return String(rep.meta.brand.aiName).trim();
+      }
+    } catch (_) {}
+    var bn = brandName();
+    if (window.__CLOUD_COPILOT_ENABLED__ || window.__CLOUD_CRE_ENABLED__) return bn;
+    return bn + ' AI';
+  }
+
   function esc(val) {
     return String(val == null ? '' : val)
       .replace(/&/g, '&amp;')
@@ -1014,7 +1037,7 @@
       scannedFallbackFlags[1] = true;
       pageStreams.push([
         L(
-          'Scanned image-only PDF page — previewing in fallback mode. Use Circle, Arrow, or Pin tools to annotate clauses directly.',
+          'Scanned PDF page — previewing in image mode. Use Circle, Arrow, or Pin tools to annotate clauses directly.',
           '扫描版纯图像 PDF 页面 —— 正在离线兼容模式下预览，可直接使用画圈、箭头或标记钉工具标注。',
           'Página PDF escaneada (solo imagen) — vista previa local. Use Círculo, Flecha o Pin para anotar.'
         )
@@ -1711,7 +1734,7 @@
     st.textContent = [
       '#oePdfStudioBackdrop{position:fixed;inset:0;z-index:10050;background:rgba(248,250,252,.86);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);display:none;align-items:stretch;justify-content:center;padding:12px;box-sizing:border-box}',
       '#oePdfStudioBackdrop.on{display:flex}',
-      '.ps-studio{width:100%;max-width:1480px;height:100%;background:#ffffff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 24px 60px rgba(15,23,42,.15);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;font-family:Inter,system-ui,-apple-system,sans-serif}',
+      '.ps-studio{container-type:inline-size;width:100%;max-width:1480px;height:100%;background:#ffffff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 24px 60px rgba(15,23,42,.15);display:flex;flex-direction:column;overflow:hidden;color:#0f172a;font-family:Inter,system-ui,-apple-system,sans-serif}',
       '.ps-topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#ffffff;border-bottom:1px solid #e2e8f0;flex-wrap:wrap}',
       '.ps-brand{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}',
       '.ps-title{font-size:14.5px;font-weight:800;color:#0f172a;letter-spacing:-.01em;white-space:nowrap}',
@@ -1722,7 +1745,7 @@
       '.ps-grp:last-child{border-right:0;padding-right:0}',
       '.ps-select{border:1px solid #cbd5e1;border-radius:8px;padding:5px 8px;font:600 12.5px Inter,sans-serif;color:#0f172a;background:#ffffff;max-width:230px}',
       '.ps-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#e2e8f0;color:#334155}',
-      '.ps-btn{border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;border-radius:8px;padding:5px 9px;font:600 12px Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;transition:all .12s}',
+      '.ps-btn{border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;border-radius:8px;padding:5px 9px;font:600 12px Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;transition:border-color .12s,background-color .12s,color .12s}',
       '.ps-btn:hover:not(:disabled){background:#f1f5f9;border-color:#94a3b8}',
       '.ps-btn:disabled{opacity:.48;cursor:not-allowed}',
       '.ps-btn.act{background:#0f766e;color:#ffffff;border-color:#0f766e}',
@@ -1753,19 +1776,19 @@
       '#psTextLayer{position:absolute;inset:0;z-index:2;overflow:hidden;line-height:1;opacity:1;color:transparent}',
       '#psAnnotCanvas{position:absolute;inset:0;z-index:3;display:block}',
       '.ps-empty-stage{max-width:540px;margin:auto;background:#ffffff;border:1.5px dashed #94a3b8;border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 6px 20px rgba(15,23,42,.05)}',
-      '.ps-empty-title{font-size:15.5px;font-weight:800;color:#0f172a;margin-bottom:6px}',
-      '.ps-empty-desc{font-size:13px;color:#475569;line-height:1.5;margin-bottom:14px}',
+      '.ps-empty-title{font-size:15.5px;font-weight:800;color:#0f172a;margin-bottom:6px;text-wrap:balance}',
+      '.ps-empty-desc{font-size:13px;color:#475569;line-height:1.5;margin-bottom:14px;text-wrap:pretty}',
       '.ps-chat-status{font-size:11px;color:#64748b}',
       '.ps-sum-strat{margin-top:5px;color:#334155}',
-      '.ps-disclaimer-note{font-size:11px;color:#64748b;margin-top:4px;line-height:1.4}',
-      '.ps-sidepanel{width:400px;min-width:320px;max-width:44vw;border-left:1px solid #e2e8f0;background:#ffffff;display:flex;flex-direction:column;min-height:0}',
+      '.ps-disclaimer-note{font-size:11px;color:#64748b;margin-top:4px;line-height:1.4;text-wrap:pretty}',
+      '.ps-sidepanel{container-type:inline-size;width:400px;min-width:320px;max-width:44vw;border-left:1px solid #e2e8f0;background:#ffffff;display:flex;flex-direction:column;min-height:0}',
       '.ps-tabs{display:flex;border-bottom:1px solid #e2e8f0;background:#f8fafc;padding:6px 8px 0;gap:6px}',
       '.ps-tab-btn{flex:1;border:1px solid transparent;border-bottom:0;background:transparent;border-radius:9px 9px 0 0;padding:8px 10px;font:700 12.5px Inter,sans-serif;color:#475569;cursor:pointer}',
       '.ps-tab-btn.act{background:#ffffff;color:#0f766e;border-color:#e2e8f0;margin-bottom:-1px;padding-bottom:9px}',
       '.ps-tab-pane{flex:1;min-height:0;display:none;flex-direction:column;overflow:hidden}',
       '.ps-tab-pane.act{display:flex}',
       '#psTabAnalysis{overflow-y:auto;padding:12px 14px;gap:10px}',
-      '.ps-sum-banner{background:#f8fafc;border:1px solid #e2e8f0;border-radius:11px;padding:10px 12px;font-size:12.5px;color:#334155;line-height:1.45}',
+      '.ps-sum-banner{background:#f8fafc;border:1px solid #e2e8f0;border-radius:11px;padding:10px 12px;font-size:12.5px;color:#334155;line-height:1.45;text-wrap:pretty}',
       '.ps-sec-hdr{font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#64748b;margin:8px 0 4px}',
       '.ps-card{background:#ffffff;border:1px solid #e2e8f0;border-radius:11px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}',
       '.ps-card.crit{border-left:4px solid #ef4444}',
@@ -1778,8 +1801,8 @@
       '.ps-sev.maj{background:#fffbeb;color:#b45309;border:1px solid #fde68a}',
       '.ps-sev.mod{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe}',
       '.ps-sev.good{background:#ecfdf5;color:#065f46;border:1px solid #6ee7b7}',
-      '.ps-card-title{font-size:13px;font-weight:700;color:#0f172a;line-height:1.35}',
-      '.ps-card-detail{font-size:12.2px;color:#475569;line-height:1.42}',
+      '.ps-card-title{font-size:13px;font-weight:700;color:#0f172a;line-height:1.35;text-wrap:balance}',
+      '.ps-card-detail{font-size:12.2px;color:#475569;line-height:1.42;text-wrap:pretty}',
       '.ps-card-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}',
       '.ps-cite-tag{font-size:11px;font-weight:700;color:#334155;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:2px 7px}',
       '.ps-locate-btn{border:1px solid #0f766e;background:#f0fdfa;color:#0f766e;border-radius:8px;padding:4px 9px;font:700 11.5px Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:4px}',
@@ -1798,7 +1821,12 @@
       '.ps-chat-foot{border-top:1px solid #e2e8f0;padding:9px 11px;background:#f8fafc;display:flex;flex-direction:column;gap:7px}',
       '.ps-chat-form{display:flex;gap:6px;align-items:flex-end}',
       '#psChatInput{flex:1;border:1px solid #cbd5e1;border-radius:9px;padding:7px 10px;font:500 12.8px Inter,sans-serif;color:#0f172a;background:#ffffff;resize:none;min-height:38px;max-height:96px}',
+      ':where(.ps-btn,.ps-select,.ps-page-inp,.ps-swatch,.ps-rail-item,.ps-tab-btn,.ps-locate-btn,.ps-role-pill,.ps-chat-cite-btn,#psChatInput):focus-visible{outline:2px solid #0f766e;outline-offset:2px}',
       '@media(max-width:960px){.ps-body{flex-direction:column}.ps-sidepanel{width:100%;max-width:none;height:44%;border-left:0;border-top:1px solid #e2e8f0}.ps-rail{display:none}}',
+      '@container (max-width:900px){.ps-body{flex-direction:column}.ps-sidepanel{width:100%;max-width:none;height:44%;border-left:0;border-top:1px solid #e2e8f0}.ps-rail{display:none}}',
+      '@container (max-width:340px){.ps-card-top,.ps-card-foot{flex-direction:column;align-items:flex-start}}',
+      '@media (prefers-reduced-motion:reduce){.ps-btn,.ps-swatch{transition:none}.ps-swatch.act{transform:none}}',
+      '@media (forced-colors:active){.ps-studio,.ps-btn,.ps-select,.ps-page-inp,.ps-rail-item,.ps-card,.ps-ai-banner,.ps-empty-stage,.ps-sum-banner,.ps-role-pill,.ps-locate-btn,.ps-chat-cite-btn{border-color:CanvasText}.ps-btn.act,.ps-btn.pri,.ps-rail-item.act,.ps-tab-btn.act,.ps-role-pill.act{background:Highlight;color:HighlightText;border-color:Highlight}.ps-swatch{forced-color-adjust:none;border:2px solid CanvasText}.ps-swatch.act{outline:2px solid Highlight;outline-offset:2px}:where(.ps-btn,.ps-select,.ps-page-inp,.ps-swatch,.ps-rail-item,.ps-tab-btn,.ps-locate-btn,.ps-role-pill,.ps-chat-cite-btn,#psChatInput):focus-visible{outline:2px solid Highlight;outline-offset:2px}}',
       scopeDarkCss(darkRules)
     ].join('\n');
     document.head.appendChild(st);
@@ -1835,15 +1863,15 @@
       '      <span class="ps-badge" id="psFileCountBadge">0</span>',
       '    </div>',
       '    <div class="ps-grp">',
-      '      <button type="button" class="ps-btn" id="psPrevPageBtn">◀</button>',
+      '      <button type="button" class="ps-btn" id="psPrevPageBtn" aria-label="Previous page">◀</button>',
       '      <input type="number" class="ps-page-inp" id="psPageInput" min="1" value="1" aria-label="Page">',
       '      <span class="ps-page-tot" id="psPageCount">/ 1</span>',
-      '      <button type="button" class="ps-btn" id="psNextPageBtn">▶</button>',
+      '      <button type="button" class="ps-btn" id="psNextPageBtn" aria-label="Next page">▶</button>',
       '    </div>',
       '    <div class="ps-grp">',
-      '      <button type="button" class="ps-btn" id="psZoomOutBtn">−</button>',
+      '      <button type="button" class="ps-btn" id="psZoomOutBtn" aria-label="Zoom out">−</button>',
       '      <span class="ps-zoom-pct" id="psZoomPct">100%</span>',
-      '      <button type="button" class="ps-btn" id="psZoomInBtn">+</button>',
+      '      <button type="button" class="ps-btn" id="psZoomInBtn" aria-label="Zoom in">+</button>',
       '      <button type="button" class="ps-btn act" id="psFitWidthBtn"></button>',
       '    </div>',
       '    <div class="ps-grp" role="toolbar" aria-label="Annotation Tools">',
@@ -1867,14 +1895,14 @@
       '      <div id="psViewport">',
       '        <div class="ps-ai-banner crit" id="psErrorBanner" role="alert" style="display:none">',
       '          <span id="psErrorBannerText"></span>',
-      '          <button type="button" class="ps-btn" id="psErrorBannerCloseBtn" style="padding:2px 7px">✕</button>',
+      '          <button type="button" class="ps-btn" id="psErrorBannerCloseBtn" aria-label="Dismiss error" style="padding:2px 7px">✕</button>',
       '        </div>',
       '        <div class="ps-ai-banner info" id="psScannedBanner" style="display:none">',
       '          <span id="psScannedBannerText"></span>',
       '        </div>',
       '        <div class="ps-ai-banner info" id="psAiBanner" style="display:none">',
       '          <span id="psAiBannerText"></span>',
-      '          <button type="button" class="ps-btn" id="psAiBannerCloseBtn" style="padding:2px 7px">✕</button>',
+      '          <button type="button" class="ps-btn" id="psAiBannerCloseBtn" aria-label="Dismiss AI pointer banner" style="padding:2px 7px">✕</button>',
       '        </div>',
       '        <div class="ps-page-stage" id="psPageStage" style="display:none">',
       '          <canvas id="psPdfCanvas"></canvas>',
@@ -1907,6 +1935,7 @@
       '            <textarea id="psChatInput" rows="2"></textarea>',
       '            <button type="submit" class="ps-btn pri" id="psChatSendBtn" style="padding:8px 13px"></button>',
       '          </form>',
+      '          <div class="ps-disclaimer-note" id="psChatAiDisclaimer" style="text-align:center"></div>',
       '        </div>',
       '      </div>',
       '    </aside>',
@@ -1926,8 +1955,8 @@
 
     var titleEl = bd.querySelector('#psStudioTitle');
     if (titleEl) {
-      var bn = brandName();
-      titleEl.textContent = '📄 ' + L(bn + ' AI — PDF Studio', bn + ' AI — PDF 审阅工作室', bn + ' AI — Estudio PDF');
+      var an = assistantBrandTitle();
+      titleEl.textContent = '📄 ' + L(an + ' — PDF Studio', an + ' — PDF 审阅工作室', an + ' — Estudio PDF');
     }
 
     var addrEl = bd.querySelector('#psAddrChip');
@@ -1943,9 +1972,9 @@
     var privEl = bd.querySelector('#psPrivacyPill');
     if (privEl) {
       privEl.textContent = '🔒 ' + L(
-        'Local In-Browser Viewer · Original files stay in your browser memory and are never saved or distributed by our server.',
-        '本地浏览器内预览 · 原始文件仅保留在您的浏览器内存中，绝不由服务器保存或向外分发。',
-        'Visor local en navegador · Los archivos permanecen en su memoria y nunca se guardan ni distribuyen.'
+        'Private Local Viewer · Your original files stay on your device and are never saved or shared.',
+        '私密本地预览 · 原始文件仅保留在您的设备上，绝不被保存或对外分享。',
+        'Visor local privado · Sus archivos permanecen en su dispositivo y nunca se guardan ni comparten.'
       );
     }
 
@@ -1957,6 +1986,35 @@
 
     var railBtn = bd.querySelector('#psToggleRailBtn');
     if (railBtn) railBtn.textContent = L('Pages', '页码栏', 'Páginas');
+
+    var prevPageBtn = bd.querySelector('#psPrevPageBtn');
+    if (prevPageBtn) {
+      var prevLbl = L('Previous page', '上一页', 'Página anterior');
+      prevPageBtn.setAttribute('aria-label', prevLbl);
+      prevPageBtn.setAttribute('title', prevLbl);
+    }
+    var nextPageBtn = bd.querySelector('#psNextPageBtn');
+    if (nextPageBtn) {
+      var nextLbl = L('Next page', '下一页', 'Página siguiente');
+      nextPageBtn.setAttribute('aria-label', nextLbl);
+      nextPageBtn.setAttribute('title', nextLbl);
+    }
+    var zoomOutBtn = bd.querySelector('#psZoomOutBtn');
+    if (zoomOutBtn) {
+      var zoLbl = L('Zoom out', '缩小', 'Alejar');
+      zoomOutBtn.setAttribute('aria-label', zoLbl);
+      zoomOutBtn.setAttribute('title', zoLbl);
+    }
+    var zoomInBtn = bd.querySelector('#psZoomInBtn');
+    if (zoomInBtn) {
+      var ziLbl = L('Zoom in', '放大', 'Acercar');
+      zoomInBtn.setAttribute('aria-label', ziLbl);
+      zoomInBtn.setAttribute('title', ziLbl);
+    }
+    var errBannerCloseBtn = bd.querySelector('#psErrorBannerCloseBtn');
+    if (errBannerCloseBtn) errBannerCloseBtn.setAttribute('aria-label', L('Dismiss error', '关闭错误提示', 'Cerrar error'));
+    var aiBannerCloseBtn = bd.querySelector('#psAiBannerCloseBtn');
+    if (aiBannerCloseBtn) aiBannerCloseBtn.setAttribute('aria-label', L('Dismiss AI pointer banner', '关闭 AI 定位提示', 'Cerrar aviso de IA'));
 
     var fitBtn = bd.querySelector('#psFitWidthBtn');
     if (fitBtn) {
@@ -1981,8 +2039,10 @@
     var swWrap = bd.querySelector('#psColorSwatches');
     if (swWrap) {
       swWrap.innerHTML = COLORS.map(function (c) {
-        return '<button type="button" class="ps-swatch' + (studioState.color === c.hex ? ' act' : '') +
-          '" data-ps-color="' + c.hex + '" style="background:' + c.hex + '" title="' + esc(L(c.en, c.zh, c.es)) + '" aria-label="' + esc(c.en) + '"></button>';
+        var cLbl = L(c.en, c.zh, c.es);
+        var isAct = studioState.color === c.hex;
+        return '<button type="button" class="ps-swatch' + (isAct ? ' act' : '') +
+          '" data-ps-color="' + c.hex + '" style="background:' + c.hex + '" title="' + esc(cLbl) + '" aria-label="' + esc(cLbl) + '" aria-pressed="' + (isAct ? 'true' : 'false') + '"></button>';
       }).join('');
       swWrap.querySelectorAll('[data-ps-color]').forEach(function (sw) {
         sw.addEventListener('click', function () {
@@ -2019,9 +2079,9 @@
     var emptyDesc = bd.querySelector('#psEmptyDesc');
     if (emptyDesc) {
       emptyDesc.textContent = L(
-        'Because our server never retains original disclosure files, saved/shared summaries do not store raw PDFs. Pick your local files to view, draw circles/arrows, and jump directly from AI findings.',
-        '由于服务器绝不留存原始披露文件，已保存或分享的摘要中不含原始 PDF。选择您电脑中的本地文件即可预览、画圈标注，并从右侧 AI 风险卡片一键精确定位。',
-        'Nuestro servidor no guarda archivos originales. Seleccione sus PDF o .zip locales para verlos, anotarlos y saltar desde los hallazgos de IA.'
+        'Because we never store original disclosure files, saved or shared summaries do not include the raw PDFs. Pick your local files to view, draw circles/arrows, and jump directly from AI findings.',
+        '由于我们绝不留存原始披露文件，已保存或分享的摘要中不含原始 PDF。选择您电脑中的本地文件即可预览、画圈标注，并从右侧 AI 风险卡片一键精确定位。',
+        'Como nunca guardamos archivos originales, los resúmenes no incluyen los PDF. Seleccione sus PDF o .zip locales para verlos, anotarlos y saltar desde los hallazgos de IA.'
       );
     }
 
@@ -2033,6 +2093,7 @@
 
     var chatInp = bd.querySelector('#psChatInput');
     if (chatInp) {
+      chatInp.setAttribute('aria-label', L('Ask AI about this document', '向 AI 提问关于此文档', 'Preguntar a la IA sobre este documento'));
       chatInp.setAttribute('placeholder', L(
         'Ask about this clause, defect, or property…',
         '针对当前页条款、瑕疵或本房源提问…',
@@ -2042,6 +2103,16 @@
 
     var sendBtn = bd.querySelector('#psChatSendBtn');
     if (sendBtn) sendBtn.textContent = L('Send', '发送', 'Enviar');
+
+    var chatDiscEl = bd.querySelector('#psChatAiDisclaimer');
+    if (chatDiscEl) {
+      var anDisc = assistantBrandTitle();
+      chatDiscEl.textContent = L(
+        anDisc + ' can make mistakes. Please verify important details and consult a licensed professional.',
+        anDisc + ' 可能会出错，请核实重要信息并咨询持牌专业人士。',
+        anDisc + ' puede cometer errores. Verifica los datos importantes y consulta a un profesional con licencia.'
+      );
+    }
 
     updateErrorBanner();
     updateScannedBannerForCurrentPage();
@@ -2092,7 +2163,7 @@
       parts.push(
         '<div class="ps-sum-banner" id="psAiSummaryBanner">' +
         '<div><strong>' + esc(L('Analysis Summary:', '分析概览：', 'Resumen:')) + '</strong> ' + esc(vm.headline || '') +
-        (vm.aiEnhanced ? (' <span class="ps-sev good" style="margin-left:6px">✨ ' + esc(vm.model || 'AI') + '</span>') : '') + '</div>' +
+        (vm.aiEnhanced ? (' <span class="ps-sev good" style="margin-left:6px">✨ ' + esc(assistantBrandTitle()) + '</span>') : '') + '</div>' +
         (vm.executiveSummary ? ('<div style="margin-top:5px;line-height:1.45">' + esc(vm.executiveSummary) + '</div>') : '') +
         (vm.negotiationStrategy ? ('<div class="ps-sum-strat"><strong>' + esc(L('Negotiation Strategy:', '谈判策略：', 'Estrategia:')) + '</strong> ' + esc(vm.negotiationStrategy) + '</div>') : '') +
         '</div>'
@@ -2337,7 +2408,7 @@
     if (inp) inp.value = '';
     studioState.chatDraft = '';
     if (sendBtn) sendBtn.disabled = true;
-    if (statusEl) statusEl.textContent = L('Checking records…', '正在核查档案…', 'Consultando…');
+    if (statusEl) statusEl.textContent = L(assistantBrandTitle() + ' is thinking..', assistantBrandTitle() + ' 正在思考..', assistantBrandTitle() + ' está pensando..');
 
     var histPayload = studioState.chatHistory
       .filter(function (x) { return !x.refused && x.role && x.content; })
@@ -2363,9 +2434,9 @@
       } else {
         if (!studioState.slug) {
           throw new Error(L(
-            'Look up or open a property report first to enable grounded /api/ask chat.',
-            '请先查询房源或打开房产报告，以启用基于档案的 /api/ask 对话。',
-            'Consulte o abra un informe de propiedad primero para activar el chat /api/ask.'
+            'Look up or open a property report first to start chatting about this property.',
+            '请先查询房源或打开房产报告，即可开始针对该房源提问。',
+            'Consulte o abra un informe de propiedad primero para iniciar el chat sobre esta propiedad.'
           ));
         }
         var res = await fetch('/api/ask', {
@@ -2459,7 +2530,8 @@
     rail.classList.toggle('collapsed', !!studioState.railCollapsed);
     var doc = studioState.docs[studioState.docIndex];
     if (!doc) {
-      rail.innerHTML = '';
+      if (typeof rail.replaceChildren === 'function') rail.replaceChildren();
+      else rail.innerHTML = '';
       return;
     }
     var count = Math.min(doc.numPages || 1, 200);
@@ -2782,7 +2854,8 @@
 
     var textLayerEl = document.getElementById('psTextLayer');
     if (textLayerEl) {
-      textLayerEl.innerHTML = '';
+      if (typeof textLayerEl.replaceChildren === 'function') textLayerEl.replaceChildren();
+      else textLayerEl.innerHTML = '';
       textLayerEl.style.width = cssW + 'px';
       textLayerEl.style.height = cssH + 'px';
       if (textLayerEl.style && typeof textLayerEl.style.setProperty === 'function') {
@@ -3385,8 +3458,16 @@
     bd.querySelector('#psNextPageBtn').addEventListener('click', function () {
       goToPage(studioState.currentPage + 1);
     });
-    bd.querySelector('#psPageInput').addEventListener('change', function (ev) {
+    var pageInpEl = bd.querySelector('#psPageInput');
+    pageInpEl.addEventListener('change', function (ev) {
       goToPage(ev.target.value);
+    });
+    pageInpEl.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (ev.isComposing || ev.keyCode === 229) return;
+        goToPage(pageInpEl.value);
+      }
     });
 
     bd.querySelector('#psZoomOutBtn').addEventListener('click', function () {
@@ -3493,7 +3574,22 @@
       }
     });
 
-    bd.querySelector('#psChatForm').addEventListener('submit', function (ev) {
+    var chatFormEl = bd.querySelector('#psChatForm');
+    var chatInpEl = bd.querySelector('#psChatInput');
+    if (chatInpEl) {
+      chatInpEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          if (ev.isComposing || ev.keyCode === 229) return;
+          if (chatFormEl && typeof chatFormEl.requestSubmit === 'function') {
+            chatFormEl.requestSubmit();
+          } else {
+            submitStudioChat(chatInpEl.value);
+          }
+        }
+      });
+    }
+    chatFormEl.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var inp = document.getElementById('psChatInput');
       submitStudioChat(inp ? inp.value : '');

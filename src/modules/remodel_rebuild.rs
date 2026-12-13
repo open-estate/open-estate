@@ -659,15 +659,21 @@ pub fn build_remodel_and_rebuild_with_easements(
 
     let mut warnings = Vec::new();
     if in_pipeline_row_30m {
+        let dist_clause = match nearest_pipeline_ft {
+            Some(ft) => format!(" (~{ft} ft)"),
+            None => " (distance unverified)".to_string(),
+        };
         warnings.push(format!(
-            "Transmission pipeline ROW easement risk (~{} ft): verify recorded Schedule B-II pipeline easements and call 811 before any backyard ADU, pool, or foundation excavation.",
-            nearest_pipeline_ft.unwrap_or(100)
+            "Transmission pipeline ROW easement risk{dist_clause}: verify recorded Schedule B-II pipeline easements and call 811 before any backyard ADU, pool, or foundation excavation."
         ));
     }
     if in_fha_hv_fall_zone_45m {
+        let dist_clause = match nearest_hv_ft {
+            Some(ft) => format!(" within ~{ft} ft (<=150 ft FHA/HUD fall-zone)"),
+            None => " (<=150 ft FHA/HUD fall-zone; exact distance unverified)".to_string(),
+        };
         warnings.push(format!(
-            "High-voltage transmission corridor within ~{} ft (<=150 ft FHA/HUD fall-zone): verify overhead conductor clearance and utility ROW setbacks prior to vertical or backyard expansion.",
-            nearest_hv_ft.unwrap_or(150)
+            "High-voltage transmission corridor{dist_clause}: verify overhead conductor clearance and utility ROW setbacks prior to vertical or backyard expansion."
         ));
     }
     let Some(sqft) = raw_sqft else {
@@ -790,7 +796,15 @@ pub fn build_remodel_and_rebuild_with_easements(
                 "status": buildable_yard.pointer("/feasibility/detachedAdu/status").cloned().unwrap_or(Value::Null),
                 "maxRecommendedFootprintSqft": buildable_yard.pointer("/feasibility/detachedAdu/maxRecommendedFootprintSqft").cloned().unwrap_or(Value::Null),
             },
-            "pipelineRowEasements": resolved_easements.cloned().unwrap_or(Value::Null),
+            "pipelineRowEasements": resolved_easements
+                .map(|v| {
+                    let mut out = v.clone();
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert("buildableYard".into(), buildable_yard.clone());
+                    }
+                    out
+                })
+                .unwrap_or(Value::Null),
             "mapLayers": easements_map_layers,
             "disclaimer": disclaimer,
         });
@@ -1769,7 +1783,15 @@ pub fn build_remodel_and_rebuild_with_easements(
             "status": buildable_yard.pointer("/feasibility/detachedAdu/status").cloned().unwrap_or(Value::Null),
             "maxRecommendedFootprintSqft": buildable_yard.pointer("/feasibility/detachedAdu/maxRecommendedFootprintSqft").cloned().unwrap_or(Value::Null),
         },
-        "pipelineRowEasements": resolved_easements.cloned().unwrap_or(Value::Null),
+        "pipelineRowEasements": resolved_easements
+            .map(|v| {
+                let mut out = v.clone();
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("buildableYard".into(), buildable_yard.clone());
+                }
+                out
+            })
+            .unwrap_or(Value::Null),
         "mapLayers": easements_map_layers,
         "disclaimer": disclaimer,
     });

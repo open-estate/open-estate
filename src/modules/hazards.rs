@@ -1469,27 +1469,6 @@ async fn q_nri(http: &HttpClient, lat: f64, lon: f64, tract11: Option<&str>) -> 
     Ok(rows.into_iter().next())
 }
 
-async fn q_asce(http: &HttpClient, lat: f64, lon: f64) -> Result<Value> {
-    for sc in ["D", "Default"] {
-        let u = Url::parse_with_params(
-            URL_ASCE722,
-            &[
-                ("latitude", format!("{:.5}", lat)),
-                ("longitude", format!("{:.5}", lon)),
-                ("riskCategory", "II".into()),
-                ("siteClass", sc.into()),
-                ("title", "Open Estate".into()),
-            ],
-        )?;
-        if let Ok(j) = http.get_json_opts(u.as_str(), REQ_TIMEOUT_MS, 1, TTL_7D, None).await {
-            if j.pointer("/response/data").is_some() {
-                return Ok(j);
-            }
-        }
-    }
-    Err(anyhow!("USGS ASCE 7-22 returned no design data"))
-}
-
 async fn q_comcat_count(http: &HttpClient, lat: f64, lon: f64) -> Result<i64> {
     let lat_s = format!("{:.5}", lat);
     let lon_s = format!("{:.5}", lon);
@@ -3219,6 +3198,118 @@ pub async fn fetch_usda_soil_moisture_via_hub(
     None
 }
 
+enum SeismicHubOutcome {
+    Ok(crate::modules::earthquake::UsgsSeismicBundle),
+    OutOfScopeOrDisabled,
+    AsceError {
+        err: anyhow::Error,
+        fallback_recent: Option<crate::modules::earthquake::RecentEarthquakesResult>,
+    },
+}
+
+/// Queries `usgs_asce7_seismic` through `ExtensionHub::global()` (geohash5 shared cache,
+/// rate limiting, metering, and admin enablement), recomputing exact parcel distances/bearings
+/// for any cached recent-earthquake list so geohash5 neighbors retain parcel accuracy.
+async fn fetch_usgs_seismic_via_hub(
+    http: &HttpClient,
+    env: &EnvConfig,
+    lat: f64,
+    lon: f64,
+    geo: &Value,
+) -> SeismicHubOutcome {
+    use crate::extensions::proto::extension_envelope_proto::Payload;
+    use crate::modules::earthquake::{
+        fetch_recent_earthquakes, recent_earthquakes_from_proto,
+        recompute_recent_earthquakes_for_point, Asce7DesignMaps, UsgsSeismicBundle,
+        RECENT_EARTHQUAKES_MIN_MAG, RECENT_HTTP_TTL_SECS, USGS_SEISMIC_EXT_ID,
+    };
+
+    if http.is_offline_external_blocked() {
+        return SeismicHubOutcome::AsceError {
+            err: anyhow!("offline loopback-only HTTP client blocks external USGS request"),
+            fallback_recent: None,
+        };
+    }
+    let hub = crate::extensions::ExtensionHub::global();
+    if !hub.is_enabled(USGS_SEISMIC_EXT_ID) {
+        return SeismicHubOutcome::OutOfScopeOrDisabled;
+    }
+    let query = build_hazard_extension_query(lat, lon, geo);
+    match hub
+        .execute_enabled_extension(USGS_SEISMIC_EXT_ID, &query, http, env)
+        .await
+    {
+        Ok(envs) => {
+            if envs.is_empty() {
+                return SeismicHubOutcome::OutOfScopeOrDisabled;
+            }
+            for env_msg in &envs {
+                if env_msg.extension_id != USGS_SEISMIC_EXT_ID {
+                    continue;
+                }
+                if let Some(Payload::RawJson(ref raw)) = env_msg.payload {
+                    if let Ok(mut bundle) = serde_json::from_str::<UsgsSeismicBundle>(raw) {
+                        bundle.recent_last_10 =
+                            recompute_recent_earthquakes_for_point(&bundle.recent_last_10, lat, lon);
+                        return SeismicHubOutcome::Ok(bundle);
+                    }
+                }
+            }
+            for env_msg in &envs {
+                if env_msg.extension_id != USGS_SEISMIC_EXT_ID {
+                    continue;
+                }
+                if let Some(Payload::HazardSummary(ref h)) = env_msg.payload {
+                    let recent_last_10 =
+                        recent_earthquakes_from_proto(&h.recent_earthquakes, lat, lon);
+                    let recent_radius_km = h
+                        .recent_earthquakes_radius_km
+                        .map(|r| r.round() as u32);
+                    let recent_checked = recent_radius_km.is_some() || !recent_last_10.is_empty();
+                    let bundle = UsgsSeismicBundle {
+                        design_maps: Asce7DesignMaps {
+                            standard: "ASCE 7-22".to_string(),
+                            risk_category: "II".to_string(),
+                            site_class: "D".to_string(),
+                            pga: h.seismic_pga_g,
+                            pga_m: h.seismic_pga_g,
+                            ss: h.seismic_ss_g,
+                            s1: h.seismic_s1_g,
+                            sms: None,
+                            sm1: None,
+                            sds: None,
+                            sd1: None,
+                            sdc: h.seismic_design_category.clone(),
+                            vs30: None,
+                            model_version: None,
+                        },
+                        recent_last_10,
+                        recent_radius_km,
+                        recent_min_mag: RECENT_EARTHQUAKES_MIN_MAG,
+                        recent_checked,
+                        fetched_at: crate::shared::now_iso(),
+                    };
+                    return SeismicHubOutcome::Ok(bundle);
+                }
+            }
+            SeismicHubOutcome::OutOfScopeOrDisabled
+        }
+        Err(err) => {
+            let fallback_recent = if http.is_offline_external_blocked() {
+                None
+            } else {
+                fetch_recent_earthquakes(http, lat, lon, RECENT_HTTP_TTL_SECS)
+                    .await
+                    .ok()
+            };
+            SeismicHubOutcome::AsceError {
+                err,
+                fallback_recent,
+            }
+        }
+    }
+}
+
 pub async fn run_hazards(
     http: &HttpClient,
     env: &EnvConfig,
@@ -3291,7 +3382,7 @@ async fn run_hazards_with_db_inner(
         });
         let g2 = Box::pin(async {
             tokio::join!(
-                q_asce(http, lat, lon),
+                Box::pin(fetch_usgs_seismic_via_hub(http, env, lat, lon, geo)),
                 q_comcat_count(http, lat, lon),
                 q_comcat_list(http, lat, lon, 100, "4.0", 10),
                 q_comcat_list(http, lat, lon, 50, "3.5", 500),
@@ -3568,34 +3659,75 @@ async fn run_hazards_with_db_inner(
     };
 
     // 3. EARTHQUAKE
-    let asce_checked = r_asce.is_ok();
-    let design_maps = match r_asce {
-        Ok(j) => {
-            sources.push(SourceItem::new(
-                "USGS Seismic Design Web Services (ASCE 7-22)",
-                "https://earthquake.usgs.gov/ws/designmaps/asce7-22.html",
-            ));
-            let d = j.pointer("/response/data").unwrap_or(&Value::Null);
-            let m = j.pointer("/response/metadata").unwrap_or(&Value::Null);
-            let sc = j.pointer("/request/parameters/siteClass").and_then(|v| v.as_str()).unwrap_or("D");
-            let pgam = val_num(d.get("pgam")).or_else(|| val_num(d.get("pga")));
-            let pga = val_num(d.get("pga")).or(pgam);
-            json!({
-                "standard": "ASCE 7-22", "riskCategory": "II", "siteClass": sc,
-                "pga": pga, "pgaM": pgam, "ss": val_num(d.get("ss")), "s1": val_num(d.get("s1")),
-                "sms": val_num(d.get("sms")), "sm1": val_num(d.get("sm1")),
-                "sds": val_num(d.get("sds")), "sd1": val_num(d.get("sd1")),
-                "sdc": val_str(d.get("sdc")), "vs30": val_num(m.get("vs30")),
-                "modelVersion": val_str(m.get("modelVersion")),
-            })
-        }
-        Err(e) => { warnings.push(format!("USGS ASCE 7-22 unavailable: {e}")); Value::Null }
-    };
+    let (asce_checked, design_maps, recent_last_10, recent_radius_km, recent_min_mag, recent_checked) =
+        match r_asce {
+            SeismicHubOutcome::Ok(bundle) => {
+                sources.push(SourceItem::new(
+                    crate::modules::earthquake::USGS_ASCE_SOURCE_NAME,
+                    crate::modules::earthquake::USGS_ASCE_DOCS_URL,
+                ));
+                let dm_val = serde_json::to_value(&bundle.design_maps).unwrap_or(Value::Null);
+                (
+                    true,
+                    dm_val,
+                    bundle.recent_last_10,
+                    bundle.recent_radius_km,
+                    bundle.recent_min_mag,
+                    bundle.recent_checked,
+                )
+            }
+            SeismicHubOutcome::OutOfScopeOrDisabled => (
+                false,
+                Value::Null,
+                Vec::new(),
+                None,
+                crate::modules::earthquake::RECENT_EARTHQUAKES_MIN_MAG,
+                false,
+            ),
+            SeismicHubOutcome::AsceError {
+                err,
+                fallback_recent,
+            } => {
+                warnings.push(format!("USGS ASCE 7-22 unavailable: {err}"));
+                match fallback_recent {
+                    Some(r) => (false, Value::Null, r.events, Some(r.radius_km), r.min_mag, true),
+                    None => (
+                        false,
+                        Value::Null,
+                        Vec::new(),
+                        None,
+                        crate::modules::earthquake::RECENT_EARTHQUAKES_MIN_MAG,
+                        false,
+                    ),
+                }
+            }
+        };
+
+    if recent_checked && !sources.iter().any(|s| s.url == URL_COMCAT_QUERY) {
+        sources.push(SourceItem::new(
+            crate::modules::earthquake::USGS_COMCAT_SOURCE_NAME,
+            URL_COMCAT_QUERY,
+        ));
+    }
+    if let Some(recent_lyr) = crate::modules::earthquake::build_recent_earthquakes_map_layer(
+        &recent_last_10,
+        recent_radius_km.unwrap_or(100),
+    ) {
+        layers_map.insert("recentQuakes".into(), recent_lyr.clone());
+        map_layers.push(recent_lyr);
+    }
+    let recent_last_10_json =
+        serde_json::to_value(&recent_last_10).unwrap_or_else(|_| json!([]));
 
     let mut quake_layer_feats = Vec::new();
     let recent_quakes: Vec<Value> = match r_qtop {
         Ok(feats) => {
-            sources.push(SourceItem::new("USGS ANSS Comprehensive Earthquake Catalog (ComCat)", URL_COMCAT_QUERY));
+            if !sources.iter().any(|s| s.url == URL_COMCAT_QUERY) {
+                sources.push(SourceItem::new(
+                    crate::modules::earthquake::USGS_COMCAT_SOURCE_NAME,
+                    URL_COMCAT_QUERY,
+                ));
+            }
             feats.iter().filter_map(|f| {
                 let coords = f.pointer("/geometry/coordinates")?.as_array()?;
                 let qlon = coords.first()?.as_f64()?;
@@ -3648,6 +3780,8 @@ async fn run_hazards_with_db_inner(
         "countM4Within50km": count_m4,
         "countM35Within50km": count_m35,
         "largestWithin100km": recent_quakes,
+        "recentLast10": recent_last_10_json,
+        "recentRadiusKm": recent_radius_km,
         "chartM35Within50km": chart_m35,
         "chartTruncated": chart_trunc,
     });
@@ -4022,6 +4156,7 @@ async fn run_hazards_with_db_inner(
             "floodNear": fl_near_checked,
             "nri": nri_checked,
             "asce": asce_checked,
+            "recentQuakes": recent_checked,
             "faults": faults_checked,
             "whp": whp_checked,
             "elevation": elev_m.is_some(),
@@ -4032,9 +4167,13 @@ async fn run_hazards_with_db_inner(
         },
         "flood": flood_val,
         "earthquake": {
-            "checked": asce_checked || faults_checked || count_m4.is_some() || ca_eq_checked,
+            "checked": asce_checked || recent_checked || faults_checked || count_m4.is_some() || ca_eq_checked,
             "designMaps": design_maps,
             "recentQuakes": recent_quakes,
+            "recentLast10": recent_last_10_json,
+            "recentRadiusKm": recent_radius_km,
+            "recentMinMag": recent_min_mag,
+            "recentChecked": recent_checked,
             "history": eq_history,
             "nearestFaults": nearest_faults_arr,
             "faults": faults_obj,

@@ -162,26 +162,32 @@
   function injectCss() {
     if (document.getElementById(STYLE_ID)) return;
     var css = [
-      '#' + PANEL_ID + '{margin:14px 0 12px}',
+      '#' + PANEL_ID + '{container-type:inline-size;margin:14px 0 12px}',
+      '#riskRainSoilMount #' + PANEL_ID + '{margin:4px 0 0}',
       '#' + PANEL_ID + ' .rm-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}',
       '@media(max-width:920px){#' + PANEL_ID + ' .rm-grid{grid-template-columns:1fr}}',
-      '#' + PANEL_ID + ' .rm-col{background:var(--surface-2,var(--soft));border:1px solid var(--line);border-radius:14px;padding:13px 14px;min-width:0}',
+      '#' + PANEL_ID + ' .rm-col{container-type:inline-size;background:var(--surface-2,var(--soft));border:1px solid var(--line);border-radius:14px;padding:13px 14px;min-width:0}',
       '#' + PANEL_ID + ' .rm-col-hdr{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:9px}',
-      '#' + PANEL_ID + ' .rm-col-title{font-size:13.5px;font-weight:800;color:var(--ink);display:inline-flex;align-items:center;gap:6px}',
+      '#' + PANEL_ID + ' .rm-col-title{font-size:13.5px;font-weight:800;color:var(--ink);display:inline-flex;align-items:center;gap:6px;text-wrap:balance}',
       '#' + PANEL_ID + ' .rm-col-sub{font-size:11.5px;color:var(--muted);font-weight:600}',
       '#' + PANEL_ID + ' .rm-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}',
       '@media(max-width:520px){#' + PANEL_ID + ' .rm-kpis{grid-template-columns:1fr}}',
       '#' + PANEL_ID + ' .rm-kpi{background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:9px 11px;min-width:0;display:flex;flex-direction:column;gap:2px}',
       '#' + PANEL_ID + ' .rm-kpi .rk{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.35px;display:flex;align-items:center;justify-content:space-between;gap:4px}',
       '#' + PANEL_ID + ' .rm-kpi .rv{font-size:16.5px;font-weight:800;color:var(--ink);letter-spacing:-.25px;line-height:1.25;font-variant-numeric:tabular-nums;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-      '#' + PANEL_ID + ' .rm-kpi .rd{font-size:11.5px;color:var(--ink2);line-height:1.35}',
-      '#' + PANEL_ID + ' .rm-chart-lbl{font-size:11.8px;font-weight:700;color:var(--ink2);margin:6px 0 4px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}',
+      '#' + PANEL_ID + ' .rm-kpi .rd{font-size:11.5px;color:var(--ink2);line-height:1.35;text-wrap:pretty}',
+      '#' + PANEL_ID + ' .rm-chart-lbl{font-size:11.8px;font-weight:700;color:var(--ink2);margin:6px 0 4px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;text-wrap:balance}',
       '#' + PANEL_ID + ' #' + CHART_ID + '{width:100%;height:198px}',
-      '#' + PANEL_ID + ' .rm-callout{margin-top:9px;padding:10px 12px;border-radius:11px;background:var(--callz-bg);border:1px solid var(--callz-bd);color:var(--callz-fg);font-size:12.3px;line-height:1.48}',
+      '#' + PANEL_ID + ' .rm-callout{margin-top:9px;padding:10px 12px;border-radius:11px;background:var(--callz-bg);border:1px solid var(--callz-bd);color:var(--callz-fg);font-size:12.3px;line-height:1.48;text-wrap:pretty}',
       '#' + PANEL_ID + ' .rm-callout b{font-weight:800;color:var(--ink)}',
       '#' + PANEL_ID + ' .rm-callout ul{margin:5px 0 0;padding-left:17px}',
       '#' + PANEL_ID + ' .rm-callout li{margin:3px 0}',
-      '#hzChips .oe-rm-chip{cursor:pointer;user-select:none}'
+      '#hzChips .oe-rm-chip{cursor:pointer;user-select:none}',
+      '#hzChips .oe-rm-chip:focus-visible,#' + PANEL_ID + ' a.src-lnk:focus-visible{outline:2px solid var(--brand);outline-offset:2px}',
+      '@container (max-width:780px){#' + PANEL_ID + ' .rm-grid{grid-template-columns:1fr}}',
+      '@container (max-width:380px){#' + PANEL_ID + ' .rm-kpis{grid-template-columns:1fr}}',
+      '@media (prefers-reduced-motion:reduce){#hzChips .oe-rm-chip,#' + PANEL_ID + ' .rm-col,#' + PANEL_ID + ' .rm-kpi{transition:none}}',
+      '@media (forced-colors:active){#' + PANEL_ID + ' .rm-col,#' + PANEL_ID + ' .rm-kpi,#' + PANEL_ID + ' .rm-callout{border-color:CanvasText}#hzChips .oe-rm-chip.on{background:Highlight;color:HighlightText;border-color:Highlight}#hzChips .oe-rm-chip:focus-visible,#' + PANEL_ID + ' a.src-lnk:focus-visible{outline:2px solid Highlight;outline-offset:2px}}'
     ].join('\n');
     var style = document.createElement('style');
     style.id = STYLE_ID;
@@ -355,15 +361,31 @@
       var chip = document.createElement('span');
       chip.className = 'chip oe-rm-chip' + (st.chipFlags[def.key] ? ' on' : '');
       chip.setAttribute('data-rm-key', def.key);
+      chip.setAttribute('role', 'button');
+      chip.setAttribute('tabindex', '0');
+      chip.setAttribute('aria-pressed', st.chipFlags[def.key] ? 'true' : 'false');
       var dot = document.createElement('i');
       dot.style.background = def.color;
       chip.appendChild(dot);
       chip.appendChild(document.createTextNode(def.label));
-      chip.addEventListener('click', function (ev) {
-        ev.stopPropagation();
+      var toggleChip = function (ev) {
+        if (ev) ev.stopPropagation();
         st.chipFlags[def.key] = !st.chipFlags[def.key];
         chip.classList.toggle('on', Boolean(st.chipFlags[def.key]));
+        chip.setAttribute('aria-pressed', st.chipFlags[def.key] ? 'true' : 'false');
         syncLayersToLeafletMap(defs);
+      };
+      chip.addEventListener('click', toggleChip);
+      chip.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          toggleChip(ev);
+        } else if (ev.key === ' ') {
+          ev.preventDefault();
+        }
+      });
+      chip.addEventListener('keyup', function (ev) {
+        if (ev.key === ' ') toggleChip(ev);
       });
       chipsHost.appendChild(chip);
     });
@@ -863,7 +885,44 @@
     }
   }
 
+  function syncWeatherEmptyFallback(hasRainSoilPanel) {
+    try {
+      var emptyEl = typeof document.getElementById === 'function' ? document.getElementById('riskWeatherEmpty') : null;
+      if (!emptyEl) return;
+      if (hasRainSoilPanel) {
+        emptyEl.hidden = true;
+        return;
+      }
+      var catEl = document.getElementById('riskCat_weather');
+      if (!catEl || typeof catEl.querySelectorAll !== 'function') return;
+      var otherPanels = catEl.querySelectorAll('.rk-panel');
+      var hasOther = false;
+      for (var i = 0; i < otherPanels.length; i++) {
+        if (otherPanels[i] !== emptyEl && !otherPanels[i].hidden) {
+          hasOther = true;
+          break;
+        }
+      }
+      emptyEl.hidden = hasOther;
+    } catch (e) {}
+  }
+
+  function findMountContainer(riskSec) {
+    if (!riskSec) return null;
+    if (typeof riskSec.querySelector === 'function') {
+      var slot = riskSec.querySelector('#riskRainSoilMount');
+      if (slot) return slot;
+    }
+    var byId = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('riskRainSoilMount')
+      : null;
+    if (byId && (!riskSec.contains || riskSec.contains(byId))) return byId;
+    return null;
+  }
+
   function findInsertionAnchor(riskSec) {
+    var slot = findMountContainer(riskSec);
+    if (slot) return slot;
     var subs = riskSec.querySelectorAll(':scope > .sub');
     for (var i = 0; i < subs.length; i++) {
       var txt = String(subs[i].textContent || '').toLowerCase();
@@ -891,6 +950,7 @@
     ) {
       var existingDisabled = document.getElementById(PANEL_ID);
       if (existingDisabled) existingDisabled.remove();
+      syncWeatherEmptyFallback(false);
       return;
     }
 
@@ -918,6 +978,7 @@
       var prevPanel = document.getElementById(PANEL_ID);
       if (!hasRain && !hasSoil) {
         if (prevPanel) prevPanel.remove();
+        syncWeatherEmptyFallback(false);
         return;
       }
 
@@ -943,7 +1004,12 @@
       }
       panel.innerHTML = colsHtml;
 
-      if (!prevPanel) {
+      var mountSlot = findMountContainer(riskSec);
+      if (mountSlot) {
+        if (panel.parentNode !== mountSlot) {
+          mountSlot.appendChild(panel);
+        }
+      } else if (!prevPanel) {
         var anchor = findInsertionAnchor(riskSec);
         if (anchor && anchor.parentNode === riskSec) {
           riskSec.insertBefore(panel, anchor);
@@ -953,6 +1019,7 @@
       }
 
       mountDualAxisChart(rain, soil);
+      syncWeatherEmptyFallback(true);
     } finally {
       st.rendering = false;
     }

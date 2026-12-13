@@ -43,16 +43,40 @@ const METRO_DATASETS_ALL: &[(&str, &str)] = &[
 ];
 
 static ZILLOW_ZIP_L1: Lazy<Cache<String, Value>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "ZILLOW_ZIP_L1_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(2_048)
-        .time_to_live(Duration::from_secs(86400 * 14))
+        .weigher(|k: &String, v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(86_400))
+        .time_to_idle(Duration::from_secs(2 * 3_600))
         .build()
 });
 
 static ZILLOW_METRO_L1: Lazy<Cache<String, Value>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "ZILLOW_METRO_L1_MAX_BYTES",
+        8 * 1024 * 1024,
+        512 * 1024,
+        64 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(512)
-        .time_to_live(Duration::from_secs(86400 * 14))
+        .weigher(|k: &String, v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(86_400))
+        .time_to_idle(Duration::from_secs(2 * 3_600))
         .build()
 });
 

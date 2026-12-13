@@ -1680,7 +1680,7 @@ async function runFlow1AssistantAndSinglePdf(cdp) {
       const msgs = Array.from(document.querySelectorAll('#psChatLog .ps-msg.a'));
       if (!userMsgs.length || !msgs.length) return null;
       const last = msgs[msgs.length - 1].innerText.trim();
-      if (!last || last.includes('Checking records') || last.includes('Ask questions grounded')) return null;
+      if (!last || last.includes('Checking records') || last.includes('is thinking..') || last.includes('Ask questions grounded')) return null;
       return last;
     }, { desc: 'PDF Studio live /api/ask reply', timeout: 20000 });
     assert(

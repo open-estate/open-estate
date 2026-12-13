@@ -1084,6 +1084,9 @@ pub async fn execute_cloud_matrix_request(
 
     if endpoint.kind == RoutingProviderKind::LocationIq {
         let limiter_key = endpoint.base_url.clone();
+        if LOCATIONIQ_LIMITER.len() > 256 {
+            LOCATIONIQ_LIMITER.retain_recent();
+        }
         LOCATIONIQ_LIMITER.until_key_ready(&limiter_key).await;
     }
 

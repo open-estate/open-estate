@@ -994,7 +994,7 @@ fn synthesize_api_fetched_reviews(
                             "system": sys,
                             "item": format!("{sys} observation"),
                             "detail": txt,
-                            "pageRef": "p.1",
+                            "pageRef": Value::Null,
                             "trade": sys,
                             "urgency": if sev == "major" { "Review during contingency" } else { "Routine / monitor" },
                             "costLow": cl,
@@ -2759,7 +2759,7 @@ fn synthesize_hoa_issues(
 ) -> Value {
     let state = val_str(geo.get("state")).unwrap_or("").to_ascii_uppercase();
     let prop_type = val_str(facts.get("propertyType"))
-        .unwrap_or("Single-family")
+        .unwrap_or("")
         .to_ascii_lowercase();
     let is_attached = prop_type.contains("condo")
         || prop_type.contains("town")

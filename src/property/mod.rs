@@ -2,6 +2,7 @@
 pub mod commercial_data;
 pub mod deep_research;
 pub mod facts;
+pub mod floorplan;
 pub mod geocode;
 pub mod house_profile;
 pub mod market;
@@ -31,6 +32,16 @@ pub use facts::{
     fetch_rooftop_building, fetch_rooftop_building_for, locate_house,
     refresh_derived_fact_summaries, strip_pii_keys,
 };
+pub use floorplan::{
+    analyze_floorplan_bytes_programmatic, augment_floorplan_via_llm, calibrate_scale,
+    classify_room_label, decode_floorplan_image, decode_png_rgb, detect_floorplan_heuristic,
+    encode_rgb_as_p6_ppm, encode_rgb_as_png, group_ocr_words_into_seeds,
+    map_photos_programmatic, map_photos_to_floorplan_rooms, parse_architectural_dimensions,
+    parse_netpbm_rgb, parse_tesseract_tsv, segment_floorplan_raster, ClientGeometryInput,
+    FloorPlanDoorway, FloorPlanHeuristicScore, FloorPlanMapEntry, FloorPlanOcrConfig,
+    FloorPlanParseResult, FloorPlanPhotoPlacement, FloorPlanRoom, FloorPlanWall, OcrRoomSeed,
+    OcrWordBox, ParsedDimension, PhotoCandidateDescriptor, RgbImage,
+};
 pub use geocode::{geocode_address, geocode_from_coordinates, state_fips_for_abbr, title_case};
 pub use house_profile::{
     analyze_buyer_photos, compute_home_quality, listing_photos_allowed, BuyerPhotoAnalysis,
@@ -46,7 +57,8 @@ pub use media::{
     PropertyMediaItem,
 };
 pub use mls::{
-    classify_asset_class, connector_status, fetch_mls_and_records, merge_tax_histories,
+    classify_asset_class, connector_status, extract_reso_media_and_docs, fetch_mls_and_records,
+    merge_tax_histories,
 };
 pub use permit_pipeline::{
     campbell_address_matches, extract_code_enforcement_intel, extract_mep_intel,

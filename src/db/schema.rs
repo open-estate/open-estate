@@ -2945,6 +2945,20 @@ pub struct BuildQueueJobView {
     pub attempts: i64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default)]
+    pub progress_pct: u8,
+    #[serde(default)]
+    pub completed_stages: u16,
+    #[serde(default)]
+    pub total_stages: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_stages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<crate::shared::JobStageStatus>,
+    #[serde(default)]
+    pub seq: u64,
 }
 
 pub const SCHOOL_METRICS_COLS: &[&str] = &[

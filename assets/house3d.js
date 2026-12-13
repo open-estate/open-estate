@@ -2,9 +2,9 @@
  *
  * Self-contained: reads the report embedded in the page, draws an instant model from the mapped
  * footprints, then upgrades it with measured roofs, terrain and trees from GET /api/house3d/:slug
- * (USGS 3DEP LiDAR). three.js is loaded on demand from a CDN the first time the section scrolls
- * into view. All text is trilingual through data-en / data-zh / data-es spans, which the report
- * page's language switch already swaps.
+ * (USGS 3DEP LiDAR). three.js (0.187.0) is loaded on demand from the self-hosted vendor module
+ * (with CDN fallback) the first time the section scrolls into view. All text is trilingual through
+ * data-en / data-zh / data-es spans, which the report page's language switch already swaps.
  */
 (function () {
   'use strict';
@@ -14,8 +14,9 @@
 
   var Core = window.OpenEstateCore || null;
   var THREE_URLS = (Core && Array.isArray(Core.THREE_URLS)) ? Core.THREE_URLS.slice() : [
-    'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js',
-    'https://unpkg.com/three@0.170.0/build/three.module.min.js',
+    '/vendor/three.module.js',
+    'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js',
+    'https://unpkg.com/three@0.187.0/build/three.module.js',
   ];
   var USGS_TILE_TMPL = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
   var SCC_SJ_TILE_TMPL = 'https://geo.sanjoseca.gov/server/rest/services/Imagery/DPW_ImageryCached2025/MapServer/tile/{z}/{y}/{x}';
@@ -223,12 +224,14 @@
       if (!offLot) {
         (Array.isArray(dia.additional) ? dia.additional : []).forEach(function (r) { pushB(locRing(r), 'accessory'); });
       }
+      var hasGeomVer = house && ('geometryVersion' in house);
       (Array.isArray(dia.buildings) ? dia.buildings : []).forEach(function (r) {
         var ring = locRing(r);
         if (!ring) return;
-        // Same rule as the report maps: an unlabelled structure inside the parcel belongs to this home.
-        var c = ringCentroid(ring), onLot = lot && pointInRing(c[0], c[1], lot) && Math.abs(ringArea(ring)) >= 5.5;
-        pushB(ring, onLot ? 'accessory' : 'neighbor');
+        // Only recover unlabelled on-lot accessories for legacy reports without `geometryVersion`;
+        // modern reports intentionally place sibling complex buildings & carved row remainders here.
+        var c = ringCentroid(ring), onLotLegacy = !hasGeomVer && lot && pointInRing(c[0], c[1], lot) && Math.abs(ringArea(ring)) >= 5.5;
+        pushB(ring, onLotLegacy ? 'accessory' : 'neighbor');
       });
     }
     var streets = [];
@@ -677,8 +680,8 @@
    *  gives the plane of every roof triangle (for picking a face). */
   function buildingArrays(THREE, b, terr, uvOf) {
     var M = roofModel(b), ringF = M.ringF, W = M.w, Hn = M.h, base = isNum(b.base) ? b.base : 0, rn = ringF.length;
-    var roofPos = [], roofNor = [], roofUv = [], triPlane = [], crease = [], top = -Infinity;
-    var wallPos = [], wallNor = [], wallCol = [];
+    var roofPos = [], roofNor = [], roofUv = [], roofWorldUv = [], triPlane = [], crease = [], top = -Infinity;
+    var wallPos = [], wallNor = [], wallCol = [], wallUv = [];
     var planeN = M.planes.map(function (pl) {
       var gu = pl.a / M.step, gv = pl.b / M.step, g = H3.rot2(-gu, -gv, M.theta), inv = 1 / Math.sqrt(gu * gu + gv * gv + 1);
       return [g[0] * inv, inv, -g[1] * inv];
@@ -688,6 +691,7 @@
       var w = M.world(x, y), yy = base + M.hp(p, x, y), n = planeN[p], uv = uvOf(w[0], w[1]);
       if (yy > top) top = yy;
       roofPos.push(w[0], yy, -w[1]); roofNor.push(n[0], n[1], n[2]); roofUv.push(uv[0], uv[1]);
+      roofWorldUv.push(x * M.step * 0.28, y * M.step * 0.28);
     };
     var tri = function (p, a, c, d) {
       // Keep counter-clockwise order seen from above so the faces look up.
@@ -801,7 +805,12 @@
             var ex = wc[0] - wa[0], ez = wa[1] - wc[1], el = Math.hypot(ex, ez) || 1, nx = -ez / el, nz = ex / el;
             // The face looks toward the lower side.
             var w2 = M.world(i2, j2), toward2 = ((w2[0] - wa[0]) * nx + (-w2[1] + wa[1]) * nz) > 0 ? 1 : -1, sg = (d0 + d1 > 0 ? 1 : -1) * toward2;
-            [q[0], q[1], q[2], q[0], q[2], q[3]].forEach(function (v) { wallPos.push(v[0], v[1], v[2]); wallNor.push(nx * sg, 0, nz * sg); wallCol.push(1, 1, 1); });
+            var stepW = el / 4.2, stepH0 = Math.abs(d0) / 3.2, stepH1 = Math.abs(d1) / 3.2;
+            var sUv = [[0, stepH0], [stepW, stepH1], [stepW, 0], [0, 0]];
+            [0, 1, 2, 0, 2, 3].forEach(function (qi) {
+              var v = q[qi];
+              wallPos.push(v[0], v[1], v[2]); wallNor.push(nx * sg, 0, nz * sg); wallCol.push(1, 1, 1); wallUv.push(sUv[qi][0], sUv[qi][1]);
+            });
             crease.push(q[0][0], q[0][1] + 0.012, q[0][2], q[1][0], q[1][1] + 0.012, q[1][2], q[3][0], q[3][1] + 0.012, q[3][2], q[2][0], q[2][1] + 0.012, q[2][2]);
           } else {
             var pl = surfIn(i, j, m[0], m[1]).p, pr = surfIn(i2, j2, m[0], m[1]).p;
@@ -857,22 +866,26 @@
         mVec.push([ux * sc, uz * sc]);
       }
     }
-    var pushQuad = function (P, N, C, q0, q1, q2, q3, nx, ny, nz, c0, c1, c2, c3) {
+    var pushQuad = function (P, N, C, q0, q1, q2, q3, nx, ny, nz, c0, c1, c2, c3, U, u0, u1, u2, u3) {
       if (sgn >= 0) {
         P.push(q0[0], q0[1], q0[2], q1[0], q1[1], q1[2], q2[0], q2[1], q2[2], q0[0], q0[1], q0[2], q2[0], q2[1], q2[2], q3[0], q3[1], q3[2]);
         if (C) C.push(c0, c0, c0, c1, c1, c1, c2, c2, c2, c0, c0, c0, c2, c2, c2, c3, c3, c3);
+        if (U) U.push(u0[0], u0[1], u1[0], u1[1], u2[0], u2[1], u0[0], u0[1], u2[0], u2[1], u3[0], u3[1]);
       } else {
         P.push(q0[0], q0[1], q0[2], q2[0], q2[1], q2[2], q1[0], q1[1], q1[2], q0[0], q0[1], q0[2], q3[0], q3[1], q3[2], q2[0], q2[1], q2[2]);
         if (C) C.push(c0, c0, c0, c2, c2, c2, c1, c1, c1, c0, c0, c0, c3, c3, c3, c2, c2, c2);
+        if (U) U.push(u0[0], u0[1], u2[0], u2[1], u1[0], u1[1], u0[0], u0[1], u3[0], u3[1], u2[0], u2[1]);
       }
       if (N) for (var r = 0; r < 6; r++) N.push(nx, ny, nz);
     };
     var oh = strong ? 0.2 : 0.1, fh = strong ? 0.13 : 0.09, po = 0.04, cw = 0.34;
+    var wallRunM = 0;
     for (var k = 0; k < rn; k++) {
       var a0 = ringF[k], b0 = ringF[(k + 1) % rn], ts = wallParams(a0, b0), pv = ringF[(k + rn - 1) % rn];
       var nxw = eNor[k][0], nzw = eNor[k][1], m0 = mVec[k], m1 = mVec[(k + 1) % rn];
       var ax = a0[0] - pv[0], ay = a0[1] - pv[1], bx = b0[0] - a0[0], by = b0[1] - a0[1];
       var turn = Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by));
+      if (turn > 0.35) wallRunM = 0;
       for (var tt = 0; tt < ts.length - 1; tt++) {
         var tmid = (ts[tt] + ts[tt + 1]) / 2, pi = Math.round(a0[0] + (b0[0] - a0[0]) * tmid), pj = Math.round(a0[1] + (b0[1] - a0[1]) * tmid);
         var at = function (t) {
@@ -880,14 +893,21 @@
           return { x: w[0], z: -w[1], gh: gh, top: base + surfIn(pi, pj, fu, fv).h, bot: Math.min(gh, base) - 0.35, ox: m0[0] * (1 - t) + m1[0] * t, oz: m0[1] * (1 - t) + m1[1] * t };
         };
         var prev = at(ts[tt]), cur = at(ts[tt + 1]);
+        var segLenM = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+        var uA = wallRunM / 4.2, uB = (wallRunM + segLenM) / 4.2;
+        wallRunM += segLenM;
+        var vBot0 = (prev.bot - prev.gh) / 3.2, vBot1 = (cur.bot - cur.gh) / 3.2;
         if (prev.top > top) top = prev.top;
         if (cur.top > top) top = cur.top;
         // Soft ambient shading baked into the wall: darker at the ground contact and under the roof edge.
         var yLo0 = Math.min(prev.top - 0.4, prev.gh + 0.45), yLo1 = Math.min(cur.top - 0.4, cur.gh + 0.45);
         var yHi0 = Math.max(yLo0 + 0.05, prev.top - 0.36), yHi1 = Math.max(yLo1 + 0.05, cur.top - 0.36);
-        pushQuad(wallPos, wallNor, wallCol, [prev.x, prev.bot, prev.z], [cur.x, cur.bot, cur.z], [cur.x, yLo1, cur.z], [prev.x, yLo0, prev.z], nxw, 0, nzw, 0.84, 0.84, 1.0, 1.0);
-        pushQuad(wallPos, wallNor, wallCol, [prev.x, yLo0, prev.z], [cur.x, yLo1, cur.z], [cur.x, yHi1, cur.z], [prev.x, yHi0, prev.z], nxw, 0, nzw, 1.0, 1.0, 1.0, 1.0);
-        pushQuad(wallPos, wallNor, wallCol, [prev.x, yHi0, prev.z], [cur.x, yHi1, cur.z], [cur.x, cur.top, cur.z], [prev.x, prev.top, prev.z], nxw, 0, nzw, 1.0, 1.0, 0.86, 0.86);
+        var vLo0 = (yLo0 - prev.gh) / 3.2, vLo1 = (yLo1 - cur.gh) / 3.2;
+        var vHi0 = (yHi0 - prev.gh) / 3.2, vHi1 = (yHi1 - cur.gh) / 3.2;
+        var vTop0 = (prev.top - prev.gh) / 3.2, vTop1 = (cur.top - cur.gh) / 3.2;
+        pushQuad(wallPos, wallNor, wallCol, [prev.x, prev.bot, prev.z], [cur.x, cur.bot, cur.z], [cur.x, yLo1, cur.z], [prev.x, yLo0, prev.z], nxw, 0, nzw, 0.84, 0.84, 1.0, 1.0, wallUv, [uA, vBot0], [uB, vBot1], [uB, vLo1], [uA, vLo0]);
+        pushQuad(wallPos, wallNor, wallCol, [prev.x, yLo0, prev.z], [cur.x, yLo1, cur.z], [cur.x, yHi1, cur.z], [prev.x, yHi0, prev.z], nxw, 0, nzw, 1.0, 1.0, 1.0, 1.0, wallUv, [uA, vLo0], [uB, vLo1], [uB, vHi1], [uA, vHi0]);
+        pushQuad(wallPos, wallNor, wallCol, [prev.x, yHi0, prev.z], [cur.x, yHi1, cur.z], [cur.x, cur.top, cur.z], [prev.x, prev.top, prev.z], nxw, 0, nzw, 1.0, 1.0, 0.86, 0.86, wallUv, [uA, vHi0], [uB, vHi1], [uB, vTop1], [uA, vTop0]);
         // Roof-edge band: outer face, top face (the outline) and underside.
         var pInT = [prev.x, prev.top + 0.015, prev.z], cInT = [cur.x, cur.top + 0.015, cur.z];
         var pInB = [prev.x, prev.top - fh, prev.z], cInB = [cur.x, cur.top - fh, cur.z];
@@ -910,8 +930,8 @@
       }
     }
     return {
-      roofPos: roofPos, roofNor: roofNor, roofUv: roofUv, triPlane: triPlane, crease: crease,
-      wallPos: wallPos, wallNor: wallNor, wallCol: wallCol,
+      roofPos: roofPos, roofNor: roofNor, roofUv: roofUv, roofWorldUv: roofWorldUv, triPlane: triPlane, crease: crease,
+      wallPos: wallPos, wallNor: wallNor, wallCol: wallCol, wallUv: wallUv,
       trimPos: trimPos, trimNor: trimNor, collarPos: collarPos, capPos: capPos, capNor: capNor,
       eaveLine: eaveLine, corners: corners, top: top, fitted: M.fitted, model: M,
     };
@@ -1061,6 +1081,645 @@
   H3._straightenRing = straightenRing;
   H3._ringGap = ringGap;
 
+  function getActiveGeo3dRuntime() {
+    if (H3 && typeof H3.getGeo3dRuntime === 'function') {
+      var rt = H3.getGeo3dRuntime();
+      if (rt) return rt;
+    }
+    return (typeof window !== 'undefined' && window.__OPEN_ESTATE_GEO3D_RUNTIME__) ? window.__OPEN_ESTATE_GEO3D_RUNTIME__ : null;
+  }
+
+  /** Adaptive shadow-map resolution: delegates to a registered external 3D runtime budget when
+   *  available, otherwise selects 2048 on mobile/touch/constrained GPUs and 4096 on desktop GPUs. */
+  function resolveShadowMapSize(capabilities, win, nav) {
+    var w = win || (typeof window !== 'undefined' ? window : null);
+    var n = nav || (typeof navigator !== 'undefined' ? navigator : null);
+    var maxTex = (capabilities && isNum(capabilities.maxTextureSize) && capabilities.maxTextureSize > 0)
+      ? capabilities.maxTextureSize : 4096;
+    var ua = (n && typeof n.userAgent === 'string') ? n.userAgent : '';
+    var isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+    var isIosWebKit = /iPhone|iPad|iPod/i.test(ua);
+    var isCoarse = Boolean(w && typeof w.matchMedia === 'function' && w.matchMedia('(pointer: coarse)').matches);
+    var minDim = w ? Math.min(w.innerWidth || 9999, (w.screen && w.screen.width) || 9999) : 9999;
+    var touchCompact = Boolean(n && (n.maxTouchPoints || 0) > 1 && minDim <= 1024);
+    var lowMem = Boolean(n && isNum(n.deviceMemory) && n.deviceMemory <= 4);
+    var highDprCompact = Boolean(w && (w.devicePixelRatio || 1) >= 2.5 && (w.innerWidth || 9999) <= 900);
+    var isMobile = isMobileUa || isCoarse || touchCompact || lowMem || highDprCompact;
+    var rt = getActiveGeo3dRuntime();
+    if (rt && typeof rt.resolveShadowBudget === 'function') {
+      try {
+        var budget = rt.resolveShadowBudget({
+          isMobile: isMobile,
+          isIosWebKit: isIosWebKit,
+          devicePixelRatio: (w && isNum(w.devicePixelRatio)) ? w.devicePixelRatio : 1,
+          gpuTier: isMobile ? 'low' : (maxTex >= 4096 ? 'high' : 'auto'),
+        });
+        if (budget && isNum(budget.shadowMapSize)) {
+          return Math.max(512, Math.min(budget.shadowMapSize, maxTex));
+        }
+      } catch (e) {}
+    }
+    var target = isMobile ? 2048 : 4096;
+    return Math.max(512, Math.min(target, maxTex));
+  }
+
+  /** Packs the 0.5 m `fluxGrid` into a facet-tagged RGBA `Uint8Array` for GPU fragment sampling:
+   *  R = normalized irradiance (0..255), G = valid roof mask (255 valid, 0 border dilation),
+   *  B = facet tag ((facetId + 1) & 255) to keep ridge/valley boundaries razor-sharp, A = 255. */
+  function buildSolarFluxTextureData(fg) {
+    if (!fg || !Array.isArray(fg.norm255) || !(fg.w > 0) || !(fg.h > 0) || !(fg.step > 0)) return null;
+    var w = Math.floor(fg.w), h = Math.floor(fg.h), arr = fg.norm255;
+    if (arr.length < w * h) return null;
+    var facets = (Array.isArray(fg.facetIds) && fg.facetIds.length >= w * h) ? fg.facetIds : null;
+    var rgba = new Uint8Array(w * h * 4);
+    var validVal = function (ix, iy) {
+      if (ix < 0 || iy < 0 || ix >= w || iy >= h) return -1;
+      var idx = iy * w + ix;
+      if (facets) {
+        if (!isNum(facets[idx]) || facets[idx] < 0) return -1;
+        var vf = arr[idx];
+        return isNum(vf) && vf >= 0 ? Math.min(255, Math.max(0, Math.round(vf))) : -1;
+      }
+      var v = arr[idx];
+      return isNum(v) && v > 0 ? Math.min(255, Math.max(1, Math.round(v))) : -1;
+    };
+    var validCount = 0;
+    for (var iy = 0; iy < h; iy++) {
+      for (var ix = 0; ix < w; ix++) {
+        var idx = iy * w + ix, o = idx * 4;
+        var v0 = validVal(ix, iy);
+        if (v0 >= 0) {
+          rgba[o] = v0;
+          rgba[o + 1] = 255;
+          rgba[o + 2] = facets ? ((Math.floor(facets[idx]) + 1) & 255) : 1;
+          rgba[o + 3] = 255;
+          validCount++;
+        } else {
+          // Nearest-valid 5x5 dilation eliminates dark bleeding along eaves & roof edges.
+          var bestD2 = 999, sum = 0, cnt = 0, bestFacet = 0;
+          for (var dj = -2; dj <= 2; dj++) {
+            for (var di = -2; di <= 2; di++) {
+              if (!di && !dj) continue;
+              var vn = validVal(ix + di, iy + dj);
+              if (vn < 0) continue;
+              var d2 = di * di + dj * dj;
+              if (d2 < bestD2) {
+                bestD2 = d2; sum = vn; cnt = 1;
+                bestFacet = facets ? ((Math.floor(facets[(iy + dj) * w + (ix + di)]) + 1) & 255) : 1;
+              } else if (d2 === bestD2) {
+                sum += vn; cnt++;
+              }
+            }
+          }
+          rgba[o] = cnt > 0 ? Math.min(255, Math.max(0, Math.round(sum / cnt))) : 140;
+          rgba[o + 1] = 0;
+          rgba[o + 2] = bestFacet;
+          rgba[o + 3] = 255;
+        }
+      }
+    }
+    return { data: rgba, width: w, height: h, validCount: validCount };
+  }
+
+  /* ---------------------------------------------------------------- architectural PBR textures + PMREM sky IBL */
+  var MATERIAL_MODES = ['pbr', 'photo', 'clay', 'solar'];
+  var ROOF_PRESETS = ['shingle', 'clay', 'metal'];
+  var WALL_PRESETS = ['stucco', 'siding', 'brick'];
+
+  function normalizeMaterialMode(raw) {
+    var m = String(raw || '').trim().toLowerCase();
+    return MATERIAL_MODES.indexOf(m) >= 0 ? m : 'pbr';
+  }
+
+  function makeCanvasPair(w, h) {
+    try {
+      var cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      var ctx = cv.getContext && cv.getContext('2d');
+      if (!ctx || !ctx.fillRect) return null;
+      return { cv: cv, ctx: ctx };
+    } catch (e) { return null; }
+  }
+
+  function configureRepeatTex(THREE, cv, isColor, aniso) {
+    var tex = new THREE.CanvasTexture(cv);
+    if (THREE.RepeatWrapping != null) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    if (isColor && THREE.SRGBColorSpace != null) tex.colorSpace = THREE.SRGBColorSpace;
+    else if (!isColor && THREE.NoColorSpace != null) tex.colorSpace = THREE.NoColorSpace;
+    if (aniso && isNum(aniso)) tex.anisotropy = Math.min(8, Math.max(1, aniso));
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function pbrHash(a, b) {
+    var s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  }
+
+  /** Procedural architectural roof PBR maps: 'shingle' (composite charcoal), 'clay' (terracotta barrel tile),
+   *  or 'metal' (standing-seam matte zinc). Zero external downloads, cleanly disposable. */
+  function makePbrRoofMaps(THREE, preset, aniso) {
+    var kind = ROOF_PRESETS.indexOf(preset) >= 0 ? preset : 'shingle';
+    var S = 256;
+    var diff = makeCanvasPair(S, S), bump = makeCanvasPair(S, S), rough = makeCanvasPair(S, S);
+    if (!diff || !bump || !rough) return null;
+    var dc = diff.ctx, bc = bump.ctx, rc = rough.ctx;
+    if (kind === 'clay') {
+      dc.fillStyle = '#a4543c'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#707070'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#d4d4d4'; rc.fillRect(0, 0, S, S);
+      var rowsC = 8, colsC = 12, rhC = S / rowsC, cwC = S / colsC;
+      for (var ry = 0; ry < rowsC; ry++) {
+        for (var cx = 0; cx < colsC; cx++) {
+          var hC = pbrHash(cx + 3, ry + 7), x0 = cx * cwC, y0 = ry * rhC;
+          var rTone = Math.round(156 + hC * 34), gTone = Math.round(78 + hC * 24), bTone = Math.round(54 + hC * 18);
+          var grC = dc.createLinearGradient(x0, y0, x0 + cwC, y0);
+          grC.addColorStop(0, 'rgb(' + Math.round(rTone * 0.72) + ',' + Math.round(gTone * 0.7) + ',' + Math.round(bTone * 0.7) + ')');
+          grC.addColorStop(0.45, 'rgb(' + rTone + ',' + gTone + ',' + bTone + ')');
+          grC.addColorStop(0.72, 'rgb(' + Math.min(220, Math.round(rTone * 1.12)) + ',' + Math.min(180, Math.round(gTone * 1.1)) + ',' + Math.min(150, Math.round(bTone * 1.08)) + ')');
+          grC.addColorStop(1, 'rgb(' + Math.round(rTone * 0.65) + ',' + Math.round(gTone * 0.63) + ',' + Math.round(bTone * 0.63) + ')');
+          dc.fillStyle = grC; dc.fillRect(x0, y0, cwC, rhC);
+          dc.fillStyle = 'rgba(34,16,10,0.34)'; dc.fillRect(x0, y0 + rhC - 3, cwC, 3);
+          var bgC = bc.createLinearGradient(x0, y0, x0 + cwC, y0);
+          bgC.addColorStop(0, '#383838'); bgC.addColorStop(0.5, '#e8e8e8'); bgC.addColorStop(1, '#303030');
+          bc.fillStyle = bgC; bc.fillRect(x0, y0, cwC, rhC - 2);
+          bc.fillStyle = '#181818'; bc.fillRect(x0, y0 + rhC - 2, cwC, 2);
+          var rvC = Math.round(196 + hC * 28);
+          rc.fillStyle = 'rgb(' + rvC + ',' + rvC + ',' + rvC + ')'; rc.fillRect(x0, y0, cwC, rhC);
+        }
+      }
+    } else if (kind === 'metal') {
+      dc.fillStyle = '#475569'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#707070'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#686868'; rc.fillRect(0, 0, S, S);
+      var pans = 6, pw = S / pans;
+      for (var pi = 0; pi < pans; pi++) {
+        var px0 = pi * pw, hm = pbrHash(pi + 1, 11);
+        var baseV = Math.round(68 + hm * 16);
+        var gm = dc.createLinearGradient(px0, 0, px0 + pw, 0);
+        gm.addColorStop(0, 'rgb(' + (baseV - 14) + ',' + (baseV - 4) + ',' + (baseV + 10) + ')');
+        gm.addColorStop(0.14, 'rgb(' + (baseV + 10) + ',' + (baseV + 20) + ',' + (baseV + 34) + ')');
+        gm.addColorStop(0.88, 'rgb(' + baseV + ',' + (baseV + 10) + ',' + (baseV + 24) + ')');
+        gm.addColorStop(1, 'rgb(' + (baseV - 20) + ',' + (baseV - 10) + ',' + (baseV + 2) + ')');
+        dc.fillStyle = gm; dc.fillRect(px0, 0, pw, S);
+        dc.fillStyle = 'rgba(203,213,225,0.28)'; dc.fillRect(px0 + 1, 0, 2, S);
+        dc.fillStyle = 'rgba(15,23,42,0.52)'; dc.fillRect(px0 + 3, 0, 2, S);
+        bc.fillStyle = '#f2f2f2'; bc.fillRect(px0, 0, 4, S);
+        bc.fillStyle = '#383838'; bc.fillRect(px0 + 4, 0, 2, S);
+        var rvm = Math.round(88 + hm * 24);
+        rc.fillStyle = 'rgb(' + rvm + ',' + rvm + ',' + rvm + ')'; rc.fillRect(px0, 0, pw, S);
+      }
+    } else {
+      // Architectural dimensional composite shingle tabs
+      dc.fillStyle = '#474c54'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#606060'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#dcdcdc'; rc.fillRect(0, 0, S, S);
+      var rowsS = 10, colsS = 8, rhS = S / rowsS, cwS = S / colsS;
+      for (var sy = 0; sy < rowsS; sy++) {
+        var offS = (sy % 2) * (cwS * 0.5);
+        for (var sx = -1; sx <= colsS; sx++) {
+          var hs = pbrHash(sx * 1.7 + 5, sy * 2.3 + 9);
+          var xS = sx * cwS + offS, yS = sy * rhS;
+          var shade = Math.round(62 + hs * 32);
+          dc.fillStyle = 'rgb(' + shade + ',' + (shade + 3) + ',' + (shade + 8) + ')';
+          dc.fillRect(xS, yS, cwS - 1, rhS - 2);
+          dc.fillStyle = 'rgba(15,23,42,0.42)';
+          dc.fillRect(xS, yS + rhS - 3, cwS, 3);
+          dc.fillStyle = 'rgba(226,232,240,0.08)';
+          dc.fillRect(xS, yS, cwS - 1, 2);
+          bc.fillStyle = hs > 0.5 ? '#c6c6c6' : '#969696';
+          bc.fillRect(xS, yS, cwS - 1, rhS - 3);
+          bc.fillStyle = '#1e1e1e';
+          bc.fillRect(xS, yS + rhS - 3, cwS, 3);
+          var rvS = Math.round(212 + hs * 32);
+          rc.fillStyle = 'rgb(' + rvS + ',' + rvS + ',' + rvS + ')';
+          rc.fillRect(xS, yS, cwS, rhS);
+        }
+      }
+    }
+    return {
+      preset: kind,
+      map: configureRepeatTex(THREE, diff.cv, true, aniso),
+      bumpMap: configureRepeatTex(THREE, bump.cv, false, aniso),
+      roughnessMap: configureRepeatTex(THREE, rough.cv, false, aniso),
+      metalness: kind === 'metal' ? 0.56 : 0.04,
+      roughness: kind === 'metal' ? 0.42 : kind === 'clay' ? 0.84 : 0.9,
+      bumpScale: kind === 'clay' ? 0.055 : kind === 'metal' ? 0.032 : 0.04,
+      dispose: function () { this.map.dispose(); this.bumpMap.dispose(); this.roughnessMap.dispose(); },
+    };
+  }
+
+  /** Procedural architectural facade maps: 'stucco', 'siding', or 'brick', with optional
+   *  double-pane sky-reflecting architectural window bays (low roughness in glass panes). */
+  function makePbrWallMaps(THREE, preset, includeWindows, aniso) {
+    var kind = WALL_PRESETS.indexOf(preset) >= 0 ? preset : 'stucco';
+    var S = 512;
+    var diff = makeCanvasPair(S, S), bump = makeCanvasPair(S, S), rough = makeCanvasPair(S, S);
+    if (!diff || !bump || !rough) return null;
+    var dc = diff.ctx, bc = bump.ctx, rc = rough.ctx;
+    if (kind === 'brick') {
+      dc.fillStyle = '#c8bfb2'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#383838'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#e0e0e0'; rc.fillRect(0, 0, S, S);
+      var rowsB = 24, colsB = 12, rhB = S / rowsB, cwB = S / colsB;
+      for (var by = 0; by < rowsB; by++) {
+        var offB = (by % 2) * (cwB * 0.5);
+        for (var bx = -1; bx <= colsB; bx++) {
+          var hb = pbrHash(bx + 13, by + 29);
+          var xB = bx * cwB + offB, yB = by * rhB;
+          dc.fillStyle = 'rgb(' + Math.round(148 + hb * 36) + ',' + Math.round(78 + hb * 24) + ',' + Math.round(62 + hb * 18) + ')';
+          dc.fillRect(xB + 2, yB + 2, cwB - 3, rhB - 3);
+          bc.fillStyle = '#c8c8c8';
+          bc.fillRect(xB + 2, yB + 2, cwB - 3, rhB - 3);
+        }
+      }
+    } else if (kind === 'siding') {
+      dc.fillStyle = '#e5e0d5'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#909090'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#cfcfcf'; rc.fillRect(0, 0, S, S);
+      var planks = 18, ph = S / planks;
+      for (var pl = 0; pl < planks; pl++) {
+        var yP = pl * ph, hp = pbrHash(pl, 5);
+        var tv = Math.round(220 + hp * 16);
+        var gp = dc.createLinearGradient(0, yP, 0, yP + ph);
+        gp.addColorStop(0, 'rgb(' + (tv + 6) + ',' + (tv + 3) + ',' + (tv - 4) + ')');
+        gp.addColorStop(0.84, 'rgb(' + (tv - 6) + ',' + (tv - 8) + ',' + (tv - 14) + ')');
+        gp.addColorStop(1, 'rgb(' + (tv - 36) + ',' + (tv - 38) + ',' + (tv - 42) + ')');
+        dc.fillStyle = gp; dc.fillRect(0, yP, S, ph);
+        var bp = bc.createLinearGradient(0, yP, 0, yP + ph);
+        bp.addColorStop(0, '#5a5a5a'); bp.addColorStop(0.85, '#dcdcdc'); bp.addColorStop(1, '#222222');
+        bc.fillStyle = bp; bc.fillRect(0, yP, S, ph);
+      }
+    } else {
+      // Fine-troweled architectural warm stucco
+      dc.fillStyle = '#ede7dc'; dc.fillRect(0, 0, S, S);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, S, S);
+      rc.fillStyle = '#e4e4e4'; rc.fillRect(0, 0, S, S);
+      for (var gi = 0; gi < 420; gi++) {
+        var gx = Math.floor(pbrHash(gi, 1) * S), gy = Math.floor(pbrHash(gi, 2) * S);
+        var gw = 10 + Math.floor(pbrHash(gi, 3) * 26), gh = 8 + Math.floor(pbrHash(gi, 4) * 20);
+        var delta = (pbrHash(gi, 5) - 0.5) * 14;
+        dc.fillStyle = 'rgba(' + Math.round(224 + delta) + ',' + Math.round(216 + delta) + ',' + Math.round(202 + delta) + ',0.32)';
+        dc.fillRect(gx, gy, gw, gh);
+        var bv = Math.round(128 + delta * 2.2);
+        bc.fillStyle = 'rgb(' + bv + ',' + bv + ',' + bv + ')';
+        bc.fillRect(gx, gy, gw, gh);
+      }
+    }
+    // Concrete foundation plinth at bottom (canvas bottom = v = 0) & soffit shadow at top
+    dc.fillStyle = 'rgba(120,126,134,0.68)'; dc.fillRect(0, S - 46, S, 46);
+    dc.fillStyle = 'rgba(15,23,42,0.18)'; dc.fillRect(0, 0, S, 24);
+    rc.fillStyle = '#ededed'; rc.fillRect(0, S - 46, S, 46);
+    if (includeWindows) {
+      // Two rhythmic double-pane reflective architectural window bays per 4.2 m storey tile
+      var winXs = [72, 304], winW = 136, winY = 128, winH = 224;
+      for (var wi = 0; wi < winXs.length; wi++) {
+        var wx = winXs[wi];
+        // Outer architectural casing & deep reveal shadow
+        dc.fillStyle = '#f8fafc'; dc.fillRect(wx - 10, winY - 10, winW + 20, winH + 20);
+        dc.fillStyle = 'rgba(15,23,42,0.28)'; dc.fillRect(wx - 10, winY + winH + 10, winW + 20, 8);
+        dc.fillStyle = '#e2e8f0'; dc.fillRect(wx - 14, winY + winH + 4, winW + 28, 10);
+        // Double-pane tinted sky-reflecting glass
+        var gGlass = dc.createLinearGradient(wx, winY, wx + winW, winY + winH);
+        gGlass.addColorStop(0, '#33597a');
+        gGlass.addColorStop(0.38, '#4a7a9e');
+        gGlass.addColorStop(0.52, '#243c54');
+        gGlass.addColorStop(1, '#152538');
+        dc.fillStyle = gGlass; dc.fillRect(wx, winY, winW, winH);
+        // Subtle sky sheen diagonal band
+        dc.fillStyle = 'rgba(224,242,254,0.18)';
+        dc.beginPath(); dc.moveTo(wx + 8, winY + 8); dc.lineTo(wx + winW * 0.62, winY + 8);
+        dc.lineTo(wx + 8, winY + winH * 0.56); dc.closePath(); dc.fill();
+        // Crisp center mullion & transom bar
+        dc.fillStyle = '#f1f5f9';
+        dc.fillRect(wx + winW / 2 - 4, winY, 8, winH);
+        dc.fillRect(wx, winY + winH * 0.48 - 3, winW, 6);
+        // Low roughness inside glass panes so PMREM sky reflects crisply, matte on mullions/wall
+        rc.fillStyle = '#141414'; rc.fillRect(wx, winY, winW, winH);
+        rc.fillStyle = '#cccccc';
+        rc.fillRect(wx + winW / 2 - 4, winY, 8, winH);
+        rc.fillRect(wx, winY + winH * 0.48 - 3, winW, 6);
+        // Recessed bump depth for window frame & glass
+        bc.fillStyle = '#f0f0f0'; bc.fillRect(wx - 10, winY - 10, winW + 20, winH + 20);
+        bc.fillStyle = '#202020'; bc.fillRect(wx, winY, winW, winH);
+      }
+    }
+    return {
+      preset: kind,
+      map: configureRepeatTex(THREE, diff.cv, true, aniso),
+      bumpMap: configureRepeatTex(THREE, bump.cv, false, aniso),
+      roughnessMap: configureRepeatTex(THREE, rough.cv, false, aniso),
+      bumpScale: kind === 'brick' ? 0.038 : kind === 'siding' ? 0.032 : 0.02,
+      dispose: function () { this.map.dispose(); this.bumpMap.dispose(); this.roughnessMap.dispose(); },
+    };
+  }
+
+  /** Generates a lightweight procedural sky-to-ground PMREM environment map for crisp window &
+   *  standing-seam reflections without any external HDR download. */
+  function makeSkyPmremEnv(THREE, renderer) {
+    if (!renderer || typeof THREE.PMREMGenerator !== 'function') return null;
+    try {
+      var pmrem = new THREE.PMREMGenerator(renderer);
+      if (typeof pmrem.compileEquirectangularShader === 'function') pmrem.compileEquirectangularShader();
+      var envScene = new THREE.Scene();
+      var dome = new THREE.Mesh(
+        new THREE.SphereGeometry(20, 24, 14),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.BackSide })
+      );
+      var pos = dome.geometry.getAttribute('position');
+      var cols = new Float32Array(pos.count * 3);
+      for (var i = 0; i < pos.count; i++) {
+        var ny = clamp(pos.getY(i) / 20, -1, 1);
+        var r, g, b;
+        if (ny >= 0) {
+          var t = Math.pow(ny, 0.65);
+          r = 0.88 * (1 - t) + 0.42 * t;
+          g = 0.93 * (1 - t) + 0.68 * t;
+          b = 0.98 * (1 - t) + 0.96 * t;
+        } else {
+          var tg = Math.min(1, -ny * 1.4);
+          r = 0.72 * (1 - tg) + 0.46 * tg;
+          g = 0.74 * (1 - tg) + 0.48 * tg;
+          b = 0.70 * (1 - tg) + 0.44 * tg;
+        }
+        cols[i * 3] = r; cols[i * 3 + 1] = g; cols[i * 3 + 2] = b;
+      }
+      dome.geometry.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      dome.material.vertexColors = true;
+      envScene.add(dome);
+      var sunSpot = new THREE.Mesh(
+        new THREE.SphereGeometry(2.2, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfff8e7 })
+      );
+      sunSpot.position.set(10, 12, -8);
+      envScene.add(sunSpot);
+      var rt = pmrem.fromScene(envScene, 0.03);
+      dome.geometry.dispose(); dome.material.dispose();
+      sunSpot.geometry.dispose(); sunSpot.material.dispose();
+      pmrem.dispose();
+      return {
+        texture: rt.texture,
+        dispose: function () { try { rt.dispose(); } catch (e) {} },
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function inferArchitecturalPbrPresets(scene, rep) {
+    var sb = scene && scene.subject;
+    var stateCode = String((rep && rep.geo && rep.geo.state) || '').toUpperCase();
+    var roof = 'shingle', wall = 'stucco';
+    if (sb && (sb.roofShape === 'flat' || (isNum(sb.pitchDeg) && sb.pitchDeg < 10))) {
+      roof = 'metal';
+      wall = 'stucco';
+    } else if (/^(CA|AZ|NV|NM|FL)$/.test(stateCode)) {
+      roof = (sb && sb.roofShape === 'hip') ? 'clay' : 'shingle';
+      wall = 'stucco';
+    } else if (/^(MA|NY|PA|IL|OH|MI|VA|MD|DC|NJ)$/.test(stateCode)) {
+      roof = 'shingle';
+      wall = (rep && rep.facts && isNum(rep.facts.yearBuilt) && rep.facts.yearBuilt < 1965) ? 'brick' : 'siding';
+    } else {
+      roof = 'shingle';
+      wall = 'siding';
+    }
+    return { roof: roof, wall: wall };
+  }
+
+  /* ---------------------------------------------------------------- 60-350 m neighborhood ring config */
+  var NEIGHBORHOOD_MIN_RADIUS_M = 60;
+  var NEIGHBORHOOD_MAX_RADIUS_M = 350;
+
+  function safeGatewayUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    var t = raw.trim();
+    if (!t || t.length > 512) return '';
+    if (!/^(https?:\/\/|\/(?!\/))[^\s"'<>`\\]+$/.test(t)) return '';
+    return t;
+  }
+
+  function resolveNeighborhoodConfig(rep, overrideCfg) {
+    var ov = overrideCfg || {};
+    var metaElev = (rep && rep.meta && rep.meta.elevation) || {};
+    var metaNb = (rep && rep.meta && rep.meta.neighborhood) || {};
+    var winElev = (typeof window !== 'undefined' && typeof window.__GEO3D_ELEVATION_URL__ === 'string') ? window.__GEO3D_ELEVATION_URL__ : '';
+    var winCity = (typeof window !== 'undefined' && typeof window.__GEO3D_CITY_TILE_URL__ === 'string') ? window.__GEO3D_CITY_TILE_URL__ : '';
+    var rawElev = safeGatewayUrl(ov.elevationUrlTemplate || winElev || metaNb.elevationUrlTemplate || (metaElev.isHighRes ? metaElev.tileUrl : ''));
+    var rawCity = safeGatewayUrl(ov.cityTileUrlTemplate || winCity || metaNb.cityTileUrlTemplate || '');
+    var normalizeTpl = function (u, suffix) {
+      if (!u) return '';
+      if (/\{z\}/.test(u) && /\{x\}/.test(u) && /\{y\}/.test(u)) return u;
+      return u.replace(/\/+$/, '') + suffix;
+    };
+    var elevUrl = normalizeTpl(rawElev, /\/v1\/map\/elevation/i.test(rawElev) ? '/{z}/{x}/{y}?fmt=webp' : '/{z}/{x}/{y}.webp');
+    var cityUrl = normalizeTpl(rawCity, '/{z}/{x}/{y}');
+    var innerExcludeRadiusM = clamp(isNum(ov.innerExcludeRadiusM) ? ov.innerExcludeRadiusM : (isNum(metaNb.excludeRadiusM) ? metaNb.excludeRadiusM : NEIGHBORHOOD_MIN_RADIUS_M), 30, 140);
+    var outerRadiusM = clamp(isNum(ov.outerRadiusM) ? ov.outerRadiusM : (isNum(metaNb.outerRadiusM) ? metaNb.outerRadiusM : NEIGHBORHOOD_MAX_RADIUS_M), innerExcludeRadiusM + 40, NEIGHBORHOOD_MAX_RADIUS_M);
+    var enabled = Boolean(cityUrl || /\/v1\/map\/elevation|mapterhorn/i.test(elevUrl));
+    return {
+      enabled: enabled,
+      elevationUrlTemplate: elevUrl,
+      cityTileUrlTemplate: cityUrl,
+      innerExcludeRadiusM: innerExcludeRadiusM,
+      outerRadiusM: outerRadiusM,
+      token: typeof ov.token === 'string' && ov.token.trim() ? ov.token.trim() : null,
+      headers: ov.headers && typeof ov.headers === 'object' ? ov.headers : null,
+    };
+  }
+
+  /* ---------------------------------------------------------------- in-memory glTF 2.0 (.glb) parser & runtime bridge */
+  var GLB_MAGIC_LE = 0x46546c67; // "glTF"
+  var GLB_CHUNK_JSON_LE = 0x4e4f534a; // "JSON"
+  var GLB_CHUNK_BIN_LE = 0x004e4942; // "BIN\0"
+  var GLTF_LOADER_URLS = [
+    'https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/loaders/GLTFLoader.js/+esm',
+  ];
+  var gltfLoaderClassPromise = null;
+
+  function isValidGlbBinary(bufInput) {
+    var bytes = bufInput instanceof Uint8Array ? bufInput : new Uint8Array(bufInput);
+    if (bytes.byteLength < 20) return false;
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return dv.getUint32(0, true) === GLB_MAGIC_LE &&
+      dv.getUint32(4, true) === 2 &&
+      dv.getUint32(8, true) <= bytes.byteLength &&
+      dv.getUint32(16, true) === GLB_CHUNK_JSON_LE;
+  }
+
+  /** Self-contained glTF 2.0 binary `.glb` -> THREE.Group parser (zero Blob URLs, zero CDN deps).
+   *  Used automatically when GLTFLoader is unavailable or offline. */
+  function parseGlbToThreeGroup(THREE, glbInput) {
+    var bytes = glbInput instanceof Uint8Array ? glbInput : new Uint8Array(glbInput);
+    if (!isValidGlbBinary(bytes)) throw new Error('Invalid GLB binary');
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var totalLen = dv.getUint32(8, true);
+    var off = 12, jsonObj = null, binSlice = null;
+    while (off + 8 <= totalLen) {
+      var chunkLen = dv.getUint32(off, true), chunkType = dv.getUint32(off + 4, true);
+      off += 8;
+      if (off + chunkLen > bytes.byteLength) break;
+      if (chunkType === GLB_CHUNK_JSON_LE) {
+        var jsonStr = new TextDecoder('utf-8').decode(bytes.subarray(off, off + chunkLen));
+        jsonObj = JSON.parse(jsonStr);
+      } else if (chunkType === GLB_CHUNK_BIN_LE) {
+        binSlice = bytes.subarray(off, off + chunkLen);
+      }
+      off += chunkLen;
+    }
+    if (!jsonObj) throw new Error('GLB missing JSON chunk');
+    var readAccessor = function (accIdx) {
+      var acc = (jsonObj.accessors || [])[accIdx];
+      if (!acc || acc.bufferView == null || !binSlice) return null;
+      var bv = (jsonObj.bufferViews || [])[acc.bufferView];
+      if (!bv) return null;
+      var itemSize = acc.type === 'VEC3' ? 3 : acc.type === 'VEC2' ? 2 : acc.type === 'VEC4' ? 4 : 1;
+      var byteOff = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+      var count = acc.count * itemSize;
+      var absOff = binSlice.byteOffset + byteOff;
+      if (acc.componentType === 5126) return { arr: new Float32Array(binSlice.buffer.slice(absOff, absOff + count * 4)), itemSize: itemSize };
+      if (acc.componentType === 5125) return { arr: new Uint32Array(binSlice.buffer.slice(absOff, absOff + count * 4)), itemSize: itemSize };
+      if (acc.componentType === 5123) return { arr: new Uint16Array(binSlice.buffer.slice(absOff, absOff + count * 2)), itemSize: itemSize };
+      return null;
+    };
+    var materials = (jsonObj.materials || []).map(function (m) {
+      var pbr = (m && m.pbrMetallicRoughness) || {};
+      var bc = Array.isArray(pbr.baseColorFactor) ? pbr.baseColorFactor : [0.85, 0.85, 0.85, 1];
+      var mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(bc[0], bc[1], bc[2]),
+        roughness: isNum(pbr.roughnessFactor) ? pbr.roughnessFactor : 0.85,
+        metalness: isNum(pbr.metallicFactor) ? pbr.metallicFactor : 0.05,
+        side: m && m.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+      });
+      if (bc[3] < 0.99) { mat.transparent = true; mat.opacity = bc[3]; }
+      mat.name = (m && m.name) || '';
+      return mat;
+    });
+    var buildNode = function (nodeIdx) {
+      var nd = (jsonObj.nodes || [])[nodeIdx] || {};
+      var obj = new THREE.Group();
+      obj.name = nd.name || ('node_' + nodeIdx);
+      if (Array.isArray(nd.translation) && nd.translation.length === 3) obj.position.set(nd.translation[0], nd.translation[1], nd.translation[2]);
+      if (Array.isArray(nd.scale) && nd.scale.length === 3) obj.scale.set(nd.scale[0], nd.scale[1], nd.scale[2]);
+      if (Array.isArray(nd.rotation) && nd.rotation.length === 4 && obj.quaternion && obj.quaternion.set) {
+        obj.quaternion.set(nd.rotation[0], nd.rotation[1], nd.rotation[2], nd.rotation[3]);
+      }
+      if (nd.mesh != null && jsonObj.meshes && jsonObj.meshes[nd.mesh]) {
+        var meshDef = jsonObj.meshes[nd.mesh];
+        (meshDef.primitives || []).forEach(function (prim) {
+          var posA = prim.attributes && prim.attributes.POSITION != null ? readAccessor(prim.attributes.POSITION) : null;
+          if (!posA) return;
+          var g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(posA.arr, 3));
+          var norA = prim.attributes.NORMAL != null ? readAccessor(prim.attributes.NORMAL) : null;
+          if (norA) g.setAttribute('normal', new THREE.BufferAttribute(norA.arr, 3));
+          var uvA = prim.attributes.TEXCOORD_0 != null ? readAccessor(prim.attributes.TEXCOORD_0) : null;
+          if (uvA) g.setAttribute('uv', new THREE.BufferAttribute(uvA.arr, 2));
+          if (prim.indices != null) {
+            var idxA = readAccessor(prim.indices);
+            if (idxA) g.setIndex(new THREE.BufferAttribute(idxA.arr, 1));
+          }
+          if (!norA && typeof g.computeVertexNormals === 'function') g.computeVertexNormals();
+          var mat = (prim.material != null && materials[prim.material])
+            ? materials[prim.material].clone()
+            : new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.85, metalness: 0.04 });
+          var m = new THREE.Mesh(g, mat);
+          m.name = nd.name || meshDef.name || '';
+          m.castShadow = true; m.receiveShadow = true;
+          obj.add(m);
+        });
+      }
+      (nd.children || []).forEach(function (ci) { obj.add(buildNode(ci)); });
+      return obj;
+    };
+    var rootGroup = new THREE.Group();
+    rootGroup.name = 'glb_scene';
+    var scDef = (jsonObj.scenes && jsonObj.scenes[jsonObj.scene || 0]) || { nodes: (jsonObj.nodes || []).map(function (_, i) { return i; }) };
+    (scDef.nodes || []).forEach(function (ni) { rootGroup.add(buildNode(ni)); });
+    materials.forEach(function (m) { try { m.dispose(); } catch (e) {} });
+    return rootGroup;
+  }
+
+  function loadGltfLoaderClass(THREE) {
+    if (THREE && typeof THREE.GLTFLoader === 'function') return Promise.resolve(THREE.GLTFLoader);
+    if (typeof window !== 'undefined' && typeof window.GLTFLoader === 'function') return Promise.resolve(window.GLTFLoader);
+    if (gltfLoaderClassPromise) return gltfLoaderClassPromise;
+    gltfLoaderClassPromise = import(GLTF_LOADER_URLS[0]).then(function (mod) {
+      return (mod && (mod.GLTFLoader || mod.default)) || null;
+    }, function () {
+      return null;
+    });
+    return gltfLoaderClassPromise;
+  }
+
+  function parseGlbBufferDirect(THREE, glbArrayBuffer, explicitLoader) {
+    if (!isValidGlbBinary(glbArrayBuffer)) return Promise.reject(new Error('Buffer is not a valid glTF 2.0 .glb'));
+    var loader = explicitLoader || null;
+    if (loader && typeof loader.parse === 'function') {
+      return new Promise(function (resolve, reject) {
+        loader.parse(glbArrayBuffer, '', function (gltf) { resolve(gltf && gltf.scene ? gltf.scene : gltf); }, reject);
+      });
+    }
+    return loadGltfLoaderClass(THREE).then(function (Ctor) {
+      if (typeof Ctor === 'function') {
+        return new Promise(function (resolve, reject) {
+          try {
+            var inst = new Ctor();
+            inst.parse(glbArrayBuffer, '', function (gltf) { resolve(gltf && gltf.scene ? gltf.scene : gltf); }, function () {
+              try { resolve(parseGlbToThreeGroup(THREE, glbArrayBuffer)); } catch (e2) { reject(e2); }
+            });
+          } catch (e1) {
+            try { resolve(parseGlbToThreeGroup(THREE, glbArrayBuffer)); } catch (e2) { reject(e2); }
+          }
+        });
+      }
+      return parseGlbToThreeGroup(THREE, glbArrayBuffer);
+    });
+  }
+
+  /** Fetches an external `.glb` (or delegates authenticated encrypted envelopes to a registered
+   *  external 3D runtime) strictly in RAM with Bearer header only and zero Blob URLs. */
+  function loadAuthenticatedGlbModel(THREE, cfg) {
+    cfg = cfg || {};
+    var assetUrl = safeGatewayUrl(cfg.assetUrl || '');
+    if (!assetUrl) return Promise.reject(new Error('Valid assetUrl is required'));
+    if (/[?&](?:token|access_token|auth|authorization|jwt|bearer)=/i.test(assetUrl)) {
+      return Promise.reject(new Error('Authentication tokens must never be passed in URL query strings'));
+    }
+    var rt = getActiveGeo3dRuntime();
+    if (rt && typeof rt.loadAuthenticatedModel === 'function') {
+      return rt.loadAuthenticatedModel(THREE, cfg, parseGlbBufferDirect);
+    }
+    if (cfg.format === 'g3d' || /\.g3d(?:$|\?)/i.test(assetUrl)) {
+      return Promise.reject(new Error('Encrypted .g3d assets require a registered external 3D runtime'));
+    }
+    var fetchFn = typeof cfg.fetchImpl === 'function' ? cfg.fetchImpl : (typeof fetch === 'function' ? fetch : null);
+    if (!fetchFn) return Promise.reject(new Error('fetch unavailable'));
+    var headers = {};
+    if (typeof cfg.token === 'string' && cfg.token.trim()) {
+      headers.Authorization = 'Bearer ' + cfg.token.trim();
+    }
+    if (typeof cfg.deviceId === 'string' && cfg.deviceId.trim()) {
+      headers['X-Device-Id'] = cfg.deviceId.trim();
+    }
+    return fetchFn(assetUrl, {
+      method: 'GET',
+      headers: headers,
+      cache: 'no-store',
+      credentials: cfg.sameOrigin ? 'same-origin' : 'omit',
+      signal: cfg.signal,
+    }).then(function (resp) {
+      if (!resp || !resp.ok) throw new Error('Asset fetch failed (' + (resp ? resp.status : 'network') + ')');
+      return resp.arrayBuffer();
+    }).then(function (rawBuf) {
+      return parseGlbBufferDirect(THREE, rawBuf, cfg.gltfLoader).then(function (group) {
+        return { group: group, encrypted: false, keyId: null };
+      });
+    });
+  }
+
   /* ---------------------------------------------------------------- viewer */
   H3.createViewer = function (THREE, els, opts) {
     opts = opts || {};
@@ -1085,7 +1744,8 @@
     scene3.add(fill);
     var sun = new THREE.DirectionalLight(0xfff6e8, 3.0);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(4096, 4096);
+    var shadowSize = resolveShadowMapSize(renderer.capabilities, window, navigator);
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
     sun.shadow.camera.near = 20; sun.shadow.camera.far = 680;
     sun.shadow.camera.left = -78; sun.shadow.camera.right = 78; sun.shadow.camera.top = 78; sun.shadow.camera.bottom = -78;
     sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.038;
@@ -1095,12 +1755,35 @@
     scene3.add(root);
 
     var data = null, solarData = null, terr = terrainSampler(null), groups = {}, labels = [], pickables = [], disposables = [];
-    var layers = { aerial: true, roofphoto: false, solarflux: false, trees: true, neighbors: true, shadows: true, labels: true, lot: true, outlines: true };
+    var materialMode = normalizeMaterialMode(opts.materialMode || 'pbr');
+    var baseMaterialMode = (materialMode === 'photo' || materialMode === 'solar') ? 'pbr' : materialMode;
+    var pbrStyle = { roof: 'shingle', wall: 'stucco', userSet: false };
+    var pbrMaps = null, skyEnv = null;
+    var cutawayAmount = 0, cutawayPlane = typeof THREE.Plane === 'function' ? new THREE.Plane(new THREE.Vector3(0, -1, 0), 999) : null;
+    var externalGlbGroup = null, externalGlbMeta = null, externalCutawayCtrl = null, interiorGroup = null;
+    var nbConfig = null, nbGroup = null, nbDisposables = [], nbLoadSeq = 0, nbActive = false;
+    var layers = { aerial: true, roofphoto: materialMode === 'photo', solarflux: materialMode === 'solar', trees: true, neighbors: true, shadows: true, labels: true, lot: true, outlines: true };
     var aerial = null, aerialKey = '', aerialState = 'none';
     var sunMs = Date.now(), sunInfo = { altitude: 0.8, bearing: 180 };
     var cam = { b: 150, p: 58, r: 70, tx: 0, ty: 2, tz: 0 }, goal = { b: 150, p: 58, r: 70, tx: 0, ty: 2, tz: 0 }, home = null;
     var dirty = true, raf = 0, disposed = false, size = { w: 0, h: 0 }, userMoved = false, inView = true, orbitT0 = 0;
-    var mats = {}, horizonTex = null, contactTex = null;
+    var mats = {}, horizonTex = null, contactTex = null, solarFluxTex = null, solarFallbackTex = null;
+    var solarShaderSupported = typeof THREE.DataTexture === 'function' && typeof THREE.Vector2 === 'function' && typeof THREE.Vector3 === 'function';
+    if (solarShaderSupported) {
+      solarFallbackTex = new THREE.DataTexture(new Uint8Array([158, 255, 1, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+      solarFallbackTex.minFilter = THREE.NearestFilter;
+      solarFallbackTex.magFilter = THREE.NearestFilter;
+      solarFallbackTex.generateMipmaps = false;
+      solarFallbackTex.flipY = false;
+      solarFallbackTex.needsUpdate = true;
+    }
+    var solarUniforms = solarShaderSupported ? {
+      uSolarFluxMap: { value: solarFallbackTex },
+      uSolarOrigin: { value: new THREE.Vector2(0, 0) },
+      uSolarRotCS: { value: new THREE.Vector2(1, 0) },
+      uSolarGridInfo: { value: new THREE.Vector3(0.5, 1, 1) },
+      uSolarHasTex: { value: 0 },
+    } : null;
     var subject = null, homePts = [], treeSets = [], measure = 'none', mInfo = {}, hiMesh = null, hiKey = '';
     var ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
@@ -1228,21 +1911,135 @@
         sh.fragmentShader = 'varying float vInstAlpha;\n' + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.a *= vInstAlpha;');
       };
       ghost.customProgramCacheKey = function () { return 'h3d-tree-ghost'; };
+      var roofSolarFluxMat = std({ color: 0xffffff, vertexColors: true, roughness: 0.7, metalness: 0.06, side: dbl });
+      if (solarShaderSupported && solarUniforms) {
+        // Facet-aware GPU DataTexture fragment shader: samples the 0.5 m fluxGrid per fragment
+        // with smooth intra-facet filtering and razor-sharp ridge/valley facet boundaries,
+        // falling back cleanly to per-vertex colors whenever `uSolarHasTex < 0.5`.
+        roofSolarFluxMat.onBeforeCompile = function (sh) {
+          sh.uniforms.uSolarFluxMap = solarUniforms.uSolarFluxMap;
+          sh.uniforms.uSolarOrigin = solarUniforms.uSolarOrigin;
+          sh.uniforms.uSolarRotCS = solarUniforms.uSolarRotCS;
+          sh.uniforms.uSolarGridInfo = solarUniforms.uSolarGridInfo;
+          sh.uniforms.uSolarHasTex = solarUniforms.uSolarHasTex;
+          sh.vertexShader = 'varying vec2 vSolarLocalEN;\n' + sh.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\n\tvSolarLocalEN = vec2(position.x, -position.z);'
+          );
+          sh.fragmentShader =
+            'uniform sampler2D uSolarFluxMap;\n' +
+            'uniform vec2 uSolarOrigin;\n' +
+            'uniform vec2 uSolarRotCS;\n' +
+            'uniform vec3 uSolarGridInfo;\n' +
+            'uniform float uSolarHasTex;\n' +
+            'varying vec2 vSolarLocalEN;\n' +
+            'vec3 h3dSolarRamp(float t) {\n' +
+            '  float u = clamp(t, 0.0, 1.0) * 5.0;\n' +
+            '  vec3 c0 = vec3(0.149, 0.094, 0.329);\n' +
+            '  vec3 c1 = vec3(0.357, 0.129, 0.714);\n' +
+            '  vec3 c2 = vec3(0.745, 0.094, 0.365);\n' +
+            '  vec3 c3 = vec3(0.863, 0.149, 0.149);\n' +
+            '  vec3 c4 = vec3(0.961, 0.620, 0.043);\n' +
+            '  vec3 c5 = vec3(0.996, 0.941, 0.541);\n' +
+            '  if (u < 1.0) return mix(c0, c1, u);\n' +
+            '  if (u < 2.0) return mix(c1, c2, u - 1.0);\n' +
+            '  if (u < 3.0) return mix(c2, c3, u - 2.0);\n' +
+            '  if (u < 4.0) return mix(c3, c4, u - 3.0);\n' +
+            '  return mix(c4, c5, u - 4.0);\n' +
+            '}\n' +
+            'vec4 h3dSolarCell(vec2 cell, vec2 dims) {\n' +
+            '  vec2 uv = clamp((cell + 0.5) / dims, vec2(0.5) / dims, vec2(1.0) - vec2(0.5) / dims);\n' +
+            '  return texture2D(uSolarFluxMap, uv);\n' +
+            '}\n' +
+            sh.fragmentShader.replace(
+              '#include <color_fragment>',
+              '#include <color_fragment>\n' +
+              '\tif (uSolarHasTex > 0.5) {\n' +
+              '\t\tvec2 sD = vSolarLocalEN - uSolarOrigin;\n' +
+              '\t\tvec2 sG = vec2(sD.x * uSolarRotCS.x - sD.y * uSolarRotCS.y, sD.x * uSolarRotCS.y + sD.y * uSolarRotCS.x) / max(uSolarGridInfo.x, 0.0001);\n' +
+              '\t\tvec2 sDim = max(uSolarGridInfo.yz, vec2(1.0));\n' +
+              '\t\tvec4 sC = h3dSolarCell(floor(sG + 0.5), sDim);\n' +
+              '\t\tvec2 b0 = floor(sG);\n' +
+              '\t\tvec2 fr = clamp(sG - b0, 0.0, 1.0);\n' +
+              '\t\tvec4 t00 = h3dSolarCell(b0, sDim);\n' +
+              '\t\tvec4 t10 = h3dSolarCell(b0 + vec2(1.0, 0.0), sDim);\n' +
+              '\t\tvec4 t01 = h3dSolarCell(b0 + vec2(0.0, 1.0), sDim);\n' +
+              '\t\tvec4 t11 = h3dSolarCell(b0 + vec2(1.0, 1.0), sDim);\n' +
+              '\t\tfloat w00 = (1.0 - fr.x) * (1.0 - fr.y) * step(abs(t00.b - sC.b), 0.002) * max(1.0 - sC.g, t00.g);\n' +
+              '\t\tfloat w10 = fr.x * (1.0 - fr.y) * step(abs(t10.b - sC.b), 0.002) * max(1.0 - sC.g, t10.g);\n' +
+              '\t\tfloat w01 = (1.0 - fr.x) * fr.y * step(abs(t01.b - sC.b), 0.002) * max(1.0 - sC.g, t01.g);\n' +
+              '\t\tfloat w11 = fr.x * fr.y * step(abs(t11.b - sC.b), 0.002) * max(1.0 - sC.g, t11.g);\n' +
+              '\t\tfloat wSum = w00 + w10 + w01 + w11;\n' +
+              '\t\tfloat sFlux = wSum > 0.001 ? (t00.r * w00 + t10.r * w10 + t01.r * w01 + t11.r * w11) / wSum : sC.r;\n' +
+              '\t\tdiffuseColor.rgb = h3dSolarRamp(sFlux);\n' +
+              '\t}'
+            );
+        };
+        roofSolarFluxMat.customProgramCacheKey = function () { return 'h3d-solar-flux-tex-v1'; };
+      }
+      var aniso = renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function' ? renderer.capabilities.getMaxAnisotropy() : 1;
+      if (pbrMaps) {
+        if (pbrMaps.roof) pbrMaps.roof.dispose();
+        if (pbrMaps.wall) pbrMaps.wall.dispose();
+        if (pbrMaps.wallPlain) pbrMaps.wallPlain.dispose();
+        pbrMaps = null;
+      }
+      var roofMaps = makePbrRoofMaps(THREE, pbrStyle.roof, aniso);
+      var wallMaps = makePbrWallMaps(THREE, pbrStyle.wall, true, aniso);
+      var wallPlainMaps = makePbrWallMaps(THREE, pbrStyle.wall, false, aniso);
+      if (roofMaps || wallMaps || wallPlainMaps) {
+        pbrMaps = { roof: roofMaps, wall: wallMaps, wallPlain: wallPlainMaps };
+      }
+      if (!skyEnv) {
+        skyEnv = makeSkyPmremEnv(THREE, renderer);
+        if (skyEnv && skyEnv.texture) scene3.environment = skyEnv.texture;
+      }
+      var roofPbrSubj = roofMaps ? std({
+        color: 0xffffff, map: roofMaps.map, bumpMap: roofMaps.bumpMap, bumpScale: roofMaps.bumpScale,
+        roughnessMap: roofMaps.roughnessMap, roughness: roofMaps.roughness, metalness: roofMaps.metalness,
+        envMapIntensity: roofMaps.preset === 'metal' ? 0.95 : 0.45, side: dbl,
+      }) : std({ color: 0x4b5563, roughness: 0.86, metalness: 0.06, side: dbl });
+      var roofPbrAcc = roofMaps ? std({
+        color: 0xd8d2e2, map: roofMaps.map, bumpMap: roofMaps.bumpMap, bumpScale: roofMaps.bumpScale * 0.85,
+        roughnessMap: roofMaps.roughnessMap, roughness: roofMaps.roughness, metalness: roofMaps.metalness,
+        envMapIntensity: 0.35, side: dbl,
+      }) : std({ color: 0x9489a8, roughness: 0.88, side: dbl });
+      var wallPbrSubj = wallMaps ? std({
+        color: 0xffffff, map: wallMaps.map, bumpMap: wallMaps.bumpMap, bumpScale: wallMaps.bumpScale,
+        roughnessMap: wallMaps.roughnessMap, roughness: 0.92, metalness: 0.08,
+        envMapIntensity: 1.05, vertexColors: true, side: dbl,
+      }) : std({ color: 0xf4eee2, roughness: 0.88, vertexColors: true, side: dbl });
+      var wallPbrAcc = wallPlainMaps ? std({
+        color: 0xf4f0f8, map: wallPlainMaps.map, bumpMap: wallPlainMaps.bumpMap, bumpScale: wallPlainMaps.bumpScale,
+        roughnessMap: wallPlainMaps.roughnessMap, roughness: 0.92, metalness: 0.04,
+        envMapIntensity: 0.45, vertexColors: true, side: dbl,
+      }) : std({ color: 0xf2ecf7, roughness: 0.9, vertexColors: true, side: dbl });
+      var dormerPbr = std({ color: 0xd9d2c5, roughness: 0.84, metalness: 0.05, envMapIntensity: 0.5, side: dbl });
+      var dormerClay = std({ color: 0x9fb8b2, roughness: 0.92, metalness: 0, side: dbl });
       mats = {
         groundAerial: std({ map: aerial ? aerial.tex : null, color: 0xffffff, roughness: 0.98, vertexColors: true }),
         groundPlain: std({ color: 0xe9ebe4, roughness: 1, vertexColors: true }),
         roofAerial: std({ map: aerial ? aerial.tex : null, color: 0xffffff, roughness: 0.85 }),
         roofAerialDim: std({ map: aerial ? aerial.texMuted : null, color: 0xf8fafc, roughness: 0.9 }),
-        // This home in a restrained colour, everything else matte white.
-        roofSubject: std({ color: 0x8fb4ad }),
-        roofSolarFlux: std({ color: 0xffffff, vertexColors: true, roughness: 0.7, metalness: 0.06, side: dbl }),
+        // This home in a restrained colour (Clean Clay/CAD) + rich procedural PBR variants.
+        roofSubject: std({ color: 0x8fb4ad, side: dbl }),
+        roofPbrSubject: roofPbrSubj,
+        roofPbrAccessory: roofPbrAcc,
+        roofSolarFlux: roofSolarFluxMat,
         solarPanel: std({ color: 0x102347, roughness: 0.34, metalness: 0.28, side: dbl, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
         solarPanelFrame: new THREE.LineBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.72 }),
         roofAccessory: std({ color: 0xc8bcd8 }),
         roofNeighbor: std({ color: 0xf6f6f3 }),
         wallSubject: std({ color: 0xfcf9f1, vertexColors: true, side: dbl }),
+        wallPbrSubject: wallPbrSubj,
         wallAccessory: std({ color: 0xf8f4fa, vertexColors: true, side: dbl }),
+        wallPbrAccessory: wallPbrAcc,
         wallNeighbor: std({ color: 0xfafaf8, vertexColors: true, side: dbl }),
+        dormerPbr: dormerPbr,
+        dormerClay: dormerClay,
+        nbTerrain: std({ color: 0xcfd6cb, roughness: 0.98, metalness: 0, vertexColors: true }),
+        nbBuilding: std({ color: 0xe5e7eb, roughness: 0.92, metalness: 0, flatShading: true }),
+        nbRoof: std({ color: 0xcbd5e1, roughness: 0.88, metalness: 0.04, flatShading: true }),
         trimSubject: std({ color: 0x6d958d, side: dbl }),
         trimAccessory: std({ color: 0xa594bd, side: dbl }),
         trimNeighbor: std({ color: 0xe9eae6, side: dbl }),
@@ -1316,15 +2113,52 @@
       }
       return cnt > 0 ? (sum / cnt) / 255 : 0.55;
     }
+    function clearSolarFluxTexture() {
+      if (solarFluxTex) {
+        try { solarFluxTex.dispose(); } catch (e) { /* already gone */ }
+        solarFluxTex = null;
+      }
+      if (solarUniforms) {
+        solarUniforms.uSolarFluxMap.value = solarFallbackTex;
+        solarUniforms.uSolarHasTex.value = 0;
+      }
+    }
+    function updateSolarFluxTexture(fg, off) {
+      clearSolarFluxTexture();
+      if (!solarShaderSupported || !solarUniforms) return false;
+      var packed = buildSolarFluxTextureData(fg);
+      if (!packed || !packed.validCount) return false;
+      var tex = new THREE.DataTexture(packed.data, packed.width, packed.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+      tex.minFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.NearestFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.generateMipmaps = false;
+      tex.flipY = false;
+      tex.needsUpdate = true;
+      solarFluxTex = tex;
+      var ang = -(fg.rot || 0) * RAD;
+      solarUniforms.uSolarFluxMap.value = tex;
+      solarUniforms.uSolarOrigin.value.set(off[0] + (fg.ox || 0), off[1] + (fg.oy || 0));
+      solarUniforms.uSolarRotCS.value.set(Math.cos(ang), Math.sin(ang));
+      solarUniforms.uSolarGridInfo.value.set(fg.step, packed.width, packed.height);
+      solarUniforms.uSolarHasTex.value = 1;
+      return true;
+    }
     function applySolarColorsToRoof() {
-      if (!groups.buildings || !solarData || !solarData.fluxGrid) return false;
+      if (!groups.buildings || !solarData || !solarData.fluxGrid) {
+        clearSolarFluxTexture();
+        return false;
+      }
       var fg = solarData.fluxGrid, off = solarOriginOffset(fg.origin), applied = false;
+      var hasGpuTex = updateSolarFluxTexture(fg, off);
       groups.buildings.children.forEach(function (g) {
         if (g.userData.role !== 'subject') return;
         g.children.forEach(function (m) {
           if (m.userData.kind !== 'roof' || !m.geometry) return;
           var pos = m.geometry.getAttribute('position');
           if (!pos || !pos.count) return;
+          // Keep vertex colors populated as a graceful fallback whenever DataTexture is unavailable.
           var col = new Float32Array(pos.count * 3);
           for (var k = 0; k < pos.count; k++) {
             var e = pos.getX(k), n = -pos.getZ(k);
@@ -1333,6 +2167,7 @@
           }
           m.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
           m.userData.hasSolarColors = true;
+          m.userData.hasSolarFluxTexture = hasGpuTex;
           applied = true;
         });
       });
@@ -1378,30 +2213,371 @@
       return grp;
     }
     function roofMaterial(role, hasSolarColors) {
-      if (role === 'subject' && layers.solarflux && hasSolarColors && mats.roofSolarFlux) return mats.roofSolarFlux;
-      if (layers.roofphoto && layers.aerial && aerial) return role === 'neighbor' ? mats.roofAerialDim : mats.roofAerial;
+      if (role === 'subject' && (materialMode === 'solar' || layers.solarflux) && hasSolarColors && mats.roofSolarFlux) return mats.roofSolarFlux;
+      if ((materialMode === 'photo' || layers.roofphoto) && layers.aerial && aerial) return role === 'neighbor' ? mats.roofAerialDim : mats.roofAerial;
+      if (materialMode === 'pbr') {
+        if (role === 'subject' && mats.roofPbrSubject) return mats.roofPbrSubject;
+        if (role === 'accessory' && mats.roofPbrAccessory) return mats.roofPbrAccessory;
+      }
       return role === 'subject' ? mats.roofSubject : role === 'accessory' ? mats.roofAccessory : mats.roofNeighbor;
+    }
+    function wallMaterial(role) {
+      if (materialMode === 'pbr') {
+        if (role === 'subject' && mats.wallPbrSubject) return mats.wallPbrSubject;
+        if (role === 'accessory' && mats.wallPbrAccessory) return mats.wallPbrAccessory;
+      }
+      return role === 'subject' ? mats.wallSubject : role === 'accessory' ? mats.wallAccessory : mats.wallNeighbor;
+    }
+    function subjectCutawayBounds() {
+      var minY = 0, maxY = 8;
+      if (subject) {
+        var b0 = isNum(subject.base) ? subject.base : 0;
+        minY = b0 + 1.15;
+        maxY = (isNum(subject._top) ? subject._top : b0 + (isNum(subject.ridge) ? subject.ridge : 6.5)) + 0.55;
+      } else if (externalGlbMeta && isNum(externalGlbMeta.maxY)) {
+        minY = (isNum(externalGlbMeta.minY) ? externalGlbMeta.minY : 0) + 1.15;
+        maxY = externalGlbMeta.maxY + 0.55;
+      }
+      if (maxY <= minY + 0.5) maxY = minY + 5.5;
+      return { minY: minY, maxY: maxY };
+    }
+    function applyCutaway() {
+      var amt = clamp(cutawayAmount, 0, 1);
+      var activeCut = amt > 0.001;
+      if ('localClippingEnabled' in renderer) renderer.localClippingEnabled = activeCut;
+      var bounds = subjectCutawayBounds();
+      var cutY = bounds.maxY - amt * (bounds.maxY - bounds.minY);
+      if (cutawayPlane) cutawayPlane.constant = cutY;
+      var clipArr = (activeCut && cutawayPlane) ? [cutawayPlane] : [];
+      var liftY = amt * 3.8;
+      var roofOpacity = clamp(1 - amt * 0.72, 0.12, 1);
+      var showRoof = amt < 0.94;
+      [mats.wallSubject, mats.wallPbrSubject, mats.trimSubject, mats.dormerPbr, mats.dormerClay].forEach(function (mt) {
+        if (mt) { mt.clippingPlanes = clipArr; mt.needsUpdate = true; }
+      });
+      [mats.roofSubject, mats.roofPbrSubject, mats.roofAerial, mats.roofSolarFlux].forEach(function (mt) {
+        if (!mt) return;
+        mt.transparent = activeCut;
+        mt.opacity = activeCut ? roofOpacity : 1;
+        mt.depthWrite = !activeCut || roofOpacity > 0.75;
+        mt.needsUpdate = true;
+      });
+      (groups.buildings ? groups.buildings.children : []).forEach(function (g) {
+        if (g.userData.role !== 'subject') return;
+        g.children.forEach(function (m) {
+          var k = m.userData.kind;
+          if (k === 'roof' || k === 'outline-cap' || k === 'outline-line') {
+            m.position.y = liftY;
+            m.visible = !externalGlbGroup && showRoof;
+          }
+        });
+      });
+      if (externalCutawayCtrl && typeof externalCutawayCtrl.setAmount === 'function') {
+        externalCutawayCtrl.setAmount(amt);
+      } else if (externalGlbGroup) {
+        externalGlbGroup.traverse(function (obj) {
+          if (!obj || !obj.isMesh) return;
+          var nm = String(obj.name || '').toLowerCase();
+          if (nm.indexOf('subject_roof') >= 0) {
+            obj.position.y = (obj.userData._baseY || 0) + liftY;
+            obj.visible = showRoof;
+            if (obj.material) {
+              obj.material.transparent = activeCut;
+              obj.material.opacity = activeCut ? roofOpacity : 1;
+              obj.material.depthWrite = !activeCut || roofOpacity > 0.75;
+              obj.material.needsUpdate = true;
+            }
+          } else if (nm.indexOf('subject_wall') >= 0 || nm.indexOf('dormer') >= 0 || nm.indexOf('chimney') >= 0) {
+            if (obj.material) {
+              obj.material.clippingPlanes = clipArr;
+              obj.material.needsUpdate = true;
+            }
+          }
+        });
+      }
+      if (interiorGroup) interiorGroup.visible = activeCut;
+      var stateOut = { amount: amt, cutY: cutY, minY: bounds.minY, maxY: bounds.maxY, active: activeCut };
+      if (opts.onCutaway) { try { opts.onCutaway(stateOut); } catch (e) {} }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        try { window.dispatchEvent(new CustomEvent('openestate:house3d:cutaway', { detail: stateOut })); } catch (e) {}
+      }
+      shadowsDirty();
+      requestRender();
+      return stateOut;
     }
     function applyStyle() {
       if (!groups.ground) return;
-      groups.ground.children.forEach(function (m) { if (m.userData.kind === 'ground') m.material = layers.aerial && aerial ? mats.groundAerial : mats.groundPlain; });
+      var showAerialGround = materialMode === 'clay' ? Boolean(layers.aerial && aerial && false) : Boolean(layers.aerial && aerial);
+      // Keep ground aerial controlled by user's `layers.aerial` toggle; Clean Clay shows crisp plain ground when aerial is off.
+      showAerialGround = Boolean(layers.aerial && aerial && materialMode !== 'clay');
+      groups.ground.children.forEach(function (m) { if (m.userData.kind === 'ground') m.material = showAerialGround ? mats.groundAerial : mats.groundPlain; });
       (groups.buildings ? groups.buildings.children : []).forEach(function (g) {
+        var isSubj = g.userData.role === 'subject';
+        var hideForExt = Boolean(isSubj && externalGlbGroup);
         g.children.forEach(function (m) {
           var kind = m.userData.kind;
-          if (kind === 'roof') m.material = roofMaterial(g.userData.role, Boolean(m.userData.hasSolarColors));
-          else if (kind === 'outline-cap' || kind === 'outline-line') m.material = layers.outlines ? m.userData.on : m.userData.off;
-          else if (kind === 'collar') m.visible = layers.outlines;
+          if (kind === 'roof') {
+            if (m.geometry && m.userData.uvAerial && m.userData.uvPbr) {
+              m.geometry.setAttribute('uv', materialMode === 'pbr' ? m.userData.uvPbr : m.userData.uvAerial);
+            }
+            m.material = roofMaterial(g.userData.role, Boolean(m.userData.hasSolarColors));
+            m.visible = !hideForExt;
+          } else if (kind === 'wall') {
+            m.material = wallMaterial(g.userData.role);
+            m.visible = !hideForExt;
+          } else if (kind === 'trim') {
+            m.visible = !hideForExt;
+          } else if (kind === 'outline-cap' || kind === 'outline-line') {
+            m.material = layers.outlines ? m.userData.on : m.userData.off;
+            m.visible = !hideForExt;
+          } else if (kind === 'collar') {
+            m.visible = layers.outlines;
+          }
         });
         if (g.userData.role === 'neighbor') g.visible = layers.neighbors;
       });
-      if (groups.solarPanels) groups.solarPanels.visible = Boolean(layers.solarflux && solarData);
-      if (groups.streets) groups.streets.visible = !(layers.aerial && aerial);
+      if (externalGlbGroup) {
+        externalGlbGroup.traverse(function (obj) {
+          if (!obj || !obj.isMesh) return;
+          var nm = String(obj.name || '').toLowerCase();
+          if (nm.indexOf('subject_roof') >= 0) {
+            obj.material = roofMaterial('subject', Boolean(obj.userData.hasSolarColors));
+          } else if (nm.indexOf('subject_wall') >= 0) {
+            obj.material = wallMaterial('subject');
+          } else if (nm.indexOf('dormer') >= 0 || nm.indexOf('chimney') >= 0) {
+            obj.material = materialMode === 'pbr' ? mats.dormerPbr : mats.dormerClay;
+          }
+        });
+      }
+      if (groups.solarPanels) groups.solarPanels.visible = Boolean((materialMode === 'solar' || layers.solarflux) && solarData);
+      if (groups.streets) groups.streets.visible = !showAerialGround;
       if (groups.trees) groups.trees.visible = layers.trees;
       if (groups.lot) groups.lot.visible = layers.lot;
+      if (nbGroup) nbGroup.visible = layers.neighbors;
+      if (scene3.fog) scene3.fog.density = nbActive ? 0.00135 : 0.0023;
       sun.castShadow = layers.shadows && sunInfo.altitude > 0.02;
       els.labels.style.display = layers.labels ? '' : 'none';
-      shadowsDirty();
-      requestRender();
+      applyCutaway();
+    }
+    function setMaterialMode(mode) {
+      var next = normalizeMaterialMode(mode);
+      materialMode = next;
+      if (next === 'pbr' || next === 'clay') baseMaterialMode = next;
+      layers.roofphoto = (next === 'photo');
+      layers.solarflux = (next === 'solar');
+      if (next === 'photo') layers.aerial = true;
+      if (opts.onMaterialMode) { try { opts.onMaterialMode(next); } catch (e) {} }
+      applySun();
+      applyStyle();
+      return materialMode;
+    }
+    function clearNeighborhoodRing() {
+      nbLoadSeq++;
+      nbActive = false;
+      if (nbGroup) { root.remove(nbGroup); nbGroup = null; }
+      nbDisposables.forEach(function (o) { try { o.dispose(); } catch (e) {} });
+      nbDisposables = [];
+    }
+    function buildNeighborhoodTerrainAnnulus(sampleElev, innerR, outerR) {
+      var rings = 18, segs = 64, pos = [], col = [], idx = [];
+      var feather = 26;
+      for (var ri = 0; ri <= rings; ri++) {
+        var rad = innerR - 8 + ((outerR - (innerR - 8)) * ri) / rings;
+        for (var si = 0; si <= segs; si++) {
+          var th = (si / segs) * Math.PI * 2;
+          var e = Math.cos(th) * rad, n = Math.sin(th) * rad;
+          var innerH = terr.h(clamp(e, -GROUND_HALF, GROUND_HALF), clamp(n, -GROUND_HALF, GROUND_HALF));
+          var extH = sampleElev ? sampleElev(e, n) : innerH;
+          var t = clamp((rad - innerR) / feather, 0, 1);
+          var blend = t * t * (3 - 2 * t);
+          var h = innerH * (1 - blend) + extH * blend - (ri === 0 ? 0.08 : 0);
+          var fade = clamp((rad - (outerR - 60)) / 60, 0, 1);
+          pos.push(e, h, -n);
+          col.push(0.86 + fade * 0.08, 0.89 + fade * 0.06, 0.85 + fade * 0.09);
+        }
+      }
+      var stride = segs + 1;
+      for (var rj = 0; rj < rings; rj++) {
+        for (var sj = 0; sj < segs; sj++) {
+          var a = rj * stride + sj, b = a + 1, c = a + stride, d = c + 1;
+          idx.push(a, b, d, a, d, c);
+        }
+      }
+      var g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      nbDisposables.push(g);
+      var mesh = new THREE.Mesh(g, mats.nbTerrain);
+      mesh.receiveShadow = true;
+      return mesh;
+    }
+    function buildNeighborhoodBuildingsGroup(buildings, sampleElev) {
+      var wPos = [], rPos = [];
+      for (var i = 0; i < buildings.length; i++) {
+        var b = buildings[i], ring = b.ring;
+        if (!ring || ring.length < 3) continue;
+        var c = H3.ringCentroid(ring);
+        var g0 = sampleElev ? sampleElev(c[0], c[1]) : terr.h(clamp(c[0], -GROUND_HALF, GROUND_HALF), clamp(c[1], -GROUND_HALF, GROUND_HALF));
+        var yBot = g0 + b.minH - 0.35;
+        var pitchH = (b.roof === 1 || b.roof === 2 || b.roof === 3) ? clamp(b.h * 0.28, 1.2, 4.2) : 0;
+        var yEave = g0 + Math.max(b.minH + 2.0, b.h - pitchH);
+        var yPeak = g0 + b.h;
+        for (var k = 0; k < ring.length; k++) {
+          var p0 = ring[k], p1 = ring[(k + 1) % ring.length];
+          wPos.push(p0[0], yBot, -p0[1], p1[0], yBot, -p1[1], p1[0], yEave, -p1[1]);
+          wPos.push(p0[0], yBot, -p0[1], p1[0], yEave, -p1[1], p0[0], yEave, -p0[1]);
+          if (pitchH > 0.2) {
+            rPos.push(p0[0], yEave, -p0[1], p1[0], yEave, -p1[1], c[0], yPeak, -c[1]);
+          }
+        }
+        if (pitchH <= 0.2) {
+          for (var t = 1; t < ring.length - 1; t++) {
+            rPos.push(ring[0][0], yEave, -ring[0][1], ring[t][0], yEave, -ring[t][1], ring[t + 1][0], yEave, -ring[t + 1][1]);
+          }
+        }
+      }
+      var grp = new THREE.Group();
+      if (wPos.length) {
+        var wg = new THREE.BufferGeometry();
+        wg.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+        wg.computeVertexNormals();
+        nbDisposables.push(wg);
+        var wm = new THREE.Mesh(wg, mats.nbBuilding);
+        wm.receiveShadow = true;
+        grp.add(wm);
+      }
+      if (rPos.length) {
+        var rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+        rg.computeVertexNormals();
+        nbDisposables.push(rg);
+        var rm = new THREE.Mesh(rg, mats.nbRoof);
+        rm.receiveShadow = true;
+        grp.add(rm);
+      }
+      return grp;
+    }
+    function loadNeighborhoodRing() {
+      clearNeighborhoodRing();
+      if (!data || !data.origin || !isNum(data.origin.lat) || !isNum(data.origin.lon)) return;
+      var cfg = resolveNeighborhoodConfig(H3.getReport(), nbConfig);
+      var rt = getActiveGeo3dRuntime();
+      if (!cfg.enabled || !rt || typeof rt.loadNeighborhoodRing !== 'function') return;
+      var seq = ++nbLoadSeq;
+      var originLat = data.origin.lat, originLon = data.origin.lon;
+      var baseElevM = isNum(data.origin.elevM) ? data.origin.elevM : null;
+      var fr = H3.localFrame(originLat, originLon);
+      rt.loadNeighborhoodRing({
+        originLat: originLat,
+        originLon: originLon,
+        elevM: baseElevM != null ? baseElevM : 0,
+        outerRadiusM: cfg.outerRadiusM,
+        innerExcludeRadiusM: cfg.innerExcludeRadiusM,
+        parcelPolygon: data.lot,
+        elevationUrlTemplate: cfg.elevationUrlTemplate,
+        cityTileUrlTemplate: cfg.cityTileUrlTemplate,
+        token: cfg.token,
+        headers: cfg.headers,
+      }).then(function (ringResult) {
+        if (disposed || seq !== nbLoadSeq || !ringResult) return;
+        var bldList = Array.isArray(ringResult.buildings) ? ringResult.buildings : [];
+        var okElevTile = Array.isArray(ringResult.elevationTiles)
+          ? ringResult.elevationTiles.find(function (t) { return t && t.ok && t.bytes; })
+          : null;
+        var demPromise = (okElevTile && typeof createImageBitmap === 'function' && typeof Blob === 'function' &&
+          typeof rt.tileBoundsLatLon === 'function' && typeof rt.decodeTerrariumHeightMeters === 'function')
+          ? createImageBitmap(new Blob([okElevTile.bytes], { type: okElevTile.contentType || 'image/webp' })).then(function (bmp) {
+              var cp = makeCanvasPair(bmp.width || 256, bmp.height || 256);
+              if (!cp) { if (bmp.close) bmp.close(); return null; }
+              cp.ctx.drawImage(bmp, 0, 0);
+              if (bmp.close) bmp.close();
+              var imgData = cp.ctx.getImageData(0, 0, cp.cv.width, cp.cv.height);
+              var w = imgData.width, h = imgData.height, d = imgData.data;
+              var demBounds = rt.tileBoundsLatLon(okElevTile.z, okElevTile.x, okElevTile.y);
+              var sampleAbs = function (lat, lon) {
+                var u = clamp((lon - demBounds.west) / (demBounds.east - demBounds.west), 0, 0.9999);
+                var v = clamp((demBounds.north - lat) / (demBounds.north - demBounds.south), 0, 0.9999);
+                var px = Math.floor(u * w), py = Math.floor(v * h), idx = (py * w + px) * 4;
+                return rt.decodeTerrariumHeightMeters(d[idx], d[idx + 1], d[idx + 2]);
+              };
+              var originAbs = baseElevM != null ? baseElevM : sampleAbs(originLat, originLon);
+              var inner0 = terr.h(0, 0);
+              return function (e, n) {
+                var ll = fr.inv(e, n);
+                return inner0 + (sampleAbs(ll[0], ll[1]) - originAbs);
+              };
+            }).catch(function () { return null; })
+          : Promise.resolve(null);
+        return demPromise.then(function (sampleElev) {
+          if (disposed || seq !== nbLoadSeq) return;
+          if (!sampleElev && !bldList.length) return;
+          var grp = new THREE.Group();
+          grp.name = 'neighborhood_ring';
+          grp.add(buildNeighborhoodTerrainAnnulus(sampleElev, cfg.innerExcludeRadiusM, cfg.outerRadiusM));
+          if (bldList.length) grp.add(buildNeighborhoodBuildingsGroup(bldList, sampleElev));
+          nbGroup = grp;
+          nbActive = true;
+          grp.visible = layers.neighbors;
+          root.add(grp);
+          if (scene3.fog) scene3.fog.density = 0.00135;
+          shadowsDirty();
+          requestRender();
+        });
+      }).catch(function () {});
+    }
+    function setExternalGlbModel(group, meta) {
+      if (externalCutawayCtrl && typeof externalCutawayCtrl.dispose === 'function') {
+        try { externalCutawayCtrl.dispose(); } catch (e) {}
+      }
+      externalCutawayCtrl = null;
+      if (externalGlbGroup) {
+        root.remove(externalGlbGroup);
+        externalGlbGroup.traverse(function (o) {
+          if (o && o.geometry && o.geometry.dispose) o.geometry.dispose();
+          if (o && o.material && o.material.dispose) o.material.dispose();
+        });
+        externalGlbGroup = null;
+      }
+      externalGlbMeta = meta || null;
+      if (group) {
+        var minY = Infinity, maxY = -Infinity;
+        group.traverse(function (obj) {
+          if (!obj || !obj.isMesh) return;
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          obj.userData._baseY = obj.position ? obj.position.y : 0;
+          if (obj.geometry && typeof obj.geometry.computeBoundingBox === 'function') {
+            obj.geometry.computeBoundingBox();
+            if (obj.geometry.boundingBox) {
+              minY = Math.min(minY, obj.geometry.boundingBox.min.y);
+              maxY = Math.max(maxY, obj.geometry.boundingBox.max.y);
+            }
+          }
+        });
+        if (!externalGlbMeta) externalGlbMeta = {};
+        if (isFinite(minY)) externalGlbMeta.minY = minY;
+        if (isFinite(maxY)) externalGlbMeta.maxY = maxY;
+        externalGlbGroup = group;
+        root.add(group);
+        var rt = getActiveGeo3dRuntime();
+        if (rt && typeof rt.createCutawayController === 'function') {
+          try {
+            externalCutawayCtrl = rt.createCutawayController({
+              THREE: THREE,
+              rootObject: externalGlbGroup,
+              interiorObject: interiorGroup,
+              bounds: (isFinite(minY) && isFinite(maxY)) ? { minY: minY, maxY: maxY } : null,
+              mode: 'roof_lift',
+            });
+            externalCutawayCtrl.attachToMaterials(externalGlbGroup);
+          } catch (e) {
+            externalCutawayCtrl = null;
+          }
+        }
+      }
+      applyStyle();
     }
 
     /* ---- scene construction ---- */
@@ -1529,10 +2705,15 @@
         g.userData.role = b.role; g.userData.index = bi;
         var pickInfo = { type: 'building', b: b, tri: arr.triPlane, model: arr.model };
         var hasHeight = isNum(b.eave) || isNum(b.ridge) || b.heightSource === 'lidar';
-        var roof = new THREE.Mesh(geomFrom(arr.roofPos, arr.roofNor, arr.roofUv), roofMaterial(b.role));
-        roof.castShadow = hasHeight; roof.receiveShadow = true; roof.userData = { kind: 'roof', pick: pickInfo, roof: true };
-        var wmat = isSubj ? mats.wallSubject : b.role === 'accessory' ? mats.wallAccessory : mats.wallNeighbor;
-        var wall = new THREE.Mesh(geomFrom(arr.wallPos, arr.wallNor, null, arr.wallCol), wmat);
+        var roofGeom = geomFrom(arr.roofPos, arr.roofNor, arr.roofUv);
+        var uvAerialAttr = roofGeom.getAttribute('uv');
+        var uvPbrAttr = new THREE.Float32BufferAttribute(arr.roofWorldUv || arr.roofUv, 2);
+        if (materialMode === 'pbr') roofGeom.setAttribute('uv', uvPbrAttr);
+        var roof = new THREE.Mesh(roofGeom, roofMaterial(b.role));
+        roof.castShadow = hasHeight; roof.receiveShadow = true;
+        roof.userData = { kind: 'roof', pick: pickInfo, roof: true, uvAerial: uvAerialAttr, uvPbr: uvPbrAttr };
+        var wmat = wallMaterial(b.role);
+        var wall = new THREE.Mesh(geomFrom(arr.wallPos, arr.wallNor, arr.wallUv, arr.wallCol), wmat);
         wall.castShadow = hasHeight; wall.receiveShadow = true; wall.userData = { kind: 'wall', pick: pickInfo };
         g.add(roof); g.add(wall);
         pickables.push(roof, wall);
@@ -1933,6 +3114,11 @@
       clearScene();
       if (!data) { requestRender(); return; }
       terr = terrainSampler(data);
+      if (!pbrStyle.userSet) {
+        var inferred = inferArchitecturalPbrPresets(data, H3.getReport());
+        pbrStyle.roof = inferred.roof;
+        pbrStyle.wall = inferred.wall;
+      }
       if (data.origin && isNum(data.origin.lat)) ensureAerial(data.origin);
       buildContactTex();
       makeMaterials();
@@ -1990,6 +3176,7 @@
       buildMeasure();
       applySun();
       applyStyle();
+      loadNeighborhoodRing();
       requestRender();
     }
     function measureAvailable() {
@@ -2276,6 +3463,7 @@
       setSolarData: function (sd) {
         solarData = sd || null;
         if (groups.buildings && solarData && solarData.fluxGrid) applySolarColorsToRoof();
+        else clearSolarFluxTexture();
         if (groups.solarPanels) { root.remove(groups.solarPanels); groups.solarPanels = null; }
         if (data && subject && solarData) {
           groups.solarPanels = buildSolarPanels();
@@ -2283,8 +3471,55 @@
         }
         applyStyle();
       },
-      setLayer: function (name, on) { layers[name] = Boolean(on); applySun(); applyStyle(); },
+      setLayer: function (name, on) {
+        layers[name] = Boolean(on);
+        if (name === 'roofphoto') {
+          if (layers.roofphoto) { materialMode = 'photo'; layers.solarflux = false; }
+          else if (materialMode === 'photo') materialMode = baseMaterialMode;
+        } else if (name === 'solarflux') {
+          if (layers.solarflux) { materialMode = 'solar'; layers.roofphoto = false; }
+          else if (materialMode === 'solar') materialMode = baseMaterialMode;
+        }
+        if (opts.onMaterialMode) { try { opts.onMaterialMode(materialMode); } catch (e) {} }
+        applySun();
+        applyStyle();
+      },
       layers: function () { return Object.assign({}, layers); },
+      setMaterialMode: setMaterialMode,
+      materialMode: function () { return materialMode; },
+      setPbrStyle: function (styleOpts) {
+        styleOpts = styleOpts || {};
+        if (ROOF_PRESETS.indexOf(styleOpts.roof) >= 0) { pbrStyle.roof = styleOpts.roof; pbrStyle.userSet = true; }
+        if (WALL_PRESETS.indexOf(styleOpts.wall) >= 0) { pbrStyle.wall = styleOpts.wall; pbrStyle.userSet = true; }
+        if (data) { makeMaterials(); applyStyle(); }
+        return { roof: pbrStyle.roof, wall: pbrStyle.wall };
+      },
+      pbrStyle: function () { return { roof: pbrStyle.roof, wall: pbrStyle.wall }; },
+      setRoofLiftCutaway: function (amount) {
+        cutawayAmount = clamp(isNum(+amount) ? +amount : 0, 0, 1);
+        return applyCutaway();
+      },
+      roofLiftCutaway: function () { return cutawayAmount; },
+      getCutawayState: function () {
+        var b = subjectCutawayBounds();
+        var cutY = b.maxY - cutawayAmount * (b.maxY - b.minY);
+        return { amount: cutawayAmount, cutY: cutY, minY: b.minY, maxY: b.maxY, active: cutawayAmount > 0.001 };
+      },
+      mountInteriorGroup: function (grp) {
+        if (interiorGroup) { root.remove(interiorGroup); interiorGroup = null; }
+        if (grp) { interiorGroup = grp; interiorGroup.visible = cutawayAmount > 0.001; root.add(grp); }
+        requestRender();
+      },
+      setNeighborhoodRingConfig: function (cfg) {
+        nbConfig = cfg || null;
+        if (data) loadNeighborhoodRing();
+      },
+      refreshNeighborhoodRing: function () {
+        if (data) loadNeighborhoodRing();
+      },
+      neighborhoodActive: function () { return nbActive; },
+      setExternalGlbModel: setExternalGlbModel,
+      hasExternalGlbModel: function () { return Boolean(externalGlbGroup); },
       /** Shows one kind of measurement on the model ('heights', 'roof', 'lot', 'gap', 'tree') or none. */
       setMeasure: function (name) { measure = mInfo[name] ? name : 'none'; buildMeasure(); return measure; },
       measure: function () { return measure; },
@@ -2312,7 +3547,19 @@
         window.removeEventListener('resize', resize);
         if (ro) ro.disconnect();
         clearScene();
+        clearNeighborhoodRing();
+        setExternalGlbModel(null, null);
+        if (interiorGroup) { root.remove(interiorGroup); interiorGroup = null; }
         Object.keys(mats).forEach(function (k) { mats[k].dispose(); });
+        if (pbrMaps) {
+          if (pbrMaps.roof) pbrMaps.roof.dispose();
+          if (pbrMaps.wall) pbrMaps.wall.dispose();
+          if (pbrMaps.wallPlain) pbrMaps.wallPlain.dispose();
+          pbrMaps = null;
+        }
+        if (skyEnv) { skyEnv.dispose(); skyEnv = null; scene3.environment = null; }
+        clearSolarFluxTexture();
+        if (solarFallbackTex) { solarFallbackTex.dispose(); solarFallbackTex = null; }
         if (horizonTex) horizonTex.dispose();
         if (contactTex) contactTex.dispose();
         if (aerial) { aerial.tex.dispose(); aerial.texMuted.dispose(); }
@@ -2320,6 +3567,16 @@
       },
     };
   };
+  H3.isValidGlbBinary = isValidGlbBinary;
+  H3.parseGlbToThreeGroup = parseGlbToThreeGroup;
+  H3.parseGlbBufferDirect = parseGlbBufferDirect;
+  H3.loadAuthenticatedGlbModel = loadAuthenticatedGlbModel;
+  H3._makePbrRoofMaps = makePbrRoofMaps;
+  H3._makePbrWallMaps = makePbrWallMaps;
+  H3._inferArchitecturalPbrPresets = inferArchitecturalPbrPresets;
+  H3._resolveNeighborhoodConfig = resolveNeighborhoodConfig;
+  H3._resolveShadowMapSize = resolveShadowMapSize;
+  H3._buildSolarFluxTextureData = buildSolarFluxTextureData;
   H3._roofModel = roofModel;
   H3._buildingArrays = buildingArrays;
   H3._blockHeight = blockHeight;
@@ -2385,13 +3642,15 @@
     '.h3d-paste input::placeholder{color:var(--muted,#94a3b8)}',
     '.h3d-paste button.ghost{background:var(--surface-2,#1e293b);color:var(--ink,#f1f5f9);border-color:var(--line-strong,#334155)}',
     '.h3d-paste button.ghost:hover{background:#293548;border-color:#475569}',
+    '.h3d-cutaway{background:rgba(15,23,42,.88);border-color:rgba(148,163,184,.25);color:#e2e8f0}',
     '.h3d-msg{color:#fca5a5}'
   ];
 
   var CSS = [
-    '.h3d-stage{position:relative;width:100%;aspect-ratio:4/3;min-height:360px;max-height:min(820px,86vh);border-radius:14px;border:1px solid var(--line,#e5e7eb);overflow:hidden;background:linear-gradient(180deg,#89bef0 0%,#c4dff7 26%,#dce9f6 48%,#dce9f6 100%);box-shadow:0 12px 32px rgba(15,23,42,.08);outline:none;user-select:none;-webkit-user-select:none}',
-    '.h3d-stage:focus-visible{box-shadow:0 0 0 3px rgba(20,184,166,.3)}',
-    '.h3d-stage:fullscreen{max-height:none;border-radius:0;border:0;aspect-ratio:auto;width:100vw;height:100vh}',
+    '.h3d-stage{position:relative;width:100%;aspect-ratio:4/3;min-height:360px;max-height:min(820px,86vh);max-height:min(820px,86dvh);border-radius:14px;border:1px solid var(--line,#e5e7eb);overflow:hidden;background:linear-gradient(180deg,#89bef0 0%,#c4dff7 26%,#dce9f6 48%,#dce9f6 100%);box-shadow:0 12px 32px rgba(15,23,42,.08);user-select:none;-webkit-user-select:none}',
+    '.h3d-stage:focus:not(:focus-visible){outline:none}',
+    '.h3d-stage:focus-visible{outline:2px solid #0f766e;outline-offset:2px;box-shadow:0 0 0 3px rgba(20,184,166,.3)}',
+    '.h3d-stage:fullscreen{max-height:none;border-radius:0;border:0;aspect-ratio:auto;width:100vw;width:100dvw;height:100vh;height:100dvh}',
     '.h3d-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:pan-y;cursor:grab}',
     '.h3d-canvas:active{cursor:grabbing}',
     '.h3d-stage:fullscreen .h3d-canvas{touch-action:none}',
@@ -2407,6 +3666,8 @@
     '.h3d-label-dim b{font-weight:800}.h3d-label-dim i{font-style:normal;font-weight:700;color:#b45309}',
     '.h3d-dim-up{margin-top:-7px}.h3d-dim-side{margin-left:46px;margin-top:11px}.h3d-dim-face{margin-top:-5px}.h3d-dim-note{border-color:#99e0d3;color:#0f5f58}',
     '.h3d-measure{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 0}',
+    '.h3d-cutaway{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.92);border:1px solid rgba(17,24,39,.12);border-radius:999px;padding:3px 10px;font:600 11.5px/1.2 var(--font,system-ui,sans-serif);color:#374151}',
+    '.h3d-cutaway input[type=range]{width:84px;height:16px;margin:0;accent-color:#0f766e;cursor:pointer}',
     '.h3d-mlbl{font:700 12px/1.3 var(--font,system-ui,sans-serif);color:var(--muted,#6b7280);margin-right:2px}',
     '.h3d-chip.light{color:#92400e;border-color:#fde68a}',
     '.h3d-hud{position:absolute;display:flex;gap:6px;align-items:center;z-index:3}',
@@ -2455,8 +3716,9 @@
     '.h3d-tourposter button{border:0;background:#14b8a6;color:#062a26;border-radius:999px;font:800 13px var(--font,system-ui,sans-serif);padding:10px 20px;cursor:pointer}',
     '.h3d-tourposter small{color:#94a3b8;font-weight:500;max-width:460px}',
     '.h3d-paste{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 6px}',
-    '.h3d-paste input{flex:1;min-width:220px;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:8px 11px;font:500 13px var(--font,system-ui,sans-serif);outline:none}',
-    '.h3d-paste input:focus{border-color:#0f766e;box-shadow:0 0 0 3px rgba(20,184,166,.16)}',
+    '.h3d-paste input{flex:1;min-width:220px;border:1px solid var(--line,#e5e7eb);border-radius:10px;padding:8px 11px;font:500 13px var(--font,system-ui,sans-serif)}',
+    '.h3d-paste input:focus-visible{border-color:#0f766e;outline:2px solid #0f766e;outline-offset:1px;box-shadow:0 0 0 3px rgba(20,184,166,.16)}',
+    '.h3d-btnrow button:focus-visible,.h3d-compass:focus-visible,.h3d-sun :is(button,select,input):focus-visible,.h3d-cover button:focus-visible,.h3d-tourposter button:focus-visible,.h3d-paste button:focus-visible{outline:2px solid #0f766e;outline-offset:2px}',
     '.h3d-paste button{border:0;background:#0f766e;color:#fff;border-radius:10px;font:700 12.5px var(--font,system-ui,sans-serif);padding:8px 14px;cursor:pointer}',
     '.h3d-paste button.ghost{background:#fff;color:#374151;border:1px solid var(--line,#e5e7eb)}',
     '.h3d-msg{font-size:12.5px;margin:4px 0;color:#b42318}',
@@ -2465,14 +3727,17 @@
     '@media (max-width:640px){.h3d-stage{aspect-ratio:4/5;min-height:400px}.h3d-long{display:none}.h3d-short{display:inline}.h3d-badge{max-width:34%}.h3d-hide-sm{display:none!important}' +
       '.h3d-sun{grid-template-columns:136px minmax(0,1fr) auto 34px;gap:6px 8px;padding:7px 10px}.h3d-sun>span[aria-hidden]{display:none}.h3d-sun select{grid-column:1/2;grid-row:1}.h3d-sunread{grid-column:2/5;grid-row:1;text-align:right}.h3d-sun input[type=range]{grid-column:1/3;grid-row:2}.h3d-sun button.h3d-now{grid-column:3/4;grid-row:2}.h3d-sun #h3dPlay{grid-column:4/5;grid-row:2}' +
       '.h3d-hint{display:none}.h3d-compass,.h3d-attr{bottom:96px}.h3d-attr{max-width:68%}.h3d-btnrow button{padding:8px 9px;min-width:32px}}',
+    '@media (prefers-reduced-motion: reduce){.h3d-chip.busy .h3d-dot{animation:none}.h3d-spin{animation-duration:4s}.h3d-hint{transition:none}}',
+    '@media (forced-colors: active){.h3d-chip,.h3d-btnrow,.h3d-compass,.h3d-sun,.h3d-tourframe{border:1px solid CanvasText}.h3d-btnrow button.on,.h3d-sun button.on{border:2px solid Highlight}.h3d-stage:focus-visible,.h3d-paste input:focus-visible,.h3d-btnrow button:focus-visible,.h3d-compass:focus-visible,.h3d-sun :is(button,select,input):focus-visible,.h3d-cover button:focus-visible,.h3d-tourposter button:focus-visible,.h3d-paste button:focus-visible{outline:2px solid Highlight;outline-offset:2px}}',
     '@media print{.h3d-stage,.h3d-layers,.h3d-measure,.h3d-paste,.h3d-tourframe{display:none!important}.h3d-printimg.ready{display:block!important}}',
     scopeDarkCss(DARK_CSS)
   ].join('\n');
 
   var st = {
-    rep: null, slug: '', sec: null, viewer: null, scene: null, solar: null, serverTried: false, started: false, failed: false,
+    rep: null, slug: '', sec: null, viewer: null, three: null, scene: null, solar: null, serverTried: false, started: false, failed: false,
     lat: null, lon: null, tz: 'America/Chicago', sun: { preset: 'today', minutes: 630, mode: 'morning', playing: false, raf: 0 },
-    measure: 'heights', busy: false,
+    measure: 'heights', materialMode: 'pbr', cutaway: 0, busy: false,
+    externalModelSource: null, externalModelTried: false, geo3dRuntime: null,
     warnings: [], hintTimer: 0, tours: [], tourIdx: 0, tourLoaded: false,
   };
   var $ = function (sel) { return st.sec && st.sec.querySelector ? st.sec.querySelector(sel) : null; };
@@ -2490,6 +3755,7 @@
   /* ------------------------------------------------------------------ shell */
   function shellHtml(hasPlace) {
     var views = [['orbit', '3D', '3D', '3D'], ['top', 'Top', '俯视', 'Planta'], ['front', 'Front', '正面', 'Frente'], ['back', 'Back', '背面', 'Atrás']];
+    var matModes = [['pbr', 'PBR', '写实', 'PBR'], ['photo', 'Photo', '航拍', 'Foto'], ['clay', 'Clay', '白模', 'Maqueta'], ['solar', 'Solar', '光伏', 'Solar']];
     var layers = [['outlines', 'Outlines', '轮廓线', 'Contornos'], ['aerial', 'Aerial imagery', '航拍影像', 'Imagen aérea'], ['roofphoto', 'Photo on roofs', '屋顶贴航拍', 'Foto en techos'], ['solarflux', 'Solar Flux', '光伏热力', 'Flujo solar'], ['trees', 'Trees', '树木', 'Árboles'], ['neighbors', 'Neighbors', '邻近建筑', 'Vecinos'], ['shadows', 'Shadows', '日照阴影', 'Sombras'], ['labels', 'Labels', '标注', 'Etiquetas'], ['lot', 'Lot line', '地块红线', 'Límite del lote']];
     // Measurements drawn on the model, one kind at a time.
     var measures = [['heights', 'Heights', '高度', 'Alturas'], ['roof', 'Roof faces', '屋面', 'Faldones'], ['lot', 'Lot edges', '地块边长', 'Lados del lote'], ['gap', 'Neighbor gap', '邻栋间距', 'Separación del vecino'], ['tree', 'Tallest tree', '最高树木', 'Árbol más alto']];
@@ -2504,6 +3770,7 @@
         '<div class="h3d-hud h3d-badge" id="h3dBadge"></div>' +
         '<div class="h3d-hud h3d-tools">' +
           '<div class="h3d-btnrow" id="h3dViews">' + views.map(function (v, i) { return '<button type="button" data-view="' + v[0] + '" class="' + (i === 0 ? 'on' : '') + '">' + T(v[1], v[2], v[3]) + '</button>'; }).join('') + '</div>' +
+          '<div class="h3d-btnrow" id="h3dMatModes">' + matModes.map(function (m) { return '<button type="button" data-matmode="' + m[0] + '" class="' + (m[0] === st.materialMode ? 'on' : '') + '">' + T(m[1], m[2], m[3]) + '</button>'; }).join('') + '</div>' +
           '<div class="h3d-btnrow"><button type="button" class="h3d-hide-sm" data-act="rotl" title="Rotate left">⟲</button><button type="button" class="h3d-hide-sm" data-act="rotr" title="Rotate right">⟳</button><button type="button" data-act="zin" title="Zoom in">+</button><button type="button" data-act="zout" title="Zoom out">−</button><button type="button" data-act="full" title="Full screen">⛶</button></div>' +
         '</div>' +
         '<div class="h3d-hud h3d-compass" id="h3dCompass" data-act="north" role="button" tabindex="0" title="North" aria-label="Face north"><div class="h3d-needle" id="h3dNeedle"></div></div>' +
@@ -2520,10 +3787,12 @@
         '<div class="h3d-tip" id="h3dTip"></div>' +
         '<div class="h3d-cover" id="h3dCover"></div>' +
       '</div>' +
-      '<img class="h3d-printimg" id="h3dPrint" alt="3D model snapshot">' +
+      '<img class="h3d-printimg" id="h3dPrint" alt="3D model snapshot" decoding="async" loading="lazy">' +
       '<div class="chips h3d-layers" id="h3dLayers">' + layers.map(function (l) { return '<span class="chip' + (l[0] === 'roofphoto' || l[0] === 'solarflux' ? '' : ' on') + '" data-layer="' + l[0] + '">' + (swatch[l[0]] || []).map(function (c) { return '<i style="background:' + c + '"></i>'; }).join('') + T(l[1], l[2], l[3]) + '</span>'; }).join('') + '</div>';
     if (hasPlace) stage = stage.replace('<div class="chips h3d-layers"', '<div class="h3d-measure" id="h3dMeasure"><span class="h3d-mlbl">' + T('Measure on the model:', '在模型上标注：', 'Medir sobre el modelo:') + '</span>' +
-      measures.map(function (m) { return '<span class="chip' + (m[0] === st.measure ? ' on' : '') + '" data-measure="' + m[0] + '">' + T(m[1], m[2], m[3]) + '</span>'; }).join('') + '</div><div class="chips h3d-layers"');
+      measures.map(function (m) { return '<span class="chip' + (m[0] === st.measure ? ' on' : '') + '" data-measure="' + m[0] + '">' + T(m[1], m[2], m[3]) + '</span>'; }).join('') +
+      '<label class="h3d-cutaway" title="Roof-lift cutaway">' + T('Roof cutaway', '屋顶剖切', 'Corte de techo') + '<input type="range" id="h3dCutaway" min="0" max="100" step="1" value="0" aria-label="Roof cutaway"></label>' +
+      '</div><div class="chips h3d-layers"');
     return '<div class="eyebrow">' + T('Interactive 3D', '三维实景', '3D interactivo') + '</div>' +
       '<div class="stitle"><h2>' + T('3D model of the home & lot', '房屋与地块三维模型', 'Modelo 3D de la casa y el lote') + '</h2>' +
       '<div class="meta">' + T('Built automatically from public data · USGS 3DEP LiDAR · OpenStreetMap · aerial imagery on the ground', '由公开数据自动生成 · USGS 3DEP 激光雷达 · OpenStreetMap · 航拍影像', 'Generado con datos públicos · LiDAR USGS 3DEP · OpenStreetMap · imagen aérea') + '</div></div>' +
@@ -2600,7 +3869,12 @@
     src.push(T('Ground imagery: ', '地面影像：', 'Imagen: ') + escH(satCfg.attribution));
     src.push(T('Roofs are drawn as flat faces fitted to the survey; a building whose roof could not be fitted, or that has no survey, is a simplified flat-topped block', '屋顶按测绘数据拟合为平整屋面绘制；无法拟合或没有测绘数据的建筑以简化平顶体块表示', 'Los techos se dibujan como faldones planos ajustados al levantamiento; un edificio sin ajuste o sin levantamiento es un bloque simplificado de techo plano'));
     setHtml('#h3dSrc', src.join(' · ') + '. ' + T('Exterior massing only — an automated model, not a survey; interiors are not modelled. Verify dimensions on site.', '仅为外部体量示意——自动生成模型，并非测绘成果；不含室内。尺寸请以现场核实为准。', 'Solo volumen exterior: modelo automático, no un levantamiento; no incluye interiores. Verifique medidas en sitio.'));
-    setHtml('#h3dWarn', (st.warnings || []).map(function (w) { return '<div class="h3d-warn">' + escH(w) + '</div>'; }).join(''));
+    var h3dDbg = Boolean(
+      (typeof window !== 'undefined' && window.OpenEstateCore && typeof window.OpenEstateCore.isDebugModeEnabled === 'function' && window.OpenEstateCore.isDebugModeEnabled()) ||
+      (typeof window !== 'undefined' && typeof window.isDebugModeEnabled === 'function' && window.isDebugModeEnabled()) ||
+      (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-debug') === '1')
+    );
+    setHtml('#h3dWarn', h3dDbg ? (st.warnings || []).map(function (w) { return '<div class="h3d-warn">' + escH(w) + '</div>'; }).join('') : '');
   }
   function subjectSimplified(sc) {
     var b = sc && sc.subject && Array.isArray(sc.buildings) ? sc.buildings[sc.subject.index] : null;
@@ -2778,7 +4052,7 @@
     } else if (kind === 'loading') {
       c.innerHTML = '<div class="h3d-spin"></div><div>' + T('Building the 3D model…', '正在生成三维模型…', 'Generando el modelo 3D…') + '</div>';
     } else {
-      c.innerHTML = '<div>' + T('The 3D view could not start in this browser', '当前浏览器无法启动三维视图', 'La vista 3D no pudo iniciarse en este navegador') + '</div><small>' + T('It needs WebGL and an internet connection to load the 3D engine. The measurements below are still available.', '需要 WebGL 以及联网加载三维引擎。下方测量数据仍可查看。', 'Requiere WebGL y conexión para cargar el motor 3D. Las medidas siguen disponibles abajo.') + '</small><button type="button" data-act="start">' + T('Try again', '重试', 'Reintentar') + '</button>';
+      c.innerHTML = '<div>' + T('The 3D view could not start in this browser', '当前浏览器无法启动三维视图', 'La vista 3D no pudo iniciarse en este navegador') + '</div><small>' + T('An internet connection and a modern browser with 3D graphics are required to view the 3D model. The measurements below are still available.', '需要网络连接及支持 3D 图形的现代浏览器才能查看三维模型。下方测量数据仍可查看。', 'Se requiere conexión a internet y un navegador moderno con gráficos 3D para ver el modelo 3D. Las medidas siguen disponibles abajo.') + '</small><button type="button" data-act="start">' + T('Try again', '重试', 'Reintentar') + '</button>';
     }
   }
   function webglOk() {
@@ -2792,14 +4066,16 @@
     if (Core && typeof Core.loadThreeJs === 'function') return Core.loadThreeJs(H3.THREE_URLS);
     if (window.THREE && window.THREE.WebGLRenderer) return Promise.resolve(window.THREE);
     if (threePromise) return threePromise;
-    var attempt = function (i) {
-      if (i >= H3.THREE_URLS.length) return Promise.reject(new Error('3D engine unavailable'));
+    var attempt = function (i, lastErr) {
+      if (i >= H3.THREE_URLS.length) {
+        return Promise.reject(new Error('3D engine unavailable', lastErr ? { cause: lastErr } : undefined));
+      }
       return import(H3.THREE_URLS[i]).then(function (mod) {
         if (!window.THREE && mod && mod.WebGLRenderer) {
           try { window.THREE = mod; } catch (e0) {}
         }
         return mod;
-      }, function () { return attempt(i + 1); });
+      }, function (err) { return attempt(i + 1, err); });
     };
     threePromise = attempt(0).catch(function (e) { threePromise = null; throw e; });
     return threePromise;
@@ -2879,15 +4155,15 @@
     renderBadge(true);
     var t0 = Date.now();
     var once = function () {
-      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 30000);
+      var signal = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
+        ? AbortSignal.timeout(30000)
+        : undefined;
       // No query string is forwarded: a share token must only be counted by the page view itself.
-      return fetch('/api/house3d/' + encodeURIComponent(st.slug), { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined })
+      return fetch('/api/house3d/' + encodeURIComponent(st.slug), { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal: signal })
         .then(function (r) {
-          clearTimeout(timer);
           if (r.status === 202) return r.json().then(function (j) { return { pending: true, wait: j && j.retryAfterMs }; }, function () { return { pending: true }; });
           return r.ok ? r.json() : null;
-        }, function (e) { clearTimeout(timer); throw e; });
+        });
     };
     var loop = function () {
       return once().then(function (res) {
@@ -2954,12 +4230,15 @@
     showCover('loading');
     fetchServerScene();
     loadThree().then(function (THREE) {
+      st.three = THREE;
       var stage = $('#h3dStage'), canvas = $('#h3dCanvas'), labels = $('#h3dLabels');
       var reduced = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
       var initialSat = H3.resolveSatelliteConfig(st.rep, st.scene && st.scene.origin && st.scene.origin.lat, st.scene && st.scene.origin && st.scene.origin.lon);
       st.viewer = H3.createViewer(THREE, { stage: stage, canvas: canvas, labels: labels }, {
         reducedMotion: reduced,
         autoOrbit: !reduced,
+        materialMode: st.materialMode,
+        onMaterialMode: syncMaterialModeUi,
         onMeasure: syncMeasure,
         onPick: showTip,
         onSun: skyFor,
@@ -2994,6 +4273,7 @@
       if (st.sun.playWhenReady) { st.sun.playWhenReady = false; togglePlay(true); }
       setHint(T('Drag to rotate · scroll or pinch to zoom · tap a roof face, building or tree for its numbers', '拖动旋转 · 滚轮或双指缩放 · 点击屋面、建筑或树木查看数据', 'Arrastre para girar · rueda o pellizco para acercar · toque un faldón, edificio o árbol para ver sus medidas'), 6500);
       fetchServerScene();
+      maybeLoadExternalModel();
     }).catch(function (err) {
       if (window.console && console.warn) console.warn('house3d: the 3D view could not start', err);
       st.started = false; st.failed = true;
@@ -3067,11 +4347,90 @@
     return '<iframe src="' + escH(t.embedUrl) + '" title="' + escH(t.vendor) + '" loading="lazy" allowfullscreen allow="fullscreen; xr-spatial-tracking; gyroscope; accelerometer" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-presentation"></iframe>';
   }
 
+  function syncMaterialModeUi(mode) {
+    st.materialMode = mode || 'pbr';
+    var row = $('#h3dMatModes');
+    if (row && row.querySelectorAll) {
+      Array.prototype.forEach.call(row.querySelectorAll('[data-matmode]'), function (b) {
+        b.classList.toggle('on', b.getAttribute('data-matmode') === st.materialMode);
+      });
+    }
+    var rp = $('#h3dLayers [data-layer="roofphoto"]');
+    if (rp && rp.classList) rp.classList.toggle('on', st.materialMode === 'photo');
+    var sf = $('#h3dLayers [data-layer="solarflux"]');
+    if (sf && sf.classList) sf.classList.toggle('on', st.materialMode === 'solar');
+  }
+  function maybeLoadExternalModel() {
+    if (st.externalModelTried || !st.viewer || !st.three || !st.slug) return;
+    var resolver = st.externalModelSource || (typeof window !== 'undefined' && typeof window.__OPEN_ESTATE_HOUSE3D_SOURCE__ === 'function' ? window.__OPEN_ESTATE_HOUSE3D_SOURCE__ : null);
+    if (typeof resolver !== 'function') return;
+    st.externalModelTried = true;
+    Promise.resolve().then(function () { return resolver(st.slug, st.scene, st.rep); }).then(function (cfg) {
+      if (!cfg || typeof cfg !== 'object' || !st.viewer) return;
+      if (cfg.elevationUrlTemplate || cfg.cityTileUrlTemplate) {
+        st.viewer.setNeighborhoodRingConfig({
+          elevationUrlTemplate: cfg.elevationUrlTemplate,
+          cityTileUrlTemplate: cfg.cityTileUrlTemplate,
+          innerExcludeRadiusM: cfg.innerExcludeRadiusM,
+          outerRadiusM: cfg.outerRadiusM,
+          token: cfg.token,
+        });
+      }
+      var tryLoad = function (targetCfg) {
+        return H3.loadAuthenticatedGlbModel(st.three, targetCfg).then(function (loaded) {
+          if (loaded && loaded.group && st.viewer) {
+            st.viewer.setExternalGlbModel(loaded.group, { encrypted: loaded.encrypted, keyId: loaded.keyId });
+          }
+          return true;
+        });
+      };
+      if (cfg.assetUrl) {
+        return tryLoad(cfg).catch(function () {
+          if (cfg.fallbackModelUrl) {
+            return tryLoad({ assetUrl: cfg.fallbackModelUrl, format: 'glb', sameOrigin: true });
+          }
+          return false;
+        });
+      } else if (cfg.fallbackModelUrl) {
+        return tryLoad({ assetUrl: cfg.fallbackModelUrl, format: 'glb', sameOrigin: true }).catch(function () { return false; });
+      }
+    }).catch(function () { /* seamlessly keep standard OSS JSON viewer */ });
+  }
+  H3.getGeo3dRuntime = function () {
+    return st.geo3dRuntime || (typeof window !== 'undefined' && window.__OPEN_ESTATE_GEO3D_RUNTIME__) || null;
+  };
+  H3.registerGeo3dRuntime = function (rt) {
+    if (!rt || typeof rt !== 'object') return;
+    st.geo3dRuntime = rt;
+    if (st.viewer && typeof st.viewer.refreshNeighborhoodRing === 'function') {
+      st.viewer.refreshNeighborhoodRing();
+    }
+    if (st.viewer && st.three && (!st.viewer.hasExternalGlbModel || !st.viewer.hasExternalGlbModel())) {
+      st.externalModelTried = false;
+      maybeLoadExternalModel();
+    }
+  };
+  H3.registerExternalModelSource = function (fn) {
+    if (typeof fn !== 'function') return;
+    st.externalModelSource = fn;
+    st.externalModelTried = false;
+    if (st.viewer && st.three) maybeLoadExternalModel();
+  };
+  H3.setRoofLiftCutaway = function (amount) {
+    st.cutaway = Math.max(0, Math.min(1, Number(amount) || 0));
+    var sl = $('#h3dCutaway');
+    if (sl) sl.value = String(Math.round(st.cutaway * 100));
+    return st.viewer ? st.viewer.setRoofLiftCutaway(st.cutaway) : { amount: st.cutaway, active: st.cutaway > 0.001 };
+  };
+  H3.getCutawayState = function () {
+    return st.viewer ? st.viewer.getCutawayState() : { amount: st.cutaway, active: st.cutaway > 0.001 };
+  };
+
   /* ------------------------------------------------------------------ events */
   function onClick(ev) {
-    var t = ev.target, el = t && t.closest ? t.closest('[data-act],[data-view],[data-layer],[data-tour],[data-measure]') : null;
+    var t = ev.target, el = t && t.closest ? t.closest('[data-act],[data-view],[data-matmode],[data-layer],[data-tour],[data-measure]') : null;
     if (!el) return;
-    var act = el.getAttribute('data-act'), view = el.getAttribute('data-view'), layer = el.getAttribute('data-layer'), tour = el.getAttribute('data-tour');
+    var act = el.getAttribute('data-act'), view = el.getAttribute('data-view'), matmode = el.getAttribute('data-matmode'), layer = el.getAttribute('data-layer'), tour = el.getAttribute('data-tour');
     if (act === 'start') { start(); return; }
     if (act === 'play') { setSunMode('custom'); togglePlay(); return; }
     if (act === 'now') {
@@ -3107,6 +4466,11 @@
       if (row && row.querySelectorAll) Array.prototype.forEach.call(row.querySelectorAll('button'), function (b) { b.classList.toggle('on', b === el); });
       return;
     }
+    if (matmode) {
+      if (matmode === 'solar') requestSolarData();
+      syncMaterialModeUi(st.viewer.setMaterialMode(matmode));
+      return;
+    }
     var mk = el.getAttribute('data-measure');
     if (mk) {
       st.measure = st.viewer.setMeasure(st.measure === mk ? 'none' : mk);
@@ -3133,7 +4497,14 @@
   }
   function onInput(ev) {
     var t = ev.target;
-    if (!t || t.id !== 'h3dTime') return;
+    if (!t) return;
+    if (t.id === 'h3dCutaway') {
+      var amt = Math.max(0, Math.min(1, (Number(t.value) || 0) / 100));
+      st.cutaway = amt;
+      if (st.viewer) st.viewer.setRoofLiftCutaway(amt);
+      return;
+    }
+    if (t.id !== 'h3dTime') return;
     if (st.sun.playing) togglePlay(false);
     st.sun.minutes = Math.max(0, Math.min(1439, Number(t.value) || 0));
     setSunMode('custom');
@@ -3186,8 +4557,15 @@
       sec.addEventListener('input', onInput);
       sec.addEventListener('change', onChange);
       sec.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' && ev.target && ev.target.id === 'h3dTourUrl') { var b = $('[data-act="touradd"]'); if (b && b.click) b.click(); }
-        else if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.id === 'h3dCompass') { ev.preventDefault(); if (st.viewer) st.viewer.faceNorth(); }
+        if (ev.key === 'Enter' && ev.target && ev.target.id === 'h3dTourUrl') {
+          if (ev.isComposing || ev.keyCode === 229) return;
+          ev.preventDefault();
+          var b = $('[data-act="touradd"]'); if (b && b.click) b.click();
+        }
+        else if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.id === 'h3dCompass') {
+          if (ev.isComposing || ev.keyCode === 229) return;
+          ev.preventDefault(); if (st.viewer) st.viewer.faceNorth();
+        }
       });
     }
     renderTour();

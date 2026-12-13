@@ -19,13 +19,21 @@ use crate::extensions::shared_cache::{
 };
 use crate::guardrails::{
     apply_security_headers, clean_untrusted_text, enforce_allowed_body_keys,
-    enforce_json_depth_and_size, validate_slug_param, verify_same_origin, GuardrailError,
+    enforce_json_depth_and_size, validate_slug_param, verify_same_origin,
+    verify_same_origin_no_ct, GuardrailError,
+};
+use crate::property::floorplan::{
+    analyze_floorplan_bytes_programmatic, augment_floorplan_via_llm, calibrate_scale,
+    map_photos_to_floorplan_rooms, parse_architectural_dimensions, ClientGeometryInput,
+    FloorPlanDoorway, FloorPlanMapEntry, FloorPlanOcrConfig, FloorPlanParseResult,
+    FloorPlanPhotoPlacement, FloorPlanRoom, FloorPlanWall, PhotoCandidateDescriptor,
 };
 use crate::property::media::{
     ensure_property_media_on_report_with_env, resolve_regional_ortho, resolve_satellite_source,
     upgrade_outdated_aerial_cards_on_report, RegionalOrthoRegion, ResolvedSatelliteSource,
     SatelliteProviderKind,
 };
+use crate::web::orchestrator::DbLlmCache;
 use crate::registry::endpoints::{
     ARCGIS_BASEMAPS_WORLD_IMAGERY_BASE_URL, ARCGIS_WORLD_IMAGERY_EXPORT_FALLBACK_URL,
     ARCGIS_WORLD_IMAGERY_TILE_FALLBACK_URL, GOOGLE_MAP_TILES_2D_BASE_URL,
@@ -34,6 +42,7 @@ use crate::registry::endpoints::{
     MAPBOX_SATELLITE_TILES_BASE_URL, SCC_SJ_ORTHO_2025_EXPORT_URL, SCC_SJ_ORTHO_2025_TILE_URL,
     USGS_IMAGERY_ONLY_EXPORT_URL, USGS_IMAGERY_ONLY_TILE_URL,
 };
+use crate::memory_guard::{cache_budget_bytes, weigh_bytes, KeyedMutexGuard, KeyedMutexPool};
 use crate::shared::EnvConfig;
 use crate::web::hooks::authorize_cached_report;
 use crate::web::server::{
@@ -48,7 +57,6 @@ use axum::{
 use base64::engine::general_purpose::{STANDARD as B64_STD, STANDARD_NO_PAD as B64_NO_PAD};
 use base64::Engine;
 use chrono::Utc;
-use dashmap::DashMap;
 use moka::future::Cache;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -58,10 +66,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
@@ -75,6 +81,8 @@ pub const MAX_UPLOADS_PER_SLUG: usize = 48;
 const MAX_HOTSPOTS_PER_ROOM: usize = 24;
 /// Maximum saved 3D tour embeds per property report slug.
 const MAX_TOURS_PER_SLUG: usize = 8;
+/// Maximum persisted interactive floor plans per property report slug.
+const MAX_FLOORPLANS_PER_SLUG: usize = 12;
 /// Polite upstream fetch timeout (`<= 5s`).
 const REMOTE_FETCH_TIMEOUT: Duration = Duration::from_millis(4_800);
 /// Maximum validated redirect hops when fetching a permitted open-data image URL.
@@ -83,15 +91,12 @@ const MAX_REDIRECT_HOPS: usize = 3;
 const POLITE_MEDIA_CACHE_UA: &str =
     "Open Estate/1.0 (+https://openestate.org; open-gis-media-cache)";
 
-static SLUG_MANIFEST_LOCKS: Lazy<DashMap<String, Arc<Mutex<()>>>> = Lazy::new(DashMap::new);
+static SLUG_MANIFEST_LOCKS: Lazy<KeyedMutexPool> = Lazy::new(KeyedMutexPool::new);
 static SAFE_ID_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,80}$").expect("safe media id regex"));
 
-fn slug_lock(slug: &str) -> Arc<Mutex<()>> {
-    SLUG_MANIFEST_LOCKS
-        .entry(slug.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+async fn lock_slug_manifest(slug: &str) -> KeyedMutexGuard<'static> {
+    SLUG_MANIFEST_LOCKS.lock(slug).await
 }
 
 /// Resolves `<data_dir>/media/<slug>` when `data_dir` is configured, falling back to
@@ -1062,6 +1067,8 @@ pub struct MediaManifestDisk {
     pub remote_order: Vec<String>,
     #[serde(default)]
     pub tours: Vec<ValidatedTour>,
+    #[serde(default)]
+    pub floor_plans: Vec<FloorPlanMapEntry>,
 }
 
 fn manifest_version() -> u32 {
@@ -1145,8 +1152,17 @@ fn normalize_category(raw: Option<&str>, default_cat: &str) -> String {
         "street" => "street".to_string(),
         "aerial" => "aerial".to_string(),
         "parcel" => "parcel".to_string(),
+        "floorplan" | "floor plan" | "floor-plan" | "floor_plan" => "floorplan".to_string(),
         _ => default_cat.to_string(),
     }
+}
+
+fn looks_like_floorplan_text(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    low.contains("floorplan")
+        || low.contains("floor plan")
+        || low.contains("floor-plan")
+        || low.contains("floor_plan")
 }
 
 fn is_auto_aerial_card_id(id: &str) -> bool {
@@ -1739,8 +1755,7 @@ pub async fn handle_media_manifest_get(
 
     let canonical_slug = rec.slug.clone();
     let media_dir = resolve_media_dir(&state, &canonical_slug);
-    let lock = slug_lock(&canonical_slug);
-    let _guard = lock.lock().await;
+    let _guard = lock_slug_manifest(&canonical_slug).await;
 
     let mut manifest = load_manifest_disk(&media_dir).await;
     let (changed, dropped_count, invalidated_stems) =
@@ -1808,6 +1823,7 @@ pub async fn handle_media_manifest_get(
             "items": items,
             "panos": panos,
             "tours": combined_tours,
+            "floorPlans": manifest.floor_plans,
         }),
     )
 }
@@ -1855,8 +1871,7 @@ pub async fn handle_media_file_get(
 
     // 1. Inspect manifest (auto-syncing from report if needed) under short lock
     let remote_target: Option<(String, bool)> = {
-        let lock = slug_lock(&canonical_slug);
-        let _guard = lock.lock().await;
+        let _guard = lock_slug_manifest(&canonical_slug).await;
         let mut manifest = load_manifest_disk(&media_dir).await;
 
         if let Some(up) = manifest.uploads.iter().find(|u| u.id == clean_id) {
@@ -1968,8 +1983,7 @@ pub async fn handle_media_file_get(
     if let Err(e) = atomic_write_bytes(&disk_path, &bytes).await {
         tracing::warn!(slug = %canonical_slug, id = %clean_id, error = %e, "Failed writing cached media file");
     } else {
-        let lock = slug_lock(&canonical_slug);
-        let _guard = lock.lock().await;
+        let _guard = lock_slug_manifest(&canonical_slug).await;
         let mut manifest = load_manifest_disk(&media_dir).await;
         if let Some(rem) = manifest.remote_items.get_mut(clean_id) {
             if store_as_separate_thumb {
@@ -2194,12 +2208,20 @@ pub async fn handle_media_upload_post(
             cleaned
         }
     };
-    let default_cat = if is_pano_360 { "staging" } else { "exterior" };
+    let default_cat = if is_pano_360 {
+        "staging"
+    } else if looks_like_floorplan_text(&filename)
+        || looks_like_floorplan_text(&room_tag)
+        || looks_like_floorplan_text(&caption)
+    {
+        "floorplan"
+    } else {
+        "exterior"
+    };
     let category = normalize_category(body.get("category").and_then(Value::as_str), default_cat);
 
     let media_dir = resolve_media_dir(&state, &canonical_slug);
-    let lock = slug_lock(&canonical_slug);
-    let _guard = lock.lock().await;
+    let _guard = lock_slug_manifest(&canonical_slug).await;
 
     let mut manifest = load_manifest_disk(&media_dir).await;
     if manifest.uploads.len() >= MAX_UPLOADS_PER_SLUG {
@@ -2383,8 +2405,7 @@ pub async fn handle_media_hotspots_post(
     }
 
     let media_dir = resolve_media_dir(&state, &canonical_slug);
-    let lock = slug_lock(&canonical_slug);
-    let _guard = lock.lock().await;
+    let _guard = lock_slug_manifest(&canonical_slug).await;
 
     let mut manifest = load_manifest_disk(&media_dir).await;
     let Some(up) = manifest.uploads.iter_mut().find(|u| u.id == from_id) else {
@@ -2446,8 +2467,7 @@ pub async fn handle_media_tour_post(
     let canonical_slug = rec.slug;
 
     let media_dir = resolve_media_dir(&state, &canonical_slug);
-    let lock = slug_lock(&canonical_slug);
-    let _guard = lock.lock().await;
+    let _guard = lock_slug_manifest(&canonical_slug).await;
     let mut manifest = load_manifest_disk(&media_dir).await;
 
     if body.get("clear").and_then(Value::as_bool) == Some(true) {
@@ -2523,6 +2543,1206 @@ pub async fn handle_media_tour_post(
     ))
 }
 
+// =================================================================================================
+// Interactive 2D Floor Plan Analysis, Photo-to-Room Placement & CRUD Endpoints
+// =================================================================================================
+
+fn validate_safe_id(raw: &str, field_name: &str) -> Result<String, Response> {
+    let trimmed = raw.trim();
+    if !SAFE_ID_RE.is_match(trimmed) {
+        return Err(map_guardrail(GuardrailError::new(
+            "INVALID_IDENTIFIER",
+            format!("Field `{field_name}` must be a valid alphanumeric/hyphen/underscore id."),
+            400,
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_uv_pair(uv: [f64; 2], field_name: &str) -> Result<[f64; 2], Response> {
+    let [u, v] = uv;
+    if !u.is_finite() || !v.is_finite() || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return Err(map_guardrail(GuardrailError::new(
+            "INVALID_COORDINATE_BOUNDS",
+            format!("Field `{field_name}` coordinates must lie within [0.0, 1.0]."),
+            400,
+        )));
+    }
+    Ok([(u * 10_000.0).round() / 10_000.0, (v * 10_000.0).round() / 10_000.0])
+}
+
+fn validate_floorplan_rooms(raw: &[FloorPlanRoom]) -> Result<Vec<FloorPlanRoom>, Response> {
+    if raw.len() > 64 {
+        return Err(map_guardrail(GuardrailError::new(
+            "TOO_MANY_ROOMS",
+            "Maximum of 64 rooms per floor plan exceeded.",
+            400,
+        )));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for r in raw {
+        let id = validate_safe_id(&r.id, "rooms[].id")?;
+        let label = scrub_media_text(&r.label, 64);
+        if label.is_empty() {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_ROOM_LABEL",
+                "Room `label` cannot be empty.",
+                400,
+            )));
+        }
+        let room_type = {
+            let cleaned = scrub_media_text(&r.room_type, 40).to_ascii_lowercase();
+            if cleaned.is_empty() { "room".to_string() } else { cleaned }
+        };
+        if r.polygon_uv.len() > 256 {
+            return Err(map_guardrail(GuardrailError::new(
+                "POLYGON_TOO_LARGE",
+                "Room `polygonUv` cannot exceed 256 vertices.",
+                400,
+            )));
+        }
+        let mut poly = Vec::with_capacity(r.polygon_uv.len());
+        for &pt in &r.polygon_uv {
+            poly.push(validate_uv_pair(pt, "rooms[].polygonUv")?);
+        }
+        let centroid_uv = validate_uv_pair(r.centroid_uv, "rooms[].centroidUv")?;
+        let dimensions_text = r
+            .dimensions_text
+            .as_deref()
+            .map(|d| scrub_media_text(d, 48))
+            .filter(|s| !s.is_empty());
+        out.push(FloorPlanRoom {
+            id,
+            label,
+            room_type,
+            polygon_uv: poly,
+            centroid_uv,
+            dimensions_text,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_floorplan_walls(raw: &[FloorPlanWall]) -> Result<Vec<FloorPlanWall>, Response> {
+    if raw.len() > 512 {
+        return Err(map_guardrail(GuardrailError::new(
+            "TOO_MANY_WALLS",
+            "Maximum of 512 wall segments per floor plan exceeded.",
+            400,
+        )));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for w in raw {
+        let id = validate_safe_id(&w.id, "walls[].id")?;
+        let start_uv = validate_uv_pair(w.start_uv, "walls[].startUv")?;
+        let end_uv = validate_uv_pair(w.end_uv, "walls[].endUv")?;
+        if !w.thickness_uv.is_finite() || !(0.0..=0.25).contains(&w.thickness_uv) {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_WALL_THICKNESS",
+                "Wall `thicknessUv` must be finite in [0.0, 0.25].",
+                400,
+            )));
+        }
+        out.push(FloorPlanWall {
+            id,
+            start_uv,
+            end_uv,
+            thickness_uv: (w.thickness_uv * 10_000.0).round() / 10_000.0,
+            is_exterior: w.is_exterior,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_floorplan_doorways(raw: &[FloorPlanDoorway]) -> Result<Vec<FloorPlanDoorway>, Response> {
+    if raw.len() > 128 {
+        return Err(map_guardrail(GuardrailError::new(
+            "TOO_MANY_DOORWAYS",
+            "Maximum of 128 doorways per floor plan exceeded.",
+            400,
+        )));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for d in raw {
+        let id = validate_safe_id(&d.id, "doorways[].id")?;
+        let start_uv = validate_uv_pair(d.start_uv, "doorways[].startUv")?;
+        let end_uv = validate_uv_pair(d.end_uv, "doorways[].endUv")?;
+        let room_a = match d.room_a.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ra) => Some(validate_safe_id(ra, "doorways[].roomA")?),
+            None => None,
+        };
+        let room_b = match d.room_b.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(rb) => Some(validate_safe_id(rb, "doorways[].roomB")?),
+            None => None,
+        };
+        out.push(FloorPlanDoorway {
+            id,
+            start_uv,
+            end_uv,
+            room_a,
+            room_b,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_floorplan_placements(
+    raw: &[FloorPlanPhotoPlacement],
+) -> Result<Vec<FloorPlanPhotoPlacement>, Response> {
+    if raw.len() > 128 {
+        return Err(map_guardrail(GuardrailError::new(
+            "TOO_MANY_PLACEMENTS",
+            "Maximum of 128 photo placements per floor plan exceeded.",
+            400,
+        )));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for p in raw {
+        let media_id = validate_safe_id(&p.media_id, "photoPlacements[].mediaId")?;
+        let source = match p.source.trim().to_ascii_lowercase().as_str() {
+            "llm" => "llm".to_string(),
+            "programmatic" => "programmatic".to_string(),
+            _ => "manual".to_string(),
+        };
+        if !p.confidence.is_finite() || !(0.0..=1.0).contains(&p.confidence) {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_CONFIDENCE",
+                "Placement `confidence` must be finite in [0.0, 1.0].",
+                400,
+            )));
+        }
+        if !p.yaw_deg.is_finite() {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_YAW",
+                "Placement `yawDeg` must be finite.",
+                400,
+            )));
+        }
+        if !p.fov_deg.is_finite() || !(15.0..=170.0).contains(&p.fov_deg) {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_FOV",
+                "Placement `fovDeg` must be finite in [15.0, 170.0].",
+                400,
+            )));
+        }
+        let mut primary_room_id = match p
+            .primary_room_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(rid) => Some(validate_safe_id(rid, "photoPlacements[].primaryRoomId")?),
+            None => None,
+        };
+        let mut visible_room_ids = Vec::with_capacity(p.visible_room_ids.len());
+        for vr in &p.visible_room_ids {
+            if !vr.trim().is_empty() {
+                visible_room_ids.push(validate_safe_id(vr, "photoPlacements[].visibleRoomIds")?);
+            }
+        }
+        let mut camera_uv = match p.camera_uv {
+            Some(uv) => Some(validate_uv_pair(uv, "photoPlacements[].cameraUv")?),
+            None => None,
+        };
+        if source != "manual" && p.confidence < 0.60 {
+            primary_room_id = None;
+            visible_room_ids.clear();
+            camera_uv = None;
+        }
+        out.push(FloorPlanPhotoPlacement {
+            media_id,
+            primary_room_id,
+            visible_room_ids,
+            camera_uv,
+            yaw_deg: (p.yaw_deg.rem_euclid(360.0) * 10.0).round() / 10.0,
+            fov_deg: (p.fov_deg * 10.0).round() / 10.0,
+            confidence: (p.confidence * 100.0).round() / 100.0,
+            source,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+enum FloorPlanMediaSource {
+    Upload {
+        id: String,
+        rel_path: String,
+        mime_type: String,
+        width: u32,
+        height: u32,
+        title_hint: String,
+    },
+    Remote {
+        id: String,
+        remote_url: String,
+        cached_file: Option<String>,
+        title_hint: String,
+    },
+}
+
+#[derive(Clone)]
+struct ManifestPhotoSource {
+    id: String,
+    category: String,
+    room_tag: String,
+    caption: String,
+    filename: String,
+    mime_type: String,
+    is_uploaded: bool,
+    rel_path: Option<String>,
+    cached_file: Option<String>,
+}
+
+/// `POST /api/media/:slug/floorplan/analyze`
+pub async fn handle_media_floorplan_analyze_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+    AxumPath(slug): AxumPath<String>,
+    raw_body: Result<Bytes, BytesRejection>,
+) -> ApiResult {
+    verify_same_origin(&headers, req_host_str(&headers), &state.env).map_err(map_guardrail)?;
+    let clean_slug = validate_slug_param(&slug).map_err(map_guardrail)?;
+
+    let body = parse_bounded_json(raw_body, 4 * 1024 * 1024, 10, 16_384)?;
+    enforce_allowed_body_keys(
+        &body,
+        &["mediaId", "useLlm", "title", "levelIndex", "clientGeometry"],
+    )
+    .map_err(map_guardrail)?;
+
+    let requested_media_id = match body.get("mediaId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            Some(validate_safe_id(s, "mediaId")?)
+        }
+        Some(Value::String(_)) => None,
+        _ => {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_MEDIA_ID",
+                "`mediaId` must be a string.",
+                400,
+            )));
+        }
+    };
+    let use_llm = body.get("useLlm").and_then(Value::as_bool).unwrap_or(true);
+    let custom_title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|s| scrub_media_text(s, 120))
+        .filter(|s| !s.is_empty());
+    let custom_level = body
+        .get("levelIndex")
+        .and_then(Value::as_u64)
+        .and_then(|v| (v <= 20).then_some(v as u32));
+
+    let client_geometry_opt: Option<ClientGeometryInput> = match body.get("clientGeometry") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let mut cg: ClientGeometryInput = serde_json::from_value(v.clone()).map_err(|_| {
+                map_guardrail(GuardrailError::new(
+                    "INVALID_CLIENT_GEOMETRY",
+                    "`clientGeometry` failed schema validation.",
+                    400,
+                ))
+            })?;
+            cg.rooms = validate_floorplan_rooms(&cg.rooms)?;
+            cg.walls = validate_floorplan_walls(&cg.walls)?;
+            cg.doorways = validate_floorplan_doorways(&cg.doorways)?;
+            Some(cg)
+        }
+    };
+
+    let rec = authorize_cached_report(
+        &state,
+        &clean_slug,
+        &headers,
+        raw_query.as_deref().unwrap_or(""),
+        false,
+    )
+    .await?
+    .record;
+    let canonical_slug = rec.slug;
+    let media_dir = resolve_media_dir(&state, &canonical_slug);
+
+    // 1. Snapshot manifest & resolve target floor plan + photo candidates under short lock
+    let (target_source, photo_sources, existing_fp, next_level_idx) = {
+        let _guard = lock_slug_manifest(&canonical_slug).await;
+        let mut manifest = load_manifest_disk(&media_dir).await;
+        let (changed, _, invalidated_stems) =
+            sync_report_items_into_manifest_collecting(&rec.report, &state.env, &mut manifest);
+        if !invalidated_stems.is_empty() {
+            remove_cached_stem_files(&media_dir, &invalidated_stems).await;
+        }
+        if changed {
+            let _ = save_manifest_disk(&media_dir, &manifest).await;
+        }
+
+        let target: Option<FloorPlanMediaSource> = if let Some(ref mid) = requested_media_id {
+            if let Some(up) = manifest.uploads.iter().find(|u| u.id == *mid) {
+                Some(FloorPlanMediaSource::Upload {
+                    id: up.id.clone(),
+                    rel_path: up.rel_path.clone(),
+                    mime_type: up.mime_type.clone(),
+                    width: up.width,
+                    height: up.height,
+                    title_hint: if up.room_tag.is_empty() {
+                        "Floor Plan".to_string()
+                    } else {
+                        up.room_tag.clone()
+                    },
+                })
+            } else {
+                manifest.remote_items.get(mid).map(|rem| FloorPlanMediaSource::Remote {
+                    id: rem.id.clone(),
+                    remote_url: rem.remote_url.clone(),
+                    cached_file: rem.cached_file.clone(),
+                    title_hint: if rem.room_tag.is_empty() {
+                        "Floor Plan".to_string()
+                    } else {
+                        rem.room_tag.clone()
+                    },
+                })
+            }
+        } else {
+            let up_pick = manifest
+                .uploads
+                .iter()
+                .find(|u| {
+                    u.category == "floorplan"
+                        || looks_like_floorplan_text(&u.room_tag)
+                        || looks_like_floorplan_text(&u.caption)
+                        || looks_like_floorplan_text(&u.filename)
+                })
+                .map(|up| FloorPlanMediaSource::Upload {
+                    id: up.id.clone(),
+                    rel_path: up.rel_path.clone(),
+                    mime_type: up.mime_type.clone(),
+                    width: up.width,
+                    height: up.height,
+                    title_hint: if up.room_tag.is_empty() {
+                        "Floor Plan".to_string()
+                    } else {
+                        up.room_tag.clone()
+                    },
+                });
+            up_pick.or_else(|| {
+                manifest.remote_order.iter().find_map(|rid| {
+                    let rem = manifest.remote_items.get(rid)?;
+                    if rem.category == "floorplan"
+                        || looks_like_floorplan_text(&rem.room_tag)
+                        || looks_like_floorplan_text(&rem.caption)
+                    {
+                        Some(FloorPlanMediaSource::Remote {
+                            id: rem.id.clone(),
+                            remote_url: rem.remote_url.clone(),
+                            cached_file: rem.cached_file.clone(),
+                            title_hint: if rem.room_tag.is_empty() {
+                                "Floor Plan".to_string()
+                            } else {
+                                rem.room_tag.clone()
+                            },
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+        };
+
+        let target = target.ok_or_else(|| {
+            json_response(
+                StatusCode::NOT_FOUND,
+                json!({
+                    "ok": false,
+                    "code": "FLOORPLAN_MEDIA_NOT_FOUND",
+                    "error": "No floor plan image was found in this property's uploaded or remote media.",
+                }),
+            )
+        })?;
+
+        let target_id = match &target {
+            FloorPlanMediaSource::Upload { id, .. } | FloorPlanMediaSource::Remote { id, .. } => {
+                id.as_str()
+            }
+        };
+
+        let mut p_sources = Vec::new();
+        for up in &manifest.uploads {
+            if up.id == target_id || up.category == "floorplan" {
+                continue;
+            }
+            p_sources.push(ManifestPhotoSource {
+                id: up.id.clone(),
+                category: up.category.clone(),
+                room_tag: up.room_tag.clone(),
+                caption: up.caption.clone(),
+                filename: up.filename.clone(),
+                mime_type: up.mime_type.clone(),
+                is_uploaded: true,
+                rel_path: Some(up.rel_path.clone()),
+                cached_file: None,
+            });
+        }
+        for rid in &manifest.remote_order {
+            if rid == target_id {
+                continue;
+            }
+            if let Some(rem) = manifest.remote_items.get(rid) {
+                if rem.category == "floorplan" {
+                    continue;
+                }
+                p_sources.push(ManifestPhotoSource {
+                    id: rem.id.clone(),
+                    category: rem.category.clone(),
+                    room_tag: rem.room_tag.clone(),
+                    caption: rem.caption.clone(),
+                    filename: String::new(),
+                    mime_type: "image/jpeg".to_string(),
+                    is_uploaded: false,
+                    rel_path: None,
+                    cached_file: rem.cached_file.clone(),
+                });
+            }
+        }
+
+        let existing = manifest
+            .floor_plans
+            .iter()
+            .find(|fp| fp.media_id == target_id)
+            .cloned();
+        let next_lvl = manifest.floor_plans.len() as u32;
+        (target, p_sources, existing, next_lvl)
+    };
+
+    // 2. Load floor plan bytes & photo bytes outside mutex
+    let (target_media_id, fp_bytes, fp_mime, w_hint, h_hint, title_hint) = match target_source {
+        FloorPlanMediaSource::Upload {
+            id,
+            rel_path,
+            mime_type,
+            width,
+            height,
+            title_hint,
+        } => {
+            if !is_safe_relative_media_path(&rel_path) {
+                return Err(map_guardrail(GuardrailError::new(
+                    "INVALID_MEDIA_PATH",
+                    "Unsafe uploaded file path.",
+                    400,
+                )));
+            }
+            let bytes = tokio::fs::read(media_dir.join(&rel_path))
+                .await
+                .map_err(|_| {
+                    json_response(
+                        StatusCode::NOT_FOUND,
+                        json!({
+                            "ok": false,
+                            "code": "FLOORPLAN_FILE_MISSING",
+                            "error": "Floor plan media file is missing from disk.",
+                        }),
+                    )
+                })?;
+            (
+                id,
+                bytes,
+                Some(mime_type),
+                Some(width),
+                Some(height),
+                title_hint,
+            )
+        }
+        FloorPlanMediaSource::Remote {
+            id,
+            remote_url,
+            cached_file,
+            title_hint,
+        } => {
+            let mut found_bytes: Option<(Vec<u8>, ImageFormat)> = None;
+            if let Some(ref cf) = cached_file {
+                found_bytes = try_read_cached_disk_image(&media_dir, cf).await;
+            }
+            if found_bytes.is_none() {
+                for ext in ["jpg", "png", "webp", "avif"] {
+                    let rel = format!("{id}.{ext}");
+                    if let Some(pair) = try_read_cached_disk_image(&media_dir, &rel).await {
+                        found_bytes = Some(pair);
+                        break;
+                    }
+                }
+            }
+            let (bytes, fmt) = match found_bytes {
+                Some(pair) => pair,
+                None => {
+                    if let Some(sat_q) = strip_internal_satellite_export_query(&remote_url) {
+                        let (b, fmt, _) = fetch_satellite_export_for_query(
+                            &state.env,
+                            Some(&state.db),
+                            state.data_dir.as_deref(),
+                            sat_q,
+                        )
+                        .await
+                        .map_err(map_guardrail)?;
+                        (b.to_vec(), fmt)
+                    } else {
+                        let (b, fmt) = fetch_permitted_remote_image(&remote_url, &state.env)
+                            .await
+                            .map_err(map_guardrail)?;
+                        let file_name = format!("{id}.{}", fmt.extension());
+                        let _ = atomic_write_bytes(&media_dir.join(&file_name), &b).await;
+                        (b.to_vec(), fmt)
+                    }
+                }
+            };
+            let dims = parse_image_dimensions(&bytes, fmt);
+            (
+                id,
+                bytes,
+                Some(fmt.mime_type().to_string()),
+                dims.map(|d| d.0),
+                dims.map(|d| d.1),
+                title_hint,
+            )
+        }
+    };
+
+    let report_sqft = [
+        "/facts/sqft",
+        "/facts/livingAreaSqft",
+        "/modules/facts/data/sqft",
+        "/modules/facts/data/livingAreaSqft",
+    ]
+    .into_iter()
+    .find_map(|ptr| rec.report.pointer(ptr).and_then(Value::as_f64))
+    .filter(|v| v.is_finite() && *v > 0.0);
+
+    // 3. Programmatic-first CV + OCR parsing on blocking pool
+    let ocr_cfg = FloorPlanOcrConfig::from_env_config(&state.env);
+    let fp_bytes_for_blocking = fp_bytes.clone();
+    let prog_res = tokio::task::spawn_blocking(move || {
+        analyze_floorplan_bytes_programmatic(
+            &fp_bytes_for_blocking,
+            w_hint,
+            h_hint,
+            report_sqft,
+            &ocr_cfg,
+        )
+    })
+    .await
+    .map_err(|_| {
+        map_guardrail(GuardrailError::new(
+            "FLOORPLAN_PARSE_PANIC",
+            "Floor plan parser task failed.",
+            500,
+        ))
+    })?;
+
+    let mut parsed: FloorPlanParseResult = match prog_res {
+        Ok(mut res) => {
+            if let Some(ref cg) = client_geometry_opt {
+                if res.rooms.is_empty() && !cg.rooms.is_empty() {
+                    let wp = cg.width_px.or(w_hint).unwrap_or(res.width_px.max(1));
+                    let hp = cg.height_px.or(h_hint).unwrap_or(res.height_px.max(1));
+                    let empty_dims: Vec<Option<(f64, f64)>> = cg
+                        .rooms
+                        .iter()
+                        .map(|r| {
+                            r.dimensions_text
+                                .as_deref()
+                                .and_then(parse_architectural_dimensions)
+                                .map(|d| (d.width_meters, d.height_meters))
+                        })
+                        .collect();
+                    let (mx, my, sc) =
+                        calibrate_scale(wp, hp, &cg.rooms, &empty_dims, report_sqft);
+                    res.width_px = wp;
+                    res.height_px = hp;
+                    res.rooms = cg.rooms.clone();
+                    if !cg.walls.is_empty() {
+                        res.walls = cg.walls.clone();
+                    }
+                    if !cg.doorways.is_empty() {
+                        res.doorways = cg.doorways.clone();
+                    }
+                    res.meters_per_uv_x = mx;
+                    res.meters_per_uv_y = my;
+                    res.scale_confidence = sc;
+                    res.analysis_method = "client_geometry".to_string();
+                    res.labeled_rooms_count =
+                        res.rooms.iter().filter(|r| r.room_type != "room").count();
+                } else if !cg.rooms.is_empty() {
+                    // Preserve server CV geometry; enrich unlabeled rooms from overlapping client labels
+                    for r in &mut res.rooms {
+                        if r.room_type == "room" {
+                            if let Some(best) = cg.rooms.iter().min_by(|a, b| {
+                                let da = (a.centroid_uv[0] - r.centroid_uv[0]).powi(2)
+                                    + (a.centroid_uv[1] - r.centroid_uv[1]).powi(2);
+                                let db = (b.centroid_uv[0] - r.centroid_uv[0]).powi(2)
+                                    + (b.centroid_uv[1] - r.centroid_uv[1]).powi(2);
+                                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                            }) {
+                                let dist = ((best.centroid_uv[0] - r.centroid_uv[0]).powi(2)
+                                    + (best.centroid_uv[1] - r.centroid_uv[1]).powi(2))
+                                .sqrt();
+                                if dist <= 0.16 && best.room_type != "room" {
+                                    r.label = best.label.clone();
+                                    r.room_type = best.room_type.clone();
+                                    if r.dimensions_text.is_none() {
+                                        r.dimensions_text = best.dimensions_text.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    res.labeled_rooms_count =
+                        res.rooms.iter().filter(|r| r.room_type != "room").count();
+                    let dim_pairs: Vec<Option<(f64, f64)>> = res
+                        .rooms
+                        .iter()
+                        .map(|r| {
+                            r.dimensions_text
+                                .as_deref()
+                                .and_then(parse_architectural_dimensions)
+                                .map(|d| (d.width_meters, d.height_meters))
+                        })
+                        .collect();
+                    let (mx, my, sc) = calibrate_scale(
+                        res.width_px,
+                        res.height_px,
+                        &res.rooms,
+                        &dim_pairs,
+                        report_sqft,
+                    );
+                    if mx.is_some() {
+                        res.meters_per_uv_x = mx;
+                        res.meters_per_uv_y = my;
+                        res.scale_confidence = sc;
+                    }
+                }
+            }
+            res
+        }
+        Err(_) => {
+            if let Some(cg) = client_geometry_opt {
+                let wp = cg.width_px.or(w_hint).unwrap_or(1000).max(1);
+                let hp = cg.height_px.or(h_hint).unwrap_or(1000).max(1);
+                let dim_pairs: Vec<Option<(f64, f64)>> = cg
+                    .rooms
+                    .iter()
+                    .map(|r| {
+                        r.dimensions_text
+                            .as_deref()
+                            .and_then(parse_architectural_dimensions)
+                            .map(|d| (d.width_meters, d.height_meters))
+                    })
+                    .collect();
+                let (mx, my, sc) = calibrate_scale(wp, hp, &cg.rooms, &dim_pairs, report_sqft);
+                let labeled = cg.rooms.iter().filter(|r| r.room_type != "room").count();
+                FloorPlanParseResult {
+                    width_px: wp,
+                    height_px: hp,
+                    meters_per_uv_x: mx,
+                    meters_per_uv_y: my,
+                    scale_confidence: sc,
+                    analysis_method: "client_geometry".to_string(),
+                    heuristic: None,
+                    rooms: cg.rooms,
+                    walls: cg.walls,
+                    doorways: cg.doorways,
+                    ocr_words_count: 0,
+                    labeled_rooms_count: labeled,
+                }
+            } else {
+                FloorPlanParseResult {
+                    width_px: w_hint.unwrap_or(1000),
+                    height_px: h_hint.unwrap_or(1000),
+                    meters_per_uv_x: None,
+                    meters_per_uv_y: None,
+                    scale_confidence: "schematic".to_string(),
+                    analysis_method: "programmatic_cv".to_string(),
+                    heuristic: None,
+                    rooms: Vec::new(),
+                    walls: Vec::new(),
+                    doorways: Vec::new(),
+                    ocr_words_count: 0,
+                    labeled_rooms_count: 0,
+                }
+            }
+        }
+    };
+
+    // 4. Optional LLM Vision fallback ONLY when programmatic OCR + CV yielded < 2 labeled rooms
+    let llm_cache = DbLlmCache(state.db.clone());
+    if parsed.labeled_rooms_count < 2 && use_llm && state.env.llm_configured() {
+        let _ = augment_floorplan_via_llm(
+            &state.http,
+            &state.env,
+            Some(&llm_cache),
+            &fp_bytes,
+            fp_mime.as_deref(),
+            &mut parsed,
+            report_sqft,
+        )
+        .await;
+    }
+
+    // 5. Load available photo bytes from disk & map interior gallery photos onto rooms
+    let mut photo_descriptors: Vec<PhotoCandidateDescriptor> =
+        Vec::with_capacity(photo_sources.len());
+    for ps in photo_sources {
+        let mut loaded_bytes: Option<Vec<u8>> = None;
+        let mut mime = ps.mime_type.clone();
+        if ps.is_uploaded {
+            if let Some(ref rel) = ps.rel_path {
+                if is_safe_relative_media_path(rel) {
+                    if let Ok(b) = tokio::fs::read(media_dir.join(rel)).await {
+                        loaded_bytes = Some(b);
+                    }
+                }
+            }
+        } else if let Some(ref cf) = ps.cached_file {
+            if let Some((b, fmt)) = try_read_cached_disk_image(&media_dir, cf).await {
+                mime = fmt.mime_type().to_string();
+                loaded_bytes = Some(b);
+            }
+        } else {
+            for ext in ["jpg", "png", "webp"] {
+                let rel = format!("{}.{ext}", ps.id);
+                if let Some((b, fmt)) = try_read_cached_disk_image(&media_dir, &rel).await {
+                    mime = fmt.mime_type().to_string();
+                    loaded_bytes = Some(b);
+                    break;
+                }
+            }
+        }
+
+        photo_descriptors.push(PhotoCandidateDescriptor {
+            media_id: ps.id.clone(),
+            category: ps.category,
+            room_tag: ps.room_tag,
+            caption: ps.caption,
+            filename: ps.filename,
+            mime_type: mime,
+            is_uploaded: ps.is_uploaded,
+            is_auto_aerial: is_auto_aerial_card_id(&ps.id),
+            image_bytes: loaded_bytes,
+        });
+    }
+
+    let photo_placements = map_photos_to_floorplan_rooms(
+        &state.http,
+        &state.env,
+        Some(&llm_cache),
+        &fp_bytes,
+        fp_mime.as_deref(),
+        &parsed.rooms,
+        &parsed.doorways,
+        &photo_descriptors,
+        use_llm,
+    )
+    .await;
+
+    // Scrub text fields before persisting
+    for r in &mut parsed.rooms {
+        r.label = scrub_media_text(&r.label, 64);
+        if r.label.is_empty() {
+            r.label = "Room".to_string();
+        }
+        r.dimensions_text = r
+            .dimensions_text
+            .as_deref()
+            .map(|d| scrub_media_text(d, 48))
+            .filter(|s| !s.is_empty());
+    }
+
+    let fp_id = existing_fp
+        .as_ref()
+        .map(|e| e.id.clone())
+        .unwrap_or_else(|| format!("fp-{}", &Uuid::new_v4().simple().to_string()[..12]));
+    let title = custom_title
+        .or_else(|| existing_fp.as_ref().map(|e| e.title.clone()))
+        .unwrap_or_else(|| {
+            let t = scrub_media_text(&title_hint, 120);
+            if t.is_empty() { "Floor Plan".to_string() } else { t }
+        });
+    let level_index = custom_level
+        .or_else(|| existing_fp.as_ref().map(|e| e.level_index))
+        .unwrap_or(next_level_idx);
+
+    let entry = FloorPlanMapEntry {
+        id: fp_id.clone(),
+        media_id: target_media_id.clone(),
+        image_url: format!("/api/media/{canonical_slug}/file/{target_media_id}"),
+        title,
+        level_index,
+        width_px: parsed.width_px,
+        height_px: parsed.height_px,
+        meters_per_uv_x: parsed.meters_per_uv_x,
+        meters_per_uv_y: parsed.meters_per_uv_y,
+        scale_confidence: parsed.scale_confidence,
+        analysis_method: parsed.analysis_method,
+        rooms: parsed.rooms,
+        walls: parsed.walls,
+        doorways: parsed.doorways,
+        photo_placements,
+        updated_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    };
+
+    // 6. Persist atomically into manifest.floor_plans
+    let all_floor_plans = {
+        let _guard = lock_slug_manifest(&canonical_slug).await;
+        let mut manifest = load_manifest_disk(&media_dir).await;
+        if let Some(slot) = manifest
+            .floor_plans
+            .iter_mut()
+            .find(|fp| fp.id == fp_id || fp.media_id == target_media_id)
+        {
+            *slot = entry.clone();
+        } else {
+            manifest.floor_plans.push(entry.clone());
+            if manifest.floor_plans.len() > MAX_FLOORPLANS_PER_SLUG {
+                let drop_n = manifest.floor_plans.len() - MAX_FLOORPLANS_PER_SLUG;
+                manifest.floor_plans.drain(0..drop_n);
+            }
+        }
+        save_manifest_disk(&media_dir, &manifest)
+            .await
+            .map_err(|_| {
+                map_guardrail(GuardrailError::new(
+                    "MANIFEST_SAVE_FAILED",
+                    "Failed to save analyzed floor plan to manifest.",
+                    500,
+                ))
+            })?;
+        manifest.floor_plans
+    };
+
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "slug": canonical_slug,
+            "floorPlan": entry,
+            "floorPlans": all_floor_plans,
+        }),
+    ))
+}
+
+/// `PUT /api/media/:slug/floorplan/:fp_id`
+pub async fn handle_media_floorplan_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+    AxumPath((slug, raw_fp_id)): AxumPath<(String, String)>,
+    raw_body: Result<Bytes, BytesRejection>,
+) -> ApiResult {
+    verify_same_origin(&headers, req_host_str(&headers), &state.env).map_err(map_guardrail)?;
+    let clean_slug = validate_slug_param(&slug).map_err(map_guardrail)?;
+    let fp_id = validate_safe_id(&raw_fp_id, "fp_id")?;
+
+    let body = parse_bounded_json(raw_body, 2 * 1024 * 1024, 10, 16_384)?;
+    enforce_allowed_body_keys(
+        &body,
+        &[
+            "title",
+            "levelIndex",
+            "metersPerUvX",
+            "metersPerUvY",
+            "scaleConfidence",
+            "rooms",
+            "walls",
+            "doorways",
+            "photoPlacements",
+        ],
+    )
+    .map_err(map_guardrail)?;
+
+    let rec = authorize_cached_report(
+        &state,
+        &clean_slug,
+        &headers,
+        raw_query.as_deref().unwrap_or(""),
+        false,
+    )
+    .await?
+    .record;
+    let canonical_slug = rec.slug;
+    let media_dir = resolve_media_dir(&state, &canonical_slug);
+
+    // Pre-validate payload before taking slug lock
+    let new_title = match body.get("title") {
+        None => None,
+        Some(Value::String(s)) => {
+            let cleaned = scrub_media_text(s, 120);
+            if cleaned.is_empty() {
+                return Err(map_guardrail(GuardrailError::new(
+                    "INVALID_TITLE",
+                    "Floor plan `title` cannot be empty.",
+                    400,
+                )));
+            }
+            Some(cleaned)
+        }
+        _ => {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_TITLE",
+                "Floor plan `title` must be a string.",
+                400,
+            )));
+        }
+    };
+    let new_level = match body.get("levelIndex") {
+        None => None,
+        Some(Value::Number(n)) => {
+            let v = n.as_u64().filter(|&x| x <= 20).ok_or_else(|| {
+                map_guardrail(GuardrailError::new(
+                    "INVALID_LEVEL_INDEX",
+                    "`levelIndex` must be an integer in 0..=20.",
+                    400,
+                ))
+            })?;
+            Some(v as u32)
+        }
+        _ => {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_LEVEL_INDEX",
+                "`levelIndex` must be an integer.",
+                400,
+            )));
+        }
+    };
+    let new_scale_x = match body.get("metersPerUvX") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => {
+            let f = v
+                .as_f64()
+                .filter(|&x| x.is_finite() && x > 0.0 && x <= 500.0)
+                .ok_or_else(|| {
+                    map_guardrail(GuardrailError::new(
+                        "INVALID_SCALE",
+                        "`metersPerUvX` must be finite in (0, 500].",
+                        400,
+                    ))
+                })?;
+            Some(Some((f * 1_000.0).round() / 1_000.0))
+        }
+    };
+    let new_scale_y = match body.get("metersPerUvY") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => {
+            let f = v
+                .as_f64()
+                .filter(|&x| x.is_finite() && x > 0.0 && x <= 500.0)
+                .ok_or_else(|| {
+                    map_guardrail(GuardrailError::new(
+                        "INVALID_SCALE",
+                        "`metersPerUvY` must be finite in (0, 500].",
+                        400,
+                    ))
+                })?;
+            Some(Some((f * 1_000.0).round() / 1_000.0))
+        }
+    };
+    let new_scale_conf = match body.get("scaleConfidence") {
+        None => None,
+        Some(Value::String(s)) => match s.trim() {
+            "ocr_dimensions" | "estimated_sqft" | "schematic" | "user_calibrated" => {
+                Some(s.trim().to_string())
+            }
+            _ => {
+                return Err(map_guardrail(GuardrailError::new(
+                    "INVALID_SCALE_CONFIDENCE",
+                    "`scaleConfidence` must be ocr_dimensions, estimated_sqft, schematic, or user_calibrated.",
+                    400,
+                )));
+            }
+        },
+        _ => {
+            return Err(map_guardrail(GuardrailError::new(
+                "INVALID_SCALE_CONFIDENCE",
+                "`scaleConfidence` must be a string.",
+                400,
+            )));
+        }
+    };
+
+    let new_rooms = match body.get("rooms") {
+        None => None,
+        Some(v) => {
+            let parsed: Vec<FloorPlanRoom> = serde_json::from_value(v.clone()).map_err(|_| {
+                map_guardrail(GuardrailError::new(
+                    "INVALID_ROOMS",
+                    "`rooms` array failed schema validation.",
+                    400,
+                ))
+            })?;
+            Some(validate_floorplan_rooms(&parsed)?)
+        }
+    };
+    let new_walls = match body.get("walls") {
+        None => None,
+        Some(v) => {
+            let parsed: Vec<FloorPlanWall> = serde_json::from_value(v.clone()).map_err(|_| {
+                map_guardrail(GuardrailError::new(
+                    "INVALID_WALLS",
+                    "`walls` array failed schema validation.",
+                    400,
+                ))
+            })?;
+            Some(validate_floorplan_walls(&parsed)?)
+        }
+    };
+    let new_doorways = match body.get("doorways") {
+        None => None,
+        Some(v) => {
+            let parsed: Vec<FloorPlanDoorway> = serde_json::from_value(v.clone()).map_err(|_| {
+                map_guardrail(GuardrailError::new(
+                    "INVALID_DOORWAYS",
+                    "`doorways` array failed schema validation.",
+                    400,
+                ))
+            })?;
+            Some(validate_floorplan_doorways(&parsed)?)
+        }
+    };
+    let new_placements = match body.get("photoPlacements") {
+        None => None,
+        Some(v) => {
+            let parsed: Vec<FloorPlanPhotoPlacement> =
+                serde_json::from_value(v.clone()).map_err(|_| {
+                    map_guardrail(GuardrailError::new(
+                        "INVALID_PHOTO_PLACEMENTS",
+                        "`photoPlacements` array failed schema validation.",
+                        400,
+                    ))
+                })?;
+            Some(validate_floorplan_placements(&parsed)?)
+        }
+    };
+
+    let _guard = lock_slug_manifest(&canonical_slug).await;
+    let mut manifest = load_manifest_disk(&media_dir).await;
+    let Some(entry) = manifest.floor_plans.iter_mut().find(|fp| fp.id == fp_id) else {
+        return Err(json_response(
+            StatusCode::NOT_FOUND,
+            json!({
+                "ok": false,
+                "code": "FLOORPLAN_NOT_FOUND",
+                "error": "Floor plan entry was not found.",
+            }),
+        ));
+    };
+
+    if let Some(t) = new_title {
+        entry.title = t;
+    }
+    if let Some(lvl) = new_level {
+        entry.level_index = lvl;
+    }
+    if let Some(sx) = new_scale_x {
+        entry.meters_per_uv_x = sx;
+    }
+    if let Some(sy) = new_scale_y {
+        entry.meters_per_uv_y = sy;
+    }
+    if let Some(sc) = new_scale_conf {
+        entry.scale_confidence = sc;
+    }
+    if let Some(r) = new_rooms {
+        entry.rooms = r;
+    }
+    if let Some(w) = new_walls {
+        entry.walls = w;
+    }
+    if let Some(d) = new_doorways {
+        entry.doorways = d;
+    }
+    if let Some(pp) = new_placements {
+        entry.photo_placements = pp;
+    }
+    entry.updated_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let updated = entry.clone();
+
+    save_manifest_disk(&media_dir, &manifest)
+        .await
+        .map_err(|_| {
+            map_guardrail(GuardrailError::new(
+                "MANIFEST_SAVE_FAILED",
+                "Failed to save updated floor plan.",
+                500,
+            ))
+        })?;
+
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "slug": canonical_slug,
+            "floorPlan": updated,
+        }),
+    ))
+}
+
+/// `DELETE /api/media/:slug/floorplan/:fp_id`
+pub async fn handle_media_floorplan_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+    AxumPath((slug, raw_fp_id)): AxumPath<(String, String)>,
+) -> ApiResult {
+    verify_same_origin_no_ct(&headers, req_host_str(&headers), &state.env).map_err(map_guardrail)?;
+    let clean_slug = validate_slug_param(&slug).map_err(map_guardrail)?;
+    let fp_id = validate_safe_id(&raw_fp_id, "fp_id")?;
+
+    let rec = authorize_cached_report(
+        &state,
+        &clean_slug,
+        &headers,
+        raw_query.as_deref().unwrap_or(""),
+        false,
+    )
+    .await?
+    .record;
+    let canonical_slug = rec.slug;
+    let media_dir = resolve_media_dir(&state, &canonical_slug);
+
+    let _guard = lock_slug_manifest(&canonical_slug).await;
+    let mut manifest = load_manifest_disk(&media_dir).await;
+    let before = manifest.floor_plans.len();
+    manifest.floor_plans.retain(|fp| fp.id != fp_id);
+    if manifest.floor_plans.len() == before {
+        return Err(json_response(
+            StatusCode::NOT_FOUND,
+            json!({
+                "ok": false,
+                "code": "FLOORPLAN_NOT_FOUND",
+                "error": "Floor plan entry was not found.",
+            }),
+        ));
+    }
+    save_manifest_disk(&media_dir, &manifest)
+        .await
+        .map_err(|_| {
+            map_guardrail(GuardrailError::new(
+                "MANIFEST_SAVE_FAILED",
+                "Failed to update manifest after deleting floor plan.",
+                500,
+            ))
+        })?;
+
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "slug": canonical_slug,
+        }),
+    ))
+}
+
 static SAT_HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(7))
@@ -2533,16 +3753,32 @@ static SAT_HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
 });
 
 static SAT_TILE_CACHE: Lazy<Cache<String, (Bytes, ImageFormat)>> = Lazy::new(|| {
+    let max_bytes = cache_budget_bytes(
+        "SAT_TILE_CACHE_MAX_BYTES",
+        32 * 1024 * 1024,
+        1024 * 1024,
+        256 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(4_096)
-        .time_to_live(Duration::from_secs(86_400))
+        .weigher(|k: &String, v: &(Bytes, ImageFormat)| weigh_bytes(k.len() + v.0.len() + 64))
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(6 * 3_600))
+        .time_to_idle(Duration::from_secs(3_600))
         .build()
 });
 
 static SAT_EXPORT_CACHE: Lazy<Cache<String, (Bytes, ImageFormat)>> = Lazy::new(|| {
+    let max_bytes = cache_budget_bytes(
+        "SAT_EXPORT_CACHE_MAX_BYTES",
+        24 * 1024 * 1024,
+        1024 * 1024,
+        256 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(512)
-        .time_to_live(Duration::from_secs(86_400))
+        .weigher(|k: &String, v: &(Bytes, ImageFormat)| weigh_bytes(k.len() + v.0.len() + 64))
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(6 * 3_600))
+        .time_to_idle(Duration::from_secs(3_600))
         .build()
 });
 
@@ -2550,6 +3786,7 @@ static GOOGLE_TILE_SESSION_CACHE: Lazy<Cache<String, String>> = Lazy::new(|| {
     Cache::builder()
         .max_capacity(16)
         .time_to_live(Duration::from_secs(21_600))
+        .time_to_idle(Duration::from_secs(3_600))
         .build()
 });
 

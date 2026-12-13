@@ -206,6 +206,8 @@ pub enum GateReason {
     StyleAvoid,
     AddressDigits,
     PropertyType,
+    /// Monthly rent (all-in or asking) exceeds `Profile::max_monthly_rent` in renter mode.
+    RentOver,
 }
 
 impl From<Screen> for GateReason {
@@ -302,6 +304,9 @@ pub struct RankResult {
     /// Homes that hit a deal-breaker, hidden from `ranked` by default.
     pub flagged: Vec<ScoredHome>,
     pub notices: Vec<Notice>,
+    /// True when ranked with a renter-mode profile; selects renter-oriented explanations on [`RankResult::localize`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renter_mode: bool,
 }
 
 impl RankResult {
@@ -372,7 +377,11 @@ pub fn rank_with(
     if profile.places.is_empty() {
         inactive[Dimension::Commute.index()] = Some(DropReason::NoPlaces);
     }
-    if profile.budget.monthly.is_none() && profile.budget.max_price.is_none() {
+    if profile.renter_mode {
+        if profile.effective_rent_budget().is_none() {
+            inactive[Dimension::Cost.index()] = Some(DropReason::NoBudget);
+        }
+    } else if profile.budget.monthly.is_none() && profile.budget.max_price.is_none() {
         inactive[Dimension::Cost.index()] = Some(DropReason::NoBudget);
     }
 
@@ -473,6 +482,7 @@ pub fn rank_with(
         near_misses,
         flagged,
         notices,
+        renter_mode: profile.renter_mode,
     }
 }
 
@@ -783,6 +793,22 @@ fn evaluate_gates(profile: &Profile, home: &HomeFactors) -> (Vec<GateHit>, Vec<S
                     label: Some(kind.key().to_string()),
                     text: None,
                 });
+            }
+        }
+    }
+    if profile.renter_mode {
+        if let Some(max_rent) = profile.max_monthly_rent.filter(|v| v.is_finite() && *v > 0.0) {
+            if let Some(monthly_rent) = home.cost.monthly_rent_for_budget() {
+                if monthly_rent > max_rent {
+                    hits.push(GateHit {
+                        reason: GateReason::RentOver,
+                        kind: GateKind::MustHave,
+                        value: Some(monthly_rent),
+                        limit: Some(max_rent),
+                        label: None,
+                        text: None,
+                    });
+                }
             }
         }
     }

@@ -19,8 +19,8 @@
 use crate::db::{DbBackend, DbStore};
 use crate::guardrails::{apply_security_headers, validate_slug_param};
 use crate::modules::house3d::{
-    build_house3d_with_budget, input_fingerprint, pack_json, scene_input_from_report, unpack_json, SceneInput,
-    LIDAR_BUDGET_DETACHED, SCENE_VERSION,
+    build_house3d_with_budget_and_db, input_fingerprint, pack_json, scene_input_from_report,
+    unpack_json, SceneInput, LIDAR_BUDGET_DETACHED, SCENE_VERSION,
 };
 use crate::modules::solar::{
     compute_solar_from_scene_and_climate, fetch_nasa_power_climatology, fetch_pvgis_horizon,
@@ -57,15 +57,37 @@ const RETRY_AFTER_MS: u64 = 2_500;
 /// Short-lived in-process copy: repeat views are instant and concurrent first views of the same
 /// home share one LiDAR download.
 static HOT: Lazy<Cache<String, Arc<Value>>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "HOUSE3D_HOT_CACHE_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(96)
+        .weigher(|k: &String, v: &Arc<Value>| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
         .time_to_live(Duration::from_secs(300))
         .build()
 });
 
 static SOLAR_HOT: Lazy<Cache<String, Arc<Value>>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "HOUSE3D_SOLAR_HOT_CACHE_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(96)
+        .weigher(|k: &String, v: &Arc<Value>| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
         .time_to_live(Duration::from_secs(300))
         .build()
 });
@@ -130,7 +152,15 @@ fn start_build(deps: SceneDeps, key: String, input: SceneInput, built_now: Arc<A
                     return Ok::<Arc<Value>, anyhow::Error>(Arc::new(body));
                 }
             }
-            let out = build_house3d_with_budget(&deps.http, &deps.env, deps.data_dir.as_deref(), input, LIDAR_BUDGET_DETACHED).await?;
+            let out = build_house3d_with_budget_and_db(
+                &deps.http,
+                &deps.env,
+                Some(&deps.db),
+                deps.data_dir.as_deref(),
+                input,
+                LIDAR_BUDGET_DETACHED,
+            )
+            .await?;
             built_now.store(true, Ordering::Relaxed);
             let body = json!({
                 "scene": out.scene,

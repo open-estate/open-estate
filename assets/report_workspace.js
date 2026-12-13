@@ -184,7 +184,7 @@
       en: 'What will it really cost each month?',
       zh: '每月真实持有成本是多少？',
       es: '¿Cuánto costará realmente cada mes?',
-      sections: ['payment', 'rentResearch', 'insurance', 'utilitiesRatesPanel', 'homeInternetCatalog', 'diligence', 'hoa', 'sonicAvailability', 'sonicPaywallAnchor']
+      sections: ['renterIntelPanel', 'payment', 'rentResearch', 'insurance', 'utilitiesRatesPanel', 'homeInternetCatalog', 'diligence', 'hoa', 'sonicAvailability', 'sonicPaywallAnchor']
     },
     {
       id: 'risk',
@@ -197,7 +197,7 @@
       en: 'What could go wrong?',
       zh: '有哪些潜在风险与隐患？',
       es: '¿Qué podría salir mal?',
-      sections: ['hazards', 'risk', 'weather', 'environment', 'condition', 'inspectionReview', 'inspection', 'disclosuresAndInspections', 'packetReview', 'titleReview', 'hoaReview', 'deedTitle', 'titleLegalRadarPanel', 'history', 'county']
+      sections: ['leaseReviewPanel', 'hazards', 'risk', 'weather', 'environment', 'condition', 'inspectionReview', 'inspection', 'disclosuresAndInspections', 'packetReview', 'titleReview', 'hoaReview', 'deedTitle', 'titleLegalRadarPanel', 'history', 'county']
     },
     {
       id: 'price',
@@ -223,7 +223,7 @@
       en: 'What is it like to live here?',
       zh: '居住体验与周边配套如何？',
       es: '¿Cómo es vivir aquí?',
-      sections: ['schools', 'neighborhood', 'safety', 'buyerLivingIntelPanel']
+      sections: ['schools', 'neighborhood', 'safety', 'solar', 'buyerLivingIntelPanel']
     },
     {
       id: 'potential',
@@ -237,8 +237,8 @@
       zh: '这处房产还能怎么利用或改建？',
       es: '¿Qué puedo hacer con la propiedad?',
       sections: (window.__CLOUD_CRE_ENABLED__ === true || !!(window.R && ((window.R.modules && window.R.modules.cre) || window.R.cre)))
-        ? ['house3d', 'solar', 'house', 'remodel', 'fengshui', 'cre', 'creReview', 'ai', 'more']
-        : ['house3d', 'solar', 'house', 'remodel', 'fengshui', 'ai', 'more']
+        ? ['house3d', 'house', 'remodel', 'fengshui', 'cre', 'creReview', 'ai', 'more']
+        : ['house3d', 'house', 'remodel', 'fengshui', 'ai', 'more']
     }
   ];
 
@@ -257,6 +257,11 @@
     valuation: 'value',
     scenarios: 'outlook',
     ownership: 'payment',
+    renterIntel: 'renterIntelPanel',
+    renterCost: 'renterIntelPanel',
+    renter: 'renterIntelPanel',
+    leaseReview: 'leaseReviewPanel',
+    lease: 'leaseReviewPanel',
     rentResearch: 'rentResearchCostMount',
     insuranceQuoteStudio: 'insurance',
     utilities: 'utilitiesRatesPanel',
@@ -287,11 +292,12 @@
   var activeQuestion = null;
   var activeMediaMode = 'maps';
 
-  /* ------------------------------------------------------------------ 1A. Role Lens System (buyer | seller | agent | all) */
+  /* ------------------------------------------------------------------ 1A. Role Lens System (buyer | renter | seller | agent | all) */
   var ROLE_STORAGE_KEY = 'openestate:role_lens:v1';
-  var VALID_ROLES = ['buyer', 'seller', 'agent', 'all'];
+  var VALID_ROLES = ['buyer', 'renter', 'seller', 'agent', 'all'];
   var ROLE_LABELS = {
     buyer: { en: 'Buyer', zh: '买家', es: 'Comprador', dot: '#0f766e' },
+    renter: { en: 'Renter', zh: '租客', es: 'Inquilino', dot: '#7c3aed' },
     seller: { en: 'Seller', zh: '卖家', es: 'Vendedor', dot: '#b45309' },
     agent: { en: 'Agent', zh: '经纪人', es: 'Agente', dot: '#1d4ed8' },
     all: { en: 'All Info', zh: '全部信息', es: 'Todo', dot: '#475569' }
@@ -299,10 +305,38 @@
   var ROLE_CARD_ORDER = {
     all: ['cost', 'risk', 'price', 'living', 'potential'],
     buyer: ['price', 'cost', 'risk', 'living', 'potential'],
+    renter: ['cost', 'living', 'risk', 'price', 'potential'],
     seller: ['price', 'potential', 'risk', 'living', 'cost'],
     agent: ['price', 'cost', 'risk', 'potential', 'living']
   };
   var ROLE_CARD_META = {
+    renter: {
+      cost: {
+        eyeEn: 'Monthly Burn & Move-In', eyeZh: '真实月支出与入住资金', eyeEs: 'Costo mensual e ingreso',
+        shortEn: 'Rent & Cost', shortZh: '月租总花费', shortEs: 'Renta y costo',
+        en: 'What will it really cost each month?', zh: '每月真实租房总支出是多少？', es: '¿Cuánto costará realmente cada mes?'
+      },
+      price: {
+        eyeEn: 'Fair Rent & Scam Check', eyeZh: '租金公允度与防骗核查', eyeEs: 'Renta justa y verificación',
+        shortEn: 'Fair Rent', shortZh: '租金比价', shortEs: 'Renta justa',
+        en: 'Is the asking rent fair?', zh: '当前要价月租合理吗？', es: '¿Es justa la renta solicitada?'
+      },
+      living: {
+        eyeEn: 'Day & Night Living & WFH', eyeZh: '昼夜宜居、宽带与通勤', eyeEs: 'Vida diurna/nocturna y WFH',
+        shortEn: 'Living & WFH', shortZh: '居住与办公', shortEs: 'Vivir y WFH',
+        en: 'What is it like to live here day & night?', zh: '昼夜居住、宽带办公与通勤体验如何？', es: '¿Cómo es vivir aquí día y noche?'
+      },
+      risk: {
+        eyeEn: 'Lease, Landlord & Habitability', eyeZh: '租约陷阱、房东与宜居隐患', eyeEs: 'Contrato, propietario y habitabilidad',
+        shortEn: 'Lease & Risk', shortZh: '租约与隐患', shortEs: 'Contrato y riesgo',
+        en: 'Lease traps, landlord & habitability risks', zh: '租约陷阱、房东财务与宜居风险', es: 'Trampas del contrato, propietario y habitabilidad'
+      },
+      potential: {
+        eyeEn: 'Tour Checklist & Negotiation', eyeZh: '看房核验清单与议价话术', eyeEs: 'Lista de visita y negociación',
+        shortEn: 'Tour & Rules', shortZh: '看房与议价', shortEs: 'Visita y reglas',
+        en: 'Unit rules, tour checklist & negotiation', zh: '单元规则、看房核查清单与租金议价', es: 'Reglas de unidad, lista de visita y negociación'
+      }
+    },
     seller: {
       price: {
         eyeEn: 'Price & Comps', eyeZh: '定价与可比成交', eyeEs: 'Precio y comparables',
@@ -360,21 +394,29 @@
   };
   var ROLE_HIDDEN_IDS = {
     all: [],
-    buyer: ['rentResearch', 'county', 'cre', 'sellerStrategyStudio', 'agentDealDesk'],
-    seller: ['rentResearch', 'insuranceQuoteStudio', 'cre', 'buyerLivingIntelPanel', 'agentDealDesk'],
+    buyer: ['rentResearch', 'renterIntelPanel', 'leaseReviewPanel', 'county', 'cre', 'sellerStrategyStudio', 'agentDealDesk'],
+    renter: ['payment', 'value', 'comps', 'outlook', 'remodel', 'deedTitle', 'insuranceQuoteStudio', 'county', 'cre', 'creReview', 'sellerStrategyStudio', 'agentDealDesk'],
+    seller: ['rentResearch', 'renterIntelPanel', 'leaseReviewPanel', 'insuranceQuoteStudio', 'cre', 'buyerLivingIntelPanel', 'agentDealDesk'],
     agent: []
   };
-  var ALL_HIDEABLE_IDS = ['rentResearch', 'insuranceQuoteStudio', 'county', 'cre', 'titleLegalRadarPanel', 'buyerLivingIntelPanel', 'sellerStrategyStudio', 'agentDealDesk'];
+  var ALL_HIDEABLE_IDS = [
+    'payment', 'value', 'comps', 'outlook', 'remodel', 'deedTitle',
+    'rentResearch', 'renterIntelPanel', 'leaseReviewPanel',
+    'insuranceQuoteStudio', 'county', 'cre', 'creReview',
+    'titleLegalRadarPanel', 'buyerLivingIntelPanel', 'sellerStrategyStudio', 'agentDealDesk'
+  ];
   var ROLE_TOC_KEY_LEAVES = {
     all: {},
     buyer: { value: 1, comps: 1, payment: 1, utilitiesRatesPanel: 1, homeInternetCatalog: 1, risk: 1, condition: 1, titleLegalRadarPanel: 1, schools: 1, buyerLivingIntelPanel: 1, ai: 1 },
+    renter: { renterIntelPanel: 1, rentResearch: 1, utilitiesRatesPanel: 1, homeInternetCatalog: 1, leaseReviewPanel: 1, titleLegalRadarPanel: 1, condition: 1, environment: 1, neighborhood: 1, schools: 1, safety: 1, buyerLivingIntelPanel: 1, ai: 1 },
     seller: { value: 1, comps: 1, market: 1, sellerStrategyStudio: 1, remodel: 1, house: 1, risk: 1, inspection: 1, titleLegalRadarPanel: 1, diligence: 1 },
-    agent: { comps: 1, market: 1, agentDealDesk: 1, sellerStrategyStudio: 1, titleLegalRadarPanel: 1, buyerLivingIntelPanel: 1, rentResearch: 1, county: 1, history: 1, ai: 1, more: 1 }
+    agent: { comps: 1, market: 1, agentDealDesk: 1, sellerStrategyStudio: 1, titleLegalRadarPanel: 1, buyerLivingIntelPanel: 1, rentResearch: 1, renterIntelPanel: 1, leaseReviewPanel: 1, county: 1, history: 1, ai: 1, more: 1 }
   };
 
   function normalizeRole(raw) {
     if (!raw) return null;
     var r = String(raw).trim().toLowerCase();
+    if (r === 'tenant' || r === 'lessee') r = 'renter';
     return VALID_ROLES.indexOf(r) >= 0 ? r : null;
   }
 
@@ -383,7 +425,18 @@
     if (u && u.searchParams) {
       var qRole = normalizeRole(u.searchParams.get('role'));
       if (qRole) return { role: qRole, fromUrl: true };
+      var qMode = String(u.searchParams.get('mode') || '').trim().toLowerCase();
+      if (qMode === 'rental' || qMode === 'renter') return { role: 'renter', fromUrl: true };
     }
+    var rep = getRep();
+    var ri = mod(rep, 'renterIntel');
+    var isRentalMode = Boolean(
+      (rep && rep.mode === 'rental') ||
+      (rep && rep.meta && rep.meta.mode === 'rental') ||
+      (rep && rep.rentalInputs && rep.rentalInputs.mode === 'rental') ||
+      (ri && ri.mode === 'rental')
+    );
+    if (isRentalMode) return { role: 'renter', fromUrl: false, fromReportMode: true };
     try {
       if (typeof localStorage !== 'undefined') {
         var stored = normalizeRole(localStorage.getItem(ROLE_STORAGE_KEY));
@@ -631,7 +684,7 @@
     if (!el) return;
     var html = roleHiddenNoteHtml(false);
     if (!html) {
-      el.innerHTML = '';
+      el.replaceChildren();
       el.hidden = true;
     } else {
       el.innerHTML = html;
@@ -714,6 +767,12 @@
           dot: ROLE_LABELS.buyer.dot,
           name: L3('Buyer', '买家', 'Comprador'),
           desc: L3('Fair price, all-in monthly cost, red flags, schools', '合理价位、每月总支出、风险、学区', 'Precio justo, costo mensual, alertas, escuelas')
+        },
+        {
+          role: 'renter',
+          dot: ROLE_LABELS.renter.dot,
+          name: L3('Renter', '租客', 'Inquilino'),
+          desc: L3('All-in rent & utilities, fair-rent comps, AI lease review, tenant rights', '真实月租与水电网、比价防骗、AI 审租约、租客权益', 'Renta total, comparables, revisión IA de contrato, derechos')
         },
         {
           role: 'seller',
@@ -854,7 +913,7 @@
       if (bbVerified && ((bb && bb.fiberAvailable) || (cn.sonic && cn.sonic.available === true))) {
         var topFibChip = (bb && Array.isArray(bb.fiberCarriers) && bb.fiberCarriers[0] && bb.fiberCarriers[0].carrierName) || (cn.sonic && cn.sonic.carrierName) || 'Fiber FTTH';
         chips.push({ text: L3('Fiber: ', '光纤：', 'Fibra: ') + topFibChip, target: 'homeInternetCatalog' });
-      } else if (bb || cn.broadbandCatalog) {
+      } else if (isDebugModeOn() && (bb || cn.broadbandCatalog)) {
         chips.push({ text: L3('Broadband: Unverified (Check address)', '宽带：未核实（待查地址）', 'Banda ancha: sin verificar'), target: 'homeInternetCatalog' });
       }
       if (rep.buyerLivingIntel && byId('buyerLivingIntelPanel')) {
@@ -866,6 +925,145 @@
       if (byId('more')) {
         chips.push({ text: L3('Offer checklist →', '出价核查清单 →', 'Lista de oferta →'), target: 'more' });
       }
+    } else if (role === 'renter') {
+      badge = '◈';
+      title = L3('Renter focus', '租客重点', 'Enfoque del inquilino');
+      sub = L3('True burn, fair rent, lease & habitability', '真实月支出、公允租金、租约与宜居核查', 'Costo real, renta justa, contrato y habitabilidad');
+
+      var riBr = getRenterIntelData(rep);
+      var riMc = (riBr && riBr.monthlyCost) || {};
+      var riMi = (riBr && riBr.moveInCash) || {};
+      var riFr = (riBr && riBr.fairRent) || {};
+      var riTp = (riBr && riBr.tenantProtections) || {};
+      var riHb = (riBr && riBr.habitabilityAndRisk) || {};
+      var rrRt = getRentResearchData(rep);
+      var mktMed = isN(riFr.compMedianMonthly) ? riFr.compMedianMonthly
+        : (rrRt && isN(rrRt.recommendedMonthlyRent) && rrRt.recommendedMonthlyRent > 0 ? rrRt.recommendedMonthlyRent : null);
+
+      if (isN(riMc.trueAllInMonthly)) {
+        var burnParts = [];
+        if (isN(riMc.netEffectiveRent)) burnParts.push(L3('Net rent ' + fUsd(riMc.netEffectiveRent), '净月租 ' + fUsd(riMc.netEffectiveRent), 'Renta neta ' + fUsd(riMc.netEffectiveRent)));
+        if (isN(riMc.tenantPaidUtilitiesTotal)) burnParts.push(L3('util ' + fUsd(riMc.tenantPaidUtilitiesTotal), '水电 ' + fUsd(riMc.tenantPaidUtilitiesTotal), 'serv. ' + fUsd(riMc.tenantPaidUtilitiesTotal)));
+        if (isN(riMc.ho4InsuranceMonthly)) burnParts.push('HO-4 ' + fUsd(riMc.ho4InsuranceMonthly));
+        tiles.push({
+          k: L3('True all-in monthly', '真实月总花费', 'Costo mensual total'),
+          v: fUsd(riMc.trueAllInMonthly) + L3('/mo', '/月', '/mes'),
+          d: burnParts.join(' + '),
+          target: 'renterIntelPanel'
+        });
+      } else {
+        var uTot = isN(riMc.tenantPaidUtilitiesTotal) ? riMc.tenantPaidUtilitiesTotal : riMc.modeledUtilitiesTotal;
+        var ho4Br = isN(riMc.ho4InsuranceMonthly) ? riMc.ho4InsuranceMonthly : null;
+        tiles.push({
+          k: L3('Market rent benchmark', '周边月租基准', 'Referencia de renta'),
+          v: mktMed != null ? (fUsd(mktMed) + L3('/mo', '/月', '/mes')) : L3('Enter rent', '输入月租', 'Ingrese renta'),
+          d: (isN(uTot) ? L3('Est. utilities ' + fUsd(uTot) + '/mo', '预估水电网 ' + fUsd(uTot) + '/月', 'Serv. est. ' + fUsd(uTot) + '/mes') : L3('Open calculator below', '在下方测算真实月支出', 'Abra la calculadora abajo')) +
+            (ho4Br != null ? (' · HO-4 ~' + fUsd(ho4Br)) : ''),
+          target: 'renterIntelPanel'
+        });
+      }
+
+      if (riFr.scamRiskFlag) {
+        tiles.push({
+          k: L3('Fair-rent verdict', '租金公允度', 'Veredicto de renta'),
+          v: L3('⚠ Scam risk', '⚠ 疑似低价陷阱', '⚠ Riesgo de estafa'),
+          d: isN(riFr.deltaPct) && mktMed != null ? (Math.round(riFr.deltaPct) + '% vs ' + fUsd(mktMed) + L3('/mo median', '/月 中位', '/mes mediana')) : L3('Verify landlord before paying', '汇款前务必核实房东产权', 'Verifique al propietario'),
+          tone: 'bad',
+          target: 'renterIntelPanel'
+        });
+      } else if (riFr.verdict && riFr.verdict !== 'insufficient_data' && isN(riFr.deltaPct)) {
+        var vTone = riFr.verdict === 'above_market' ? 'watch' : 'good';
+        tiles.push({
+          k: L3('Fair-rent verdict', '租金公允度', 'Veredicto de renta'),
+          v: humanRadarEnum(riFr.verdict),
+          d: (riFr.deltaPct >= 0 ? '+' : '') + Math.round(riFr.deltaPct) + '% vs ' + (mktMed != null ? fUsd(mktMed) + L3('/mo', '/月', '/mes') : L3('comps', '样本', 'comps')),
+          tone: vTone,
+          target: 'rentResearch'
+        });
+      } else if (isN(riMi.estimatedTotalMoveInCash)) {
+        tiles.push({
+          k: L3('Move-in cash', '入住总现金', 'Efectivo al ingreso'),
+          v: fUsd(riMi.estimatedTotalMoveInCash),
+          d: riMi.depositExceedsStateCap
+            ? L3('⚠ Deposit exceeds state cap', '⚠ 押金超过州法定上限', '⚠ Depósito excede límite legal')
+            : (isN(riMi.securityDeposit) ? L3('Incl. ' + fUsd(riMi.securityDeposit) + ' deposit', '含押金 ' + fUsd(riMi.securityDeposit), 'Incl. depósito ' + fUsd(riMi.securityDeposit)) : ''),
+          tone: riMi.depositExceedsStateCap ? 'bad' : '',
+          target: 'renterIntelPanel'
+        });
+      } else {
+        var rcStat = riTp.rentControlStatus ? humanRadarEnum(riTp.rentControlStatus) : L3('Check state rules', '核查本州租务法规', 'Ver reglas estatales');
+        var depCapD = isN(riTp.securityDepositCapMonths)
+          ? L3('Deposit cap ' + riTp.securityDepositCapMonths + ' mo', '押金上限 ' + riTp.securityDepositCapMonths + ' 个月', 'Tope depósito ' + riTp.securityDepositCapMonths + ' mes(es)')
+          : L3('No statutory deposit cap', '州法无押金月数上限', 'Sin tope legal de depósito');
+        tiles.push({
+          k: L3('Tenant protections', '租客权益与限租', 'Derechos del inquilino'),
+          v: rcStat,
+          d: depCapD + (isN(riTp.depositReturnDays) ? L3(' · ' + riTp.depositReturnDays + 'd return', ' · ' + riTp.depositReturnDays + '天退还', ' · ' + riTp.depositReturnDays + 'd devolución') : ''),
+          target: 'renterIntelPanel'
+        });
+      }
+
+      var lrObj = rep && rep.leaseReview;
+      var lrFlags = (lrObj && Array.isArray(lrObj.redFlags)) ? lrObj.redFlags : [];
+      var lrHighCnt = lrFlags.filter(function (x) { return x && x.severity === 'high'; }).length;
+      if (lrObj && lrFlags.length > 0) {
+        tiles.push({
+          k: L3('AI Lease review', 'AI 租约审查', 'Revisión de contrato'),
+          v: L3(lrFlags.length + ' clause flag(s)', lrFlags.length + ' 项条款风险', lrFlags.length + ' alerta(s)'),
+          d: lrHighCnt > 0 ? L3(lrHighCnt + ' high-severity red flag(s)', lrHighCnt + ' 项高危红旗条款', lrHighCnt + ' alerta(s) críticas') : L3('Review clauses & cross-checks', '查看风险条款与公开档案核验', 'Revise cláusulas y cruces'),
+          tone: lrHighCnt > 0 ? 'bad' : 'watch',
+          target: 'leaseReviewPanel'
+        });
+      } else if (riHb.preForeclosureOrDistressFlag) {
+        tiles.push({
+          k: L3('Landlord distress', '房东法拍警示', 'Alerta propietario'),
+          v: L3('Active NOD / distress', '存在违约/法拍信号', 'Mora / ejecución activa'),
+          d: L3('Verify foreclosure & lease rights before signing', '签约前务必核查法拍进度与租客保护条款', 'Verifique ejecución antes de firmar'),
+          tone: 'bad',
+          target: 'titleLegalRadarPanel'
+        });
+      } else {
+        var openViol = isN(riHb.openCodeViolationsCount) ? riHb.openCodeViolationsCount : 0;
+        var rcBrief = riTp.rentControlProgram || (riTp.rentControlStatus ? humanRadarEnum(riTp.rentControlStatus) : L3('Upload lease PDF/text', '上传租约 PDF 或文本审查', 'Suba su contrato PDF/texto'));
+        tiles.push({
+          k: L3('Lease & habitability', '租约与宜居核查', 'Contrato y habitabilidad'),
+          v: openViol > 0 ? L3(openViol + ' open code case(s)', openViol + ' 项未结违章', openViol + ' caso(s) código') : L3('Upload lease to audit', '上传租约 AI 体检', 'Auditar contrato'),
+          d: cleanPublicText(rcBrief),
+          tone: openViol > 0 ? 'bad' : '',
+          target: 'leaseReviewPanel'
+        });
+      }
+
+      var wfhBr = riHb.wfhInternetSummary || {};
+      var walkRt = getWalkabilityIndex(rep);
+      var noiseRt = isN(riHb.nighttimeNoiseDb) ? Math.round(riHb.nighttimeNoiseDb) + ' dB night' : null;
+      var wfhParts = [];
+      if (noiseRt) wfhParts.push(noiseRt);
+      if (walkRt != null) wfhParts.push(L3('Walk ' + walkRt + '/100', '步行 ' + walkRt + '/100', 'Caminar ' + walkRt + '/100'));
+      if (isN(riHb.nearbyConstructionCount) && riHb.nearbyConstructionCount > 0) {
+        wfhParts.push(L3(riHb.nearbyConstructionCount + ' nearby project(s)', '周边 ' + riHb.nearbyConstructionCount + ' 个在建项目', riHb.nearbyConstructionCount + ' obra(s)'));
+      }
+      tiles.push({
+        k: L3('WFH & day/night living', '居家办公与昼夜环境', 'WFH y entorno'),
+        v: wfhBr.hasFiber
+          ? L3('Fiber' + (isN(wfhBr.maxDownloadMbps) && wfhBr.maxDownloadMbps >= 1000 ? ' ' + Math.round(wfhBr.maxDownloadMbps / 1000) + 'G' : ' ready'), '支持光纤宽带', 'Fibra disponible')
+          : (walkRt != null ? L3('Walk ' + walkRt + '/100', '步行 ' + walkRt + '/100', 'Caminable ' + walkRt + '/100') : L3('Check WFH & noise', '查看宽带与噪音', 'Ver WFH y ruido')),
+        d: wfhParts.join(' · ') || L3('Check broadband, 5G & noise radar', '查看光纤、5G 覆盖与昼夜噪音', 'Revise fibra, 5G y ruido'),
+        target: wfhBr.hasFiber ? 'homeInternetCatalog' : 'buyerLivingIntelPanel'
+      });
+
+      chips.push({ text: L3('Calculate all-in rent →', '测算真实月支出 →', 'Calcular costo total →'), target: 'renterIntelPanel', isAction: true });
+      chips.push({ text: L3('Review lease PDF/text →', 'AI 审查租约 →', 'Revisar contrato IA →'), target: 'leaseReviewPanel' });
+      if (byId('rentResearch')) {
+        chips.push({ text: L3('Rental comps →', '周边租约比价 →', 'Comparables renta →'), target: 'rentResearch' });
+      }
+      if (byId('utilitiesRatesPanel')) {
+        chips.push({ text: L3('Utilities & fiber →', '水电气与光纤 →', 'Servicios y fibra →'), target: 'utilitiesRatesPanel' });
+      }
+      actionsHtml =
+        '<div class="rb-acts">' +
+          '<button type="button" class="rb-act pri" data-rb-act="renter-copilot">' + esc(L3('✦ Renter Copilot: Tour Checklist & Script', '✦ 租客 AI 副驾：看房清单与议价话术', '✦ Copiloto Inquilino: Visita y Guión')) + '</button>' +
+        '</div>';
     } else if (role === 'seller') {
       badge = '◆';
       title = L3('Seller focus', '卖家重点', 'Enfoque del vendedor');
@@ -1127,13 +1325,23 @@
         } else if (act === 'print') {
           var pb = byId('printPdfBtn');
           if (pb && typeof pb.click === 'function') pb.click();
+        } else if (act === 'renter-copilot') {
+          var repCp = getRep() || {};
+          var slCp = (repCp.meta && repCp.meta.slug) || '';
+          var adCp = (repCp.meta && repCp.meta.displayAddress) || (repCp.geo && repCp.geo.matchedAddress) || '';
+          if (window.OpenEstateBuyerCopilot && typeof window.OpenEstateBuyerCopilot.openModal === 'function') {
+            window.OpenEstateBuyerCopilot.openModal(slCp, adCp, { initialFn: 'offer_builder', role: 'renter' });
+          } else {
+            var cpBtn = byId('buyerCopilotHdrBtn');
+            if (cpBtn && typeof cpBtn.click === 'function') cpBtn.click();
+          }
         }
       });
     });
   }
 
   function buildRoleOverridePills(role, qId, rep, basePills) {
-    if (role !== 'seller' && role !== 'agent') return basePills.slice(0, 5);
+    if (role !== 'seller' && role !== 'agent' && role !== 'renter') return basePills.slice(0, 5);
     var v = mod(rep, 'valuation') || {};
     var e = v.estimate || {};
     var cs = v.compSummary || {};
@@ -1145,6 +1353,63 @@
     var bd = (rep && rep.buyerDiligence) || mod(rep, 'buyerDiligence') || {};
     var ai = (rep && rep.ai) || {};
     var out = [];
+
+    if (role === 'renter') {
+      var riP = getRenterIntelData(rep) || {};
+      var mcP = riP.monthlyCost || {};
+      var miP = riP.moveInCash || {};
+      var frP = riP.fairRent || {};
+      var tpP = riP.tenantProtections || {};
+      var hbP = riP.habitabilityAndRisk || {};
+      var rrP = getRentResearchData(rep);
+      if (qId === 'cost') {
+        if (isN(mcP.trueAllInMonthly)) out.push({ text: L3('All-in: ' + fUsd(mcP.trueAllInMonthly) + '/mo', '真实月花费：' + fUsd(mcP.trueAllInMonthly) + '/月', 'Total: ' + fUsd(mcP.trueAllInMonthly) + '/mes'), tone: 'pri' });
+        if (isN(mcP.netEffectiveRent)) out.push({ text: L3('Net rent: ' + fUsd(mcP.netEffectiveRent) + '/mo', '净有效月租：' + fUsd(mcP.netEffectiveRent) + '/月', 'Renta neta: ' + fUsd(mcP.netEffectiveRent) + '/mes'), tone: 'neutral' });
+        if (isN(mcP.tenantPaidUtilitiesTotal)) out.push({ text: L3('Utilities: ~' + fUsd(mcP.tenantPaidUtilitiesTotal) + '/mo', '自付水电网：~' + fUsd(mcP.tenantPaidUtilitiesTotal) + '/月', 'Servicios: ~' + fUsd(mcP.tenantPaidUtilitiesTotal) + '/mes'), tone: 'neutral' });
+        if (isN(mcP.ho4InsuranceMonthly)) out.push({ text: L3('HO-4 benchmark: ~' + fUsd(mcP.ho4InsuranceMonthly) + '/mo', '租客险 HO-4：~' + fUsd(mcP.ho4InsuranceMonthly) + '/月', 'Seguro HO-4: ~' + fUsd(mcP.ho4InsuranceMonthly) + '/mes'), tone: 'info' });
+        if (miP.depositExceedsStateCap) out.push({ text: L3('⚠ Deposit exceeds state cap', '⚠ 押金超州法定上限', '⚠ Depósito supera límite'), tone: 'bad' });
+        else if (isN(miP.estimatedTotalMoveInCash)) out.push({ text: L3('Move-in: ' + fUsd(miP.estimatedTotalMoveInCash), '入住现金：' + fUsd(miP.estimatedTotalMoveInCash), 'Ingreso: ' + fUsd(miP.estimatedTotalMoveInCash)), tone: 'neutral' });
+        return out.slice(0, 5);
+      }
+      if (qId === 'price') {
+        var medP = isN(frP.compMedianMonthly) ? frP.compMedianMonthly : (rrP && isN(rrP.recommendedMonthlyRent) ? rrP.recommendedMonthlyRent : null);
+        if (medP != null) out.push({ text: L3('Comp median: ' + fUsd(medP) + '/mo', '可比中位月租：' + fUsd(medP) + '/月', 'Mediana: ' + fUsd(medP) + '/mes'), tone: 'pri' });
+        if (isN(frP.compP25Monthly) && isN(frP.compP75Monthly)) out.push({ text: L3('P25–P75: ' + fUsd(frP.compP25Monthly) + '–' + fUsd(frP.compP75Monthly), 'P25–P75 区间：' + fUsd(frP.compP25Monthly) + '–' + fUsd(frP.compP75Monthly), 'P25–P75: ' + fUsd(frP.compP25Monthly) + '–' + fUsd(frP.compP75Monthly)), tone: 'neutral' });
+        if (frP.scamRiskFlag) out.push({ text: L3('⚠ Scam risk: far below comps', '⚠ 防骗警报：显著低于市价', '⚠ Riesgo de estafa'), tone: 'bad' });
+        else if (frP.verdict && frP.verdict !== 'insufficient_data') out.push({ text: humanRadarEnum(frP.verdict), tone: frP.verdict === 'above_market' ? 'watch' : 'good' });
+        if (isN(frP.compCount) && frP.compCount > 0) out.push({ text: L3(frP.compCount + ' rental comps', frP.compCount + ' 套租约样本', frP.compCount + ' comparables'), tone: 'info' });
+        return out.length ? out.slice(0, 5) : basePills.slice(0, 3);
+      }
+      if (qId === 'living') {
+        var wfhP = hbP.wfhInternetSummary || {};
+        if (wfhP.hasFiber) out.push({ text: L3('✓ Fiber' + (isN(wfhP.maxDownloadMbps) ? ' ' + wfhP.maxDownloadMbps + ' Mbps' : ''), '✓ 支持光纤宽带', '✓ Fibra disponible'), tone: 'good' });
+        if (isN(hbP.nighttimeNoiseDb)) out.push({ text: L3('Night noise: ' + Math.round(hbP.nighttimeNoiseDb) + ' dB', '夜间噪音：' + Math.round(hbP.nighttimeNoiseDb) + ' dB', 'Ruido nocturno: ' + Math.round(hbP.nighttimeNoiseDb) + ' dB'), tone: hbP.nighttimeNoiseDb >= 60 ? 'watch' : 'good' });
+        if (isN(hbP.nearbyConstructionCount) && hbP.nearbyConstructionCount > 0) out.push({ text: L3(hbP.nearbyConstructionCount + ' nearby construction', '周边 ' + hbP.nearbyConstructionCount + ' 个在建工地', hbP.nearbyConstructionCount + ' obra(s) cercanas'), tone: 'watch' });
+        basePills.slice(0, 2).forEach(function (bp) { out.push(bp); });
+        return out.slice(0, 5);
+      }
+      if (qId === 'risk') {
+        var lrP = (rep && rep.leaseReview) || mod(rep, 'leaseReview');
+        if (lrP && Array.isArray(lrP.redFlags)) {
+          out.push({ text: L3('Lease flags: ' + lrP.redFlags.length, '租约风险：' + lrP.redFlags.length + ' 项', 'Alertas contrato: ' + lrP.redFlags.length), tone: lrP.redFlags.some(function (x) { return x && x.severity === 'high'; }) ? 'bad' : 'watch' });
+        }
+        if (tpP.rentControlStatus) out.push({ text: L3('Rent control: ', '限租政策：', 'Control renta: ') + humanRadarEnum(tpP.rentControlStatus), tone: tpP.rentControlStatus === 'likely_covered' ? 'good' : 'info' });
+        if (isN(tpP.securityDepositCapMonths)) out.push({ text: L3('Deposit cap: ' + tpP.securityDepositCapMonths + ' mo', '押金上限：' + tpP.securityDepositCapMonths + ' 个月', 'Tope depósito: ' + tpP.securityDepositCapMonths + ' m'), tone: 'neutral' });
+        if (hbP.preForeclosureOrDistressFlag) out.push({ text: L3('⚠ Landlord pre-foreclosure / NOD', '⚠ 房东存在法拍/违约信号', '⚠ Pre-ejecución propietario'), tone: 'bad' });
+        if (isN(hbP.openCodeViolationsCount) && hbP.openCodeViolationsCount > 0) out.push({ text: L3('⚠ ' + hbP.openCodeViolationsCount + ' open code violations', '⚠ ' + hbP.openCodeViolationsCount + ' 项未结建筑违章', '⚠ ' + hbP.openCodeViolationsCount + ' violaciones abiertas'), tone: 'bad' });
+        if (hbP.leadPaintPre1978) out.push({ text: L3('Pre-1978 lead disclosure req.', '1978年前建需含铅油漆披露', 'Divulgación plomo pre-1978'), tone: 'watch' });
+        return out.length ? out.slice(0, 5) : basePills.slice(0, 4);
+      }
+      if (qId === 'potential') {
+        if (riP.multiUnitGuard && riP.multiUnitGuard.isMultiUnitBuildingParcel) {
+          out.push({ text: L3('⚠ Multi-unit building parcel', '⚠ 多单元公寓整栋地块提示', '⚠ Edificio multifamiliar'), tone: 'watch' });
+        }
+        out.push({ text: L3('In-person tour checklist', '实地看房核验清单', 'Lista de visita presencial'), tone: 'pri' });
+        out.push({ text: L3('Rent negotiation script', '月租与免租期谈判话术', 'Guión de negociación'), tone: 'info' });
+        return out.slice(0, 5);
+      }
+      return basePills.slice(0, 5);
+    }
 
     if (role === 'seller') {
       if (qId === 'price') {
@@ -1284,13 +1549,18 @@
     return null;
   }
 
-  function extractTopRiskAndChecks(rep) {
+  function sortCheckRows(list) {
+    var rankMap = { bad: 0, flag: 0, watch: 1, clear: 2 };
+    return (list || []).toSorted(function (a, b) {
+      var ra = rankMap[a.status] != null ? rankMap[a.status] : 2;
+      var rb = rankMap[b.status] != null ? rankMap[b.status] : 2;
+      return ra - rb;
+    });
+  }
+
+  function extractNaturalHazardChecks(rep) {
     var hz = mod(rep, 'hazards');
     var env = mod(rep, 'environment');
-    var cond = (rep && rep.condition) || mod(rep, 'condition');
-    var hoa = (rep && rep.hoaProfile) || mod(rep, 'hoaProfile');
-    var f = (rep && rep.facts) || {};
-
     var fl = (hz && hz.flood) || null;
     var wf = (hz && hz.wildfire) || null;
     var nhd = (hz && hz.caNaturalHazardDisclosure) || null;
@@ -1299,7 +1569,6 @@
 
     var checks = [];
     var candidates = [];
-
     var hasUnverified = false;
     var unverifiedDomains = [];
 
@@ -1333,11 +1602,6 @@
           'Mapped inside FEMA high-risk floodplain; federally backed mortgages require separate flood insurance',
           '处于 FEMA 划定的百年一遇高风险洪泛区，按揭贷款须额外购买洪水保险',
           'Dentro de planicie inundable FEMA de alto riesgo; hipotecas exigen póliza contra inundación'
-        ),
-        findingClause: L3(
-          'mapped FEMA high-risk flood exposure (Zone ' + (fZone || 'A') + ') is the main physical risk',
-          '位于 FEMA 高风险洪水区（' + (fZone || 'A') + ' 区）是首要实体风险',
-          'la zona de inundación de alto riesgo FEMA (Zona ' + (fZone || 'A') + ') es el principal riesgo físico'
         )
       });
     } else if (fl && isZoneD) {
@@ -1359,11 +1623,6 @@
           'FEMA Zone D means flood hazard is possible but unstudied; standard home insurance excludes surface flooding',
           'FEMA D 区代表尚未完成洪水测绘、存在未定内涝可能；标准房屋险不保地面洪水',
           'Zona FEMA D indica área sin estudio detallado de inundación; pólizas estándar no cubren inundaciones'
-        ),
-        findingClause: L3(
-          'an unstudied FEMA Zone D flood area (undetermined flood hazard) is a key physical watch item',
-          '尚未详查的 FEMA D 类未定洪水区是主要实体关注项',
-          'el área de inundación no estudiada Zona FEMA D (riesgo indeterminado) requiere verificación'
         )
       });
     } else if (fl && isModFlood) {
@@ -1385,11 +1644,6 @@
           'Mapped in FEMA moderate flood zone (500-year storm floodplain); optional flood policy advised',
           '位于 FEMA 500 年一遇中度洪泛区，建议评估可选洪水险保费',
           'En zona moderada de inundación FEMA (500 años); considere seguro opcional'
-        ),
-        findingClause: L3(
-          'moderate 500-year floodplain exposure is the main physical watch item',
-          '中度洪泛区敞口是主要自然风险关注点',
-          'la exposición moderada a inundación es el principal punto a vigilar'
         )
       });
     } else if (floodVerifiedClear) {
@@ -1406,27 +1660,31 @@
     } else if (floodUnmapped) {
       hasUnverified = true;
       unverifiedDomains.push(L3('FEMA flood polygon', 'FEMA 洪水测绘', 'polígono FEMA'));
-      checks.push({
-        status: 'watch',
-        target: 'risk',
-        text: L3(
-          'Unmapped area — FEMA NFHL has no mapped flood-zone polygon here (confirm lender flood determination)',
-          '未测绘区域 — FEMA NFHL 在此位置暂无洪水分区图斑（请以贷款方洪水认定为准）',
-          'Área sin mapa — FEMA NFHL no tiene polígono de inundación aquí (confirme con el prestamista)'
-        )
-      });
+      if (isDebugModeOn()) {
+        checks.push({
+          status: 'watch',
+          target: 'risk',
+          text: L3(
+            'Unmapped area — FEMA NFHL has no mapped flood-zone polygon here (confirm lender flood determination)',
+            '未测绘区域 — FEMA NFHL 在此位置暂无洪水分区图斑（请以贷款方洪水认定为准）',
+            'Área sin mapa — FEMA NFHL no tiene polígono de inundación aquí (confirme con el prestamista)'
+          )
+        });
+      }
     } else if (hz || env) {
       hasUnverified = true;
       unverifiedDomains.push(L3('FEMA flood', 'FEMA 洪水', 'inundación FEMA'));
-      checks.push({
-        status: 'watch',
-        target: 'risk',
-        text: L3(
-          'Unverified — FEMA flood lookup unavailable (verify NFHL map & lender flood determination)',
-          '未核实 — FEMA 洪水图层查询暂不可用（请核实官方 NFHL 地图与贷款洪水认定）',
-          'Sin verificar — consulta FEMA de inundación no disponible (verifique mapa NFHL)'
-        )
-      });
+      if (isDebugModeOn()) {
+        checks.push({
+          status: 'watch',
+          target: 'risk',
+          text: L3(
+            'Unverified — FEMA flood lookup unavailable (verify NFHL map & lender flood determination)',
+            '未核实 — FEMA 洪水图层查询暂不可用（请核实官方 NFHL 地图与贷款洪水认定）',
+            'Sin verificar — consulta FEMA de inundación no disponible (verifique mapa NFHL)'
+          )
+        });
+      }
     }
 
     // 2. Wildfire Severity check
@@ -1458,11 +1716,6 @@
           fireDesc + ' — can restrict standard home insurance carriers and raise annual premiums',
           fireDesc + ' — 可能导致普通商业保险拒保或大幅提高保费',
           fireDesc + ' — puede limitar aseguradoras estándar y elevar primas anuales'
-        ),
-        findingClause: L3(
-          'mapped wildfire hazard exposure is the main physical and insurance risk',
-          '山火高危区敞口与房屋保险承保限制是首要风险',
-          'la exposición a zona de incendio forestal es el principal riesgo físico y de seguro'
         )
       });
     } else if (wfVerifiedClear) {
@@ -1478,15 +1731,17 @@
     } else if (hz || env) {
       hasUnverified = true;
       unverifiedDomains.push(L3('wildfire', '山火', 'incendio'));
-      checks.push({
-        status: 'watch',
-        target: 'risk',
-        text: L3(
-          'Unverified — Wildfire hazard lookup unavailable (verify CAL FIRE / USFS FHSZ map)',
-          '未核实 — 山火风险等级查询暂不可用（请核实 CAL FIRE / USFS 地图）',
-          'Sin verificar — consulta de riesgo de incendio forestal no disponible'
-        )
-      });
+      if (isDebugModeOn()) {
+        checks.push({
+          status: 'watch',
+          target: 'risk',
+          text: L3(
+            'Unverified — Wildfire hazard lookup unavailable (verify CAL FIRE / USFS FHSZ map)',
+            '未核实 — 山火风险等级查询暂不可用（请核实 CAL FIRE / USFS 地图）',
+            'Sin verificar — consulta de riesgo de incendio forestal no disponible'
+          )
+        });
+      }
     }
 
     // 3. Earthquake shaking, Fault Rupture, Liquefaction & Dam Inundation check
@@ -1517,11 +1772,6 @@
           'Inside statutory earthquake fault zone' + (pga != null ? ' with ' + pga + 'g design ground shaking' : ''),
           '处于法定活动断层带内' + (pga != null ? '（设计地面峰值加速度 ' + pga + 'g）' : ''),
           'Dentro de zona oficial de falla activa' + (pga != null ? ' (' + pga + 'g de aceleración sísmica)' : '')
-        ),
-        findingClause: L3(
-          'mapped active fault-rupture exposure is the main physical risk',
-          '处于活动地震断层破裂带是首要实体风险',
-          'la exposición a zona de ruptura de falla activa es el principal riesgo físico'
         )
       });
     } else if ((isN(pga) && pga >= 0.5) || inLiq || inDam) {
@@ -1559,19 +1809,6 @@
         )
       });
 
-      var coClauseEn = inDam ? ' and mapped dam-inundation exposure are the main physical risks'
-        : isZoneDCo ? ' and an unstudied FEMA Zone D flood area are the main physical risks'
-        : inLiq ? ' and mapped soil-liquefaction hazard are the main physical risks'
-        : ' is the main physical risk';
-      var coClauseZh = inDam ? '及水坝淹没区敞口是主要实体风险'
-        : isZoneDCo ? '及未详查的 FEMA D 类洪水区是主要实体风险'
-        : inLiq ? '及地震土壤液化区敞口是主要实体风险'
-        : '是首要实体风险';
-      var coClauseEs = inDam ? ' y el área de inundación por presa son los principales riesgos físicos'
-        : isZoneDCo ? ' y la Zona FEMA D de inundación no estudiada son los principales riesgos físicos'
-        : inLiq ? ' y el riesgo de licuefacción del suelo son los principales riesgos físicos'
-        : ' es el principal riesgo físico';
-
       candidates.push({
         sev: (isN(pga) && pga >= 0.65) ? 80 : 68,
         tone: (isN(pga) && pga >= 0.65) ? 'bad' : 'watch',
@@ -1592,11 +1829,6 @@
             (inDam ? ' · área de inundación por presa' : '') +
             (isZoneDCo ? ' · Zona FEMA D sin estudio' : '') +
             (inLiq ? ' · zona de licuefacción' : '')
-        ),
-        findingClause: L3(
-          (isN(pga) && pga >= 0.5 ? 'severe earthquake ground shaking (' + pga + 'g design acceleration)' : seisPartsEn[0]) + coClauseEn,
-          (isN(pga) && pga >= 0.5 ? '强烈地震地面摇晃（设计加速度 ' + pga + 'g）' : seisPartsZh[0]) + coClauseZh,
-          (isN(pga) && pga >= 0.5 ? 'la sacudida sísmica severa (' + pga + 'g de aceleración de diseño)' : seisPartsEs[0]) + coClauseEs
         )
       });
     } else if (eqVerifiedClear) {
@@ -1618,18 +1850,355 @@
     } else if (hz || env) {
       hasUnverified = true;
       unverifiedDomains.push(L3('seismic', '地震与断层', 'sísmica'));
+      if (isDebugModeOn()) {
+        checks.push({
+          status: 'watch',
+          target: 'risk',
+          text: L3(
+            'Unverified — Seismic ground shaking & fault zone lookup unavailable (verify USGS / CGS)',
+            '未核实 — 地震动峰值与断层液化查询暂不可用（请核实 USGS / CGS）',
+            'Sin verificar — consulta sísmica y de fallas no disponible'
+          )
+        });
+      }
+    }
+
+    return {
+      checks: sortCheckRows(checks),
+      candidates: candidates,
+      hasUnverified: hasUnverified,
+      unverifiedDomains: unverifiedDomains
+    };
+  }
+
+  function extractTopRiskAndChecks(rep) {
+    var hz = mod(rep, 'hazards');
+    var env = mod(rep, 'environment');
+    var cond = (rep && rep.condition) || mod(rep, 'condition');
+    var hoa = (rep && rep.hoaProfile) || mod(rep, 'hoaProfile');
+    var f = (rep && rep.facts) || {};
+    var pr = (rep && rep.publicResearch) || mod(rep, 'publicResearch') || {};
+    var tlr = (rep && rep.titleLegalRadar) || mod(rep, 'titleLegalRadar') || null;
+
+    var hazRes = extractNaturalHazardChecks(rep);
+    var checks = [];
+    var candidates = hazRes.candidates.slice();
+
+    var hasUnverified = hazRes.hasUnverified;
+    var unverifiedDomains = hazRes.unverifiedDomains.slice();
+
+    // 1. Title & Recorded Liens (County Recorder / Prelim / Solar UCC-1)
+    var li = (tlr && tlr.recordedLiensAndEncumbrances) || {};
+    var liFlags = Array.isArray(li.flags) ? li.flags : [];
+    var tlFacts = (f && f.titleAndLiens) || {};
+    var invLiens = Array.isArray(tlFacts.involuntaryLiens) ? tlFacts.involuntaryLiens : [];
+    var solarUccs = Array.isArray(tlFacts.solarUccFilings) ? tlFacts.solarUccFilings : [];
+    var hasLienFlag = liFlags.length > 0 || invLiens.length > 0 || solarUccs.length > 0 || li.solarOwnershipStatus === 'ucc1_recorded_on_prelim';
+    var liensVerifiedClear = !hasLienFlag && (
+      li.coverageStatus === 'prelim_verified_clear' ||
+      li.coverageStatus === 'prelim_uploaded' ||
+      li.coverageStatus === 'live_open_recorder_checked'
+    );
+
+    if (hasLienFlag) {
+      var firstLienTitle = (liFlags[0] && (liFlags[0].title || humanRadarEnum(liFlags[0].code))) ||
+        (invLiens[0] && (invLiens[0].type || invLiens[0].title)) ||
+        (solarUccs[0] && (solarUccs[0].type || 'Solar UCC-1 financing statement')) ||
+        L3('Recorded lien or title encumbrance', '登记留置权或产权负担', 'Gravamen o carga registral');
+      checks.push({
+        status: 'flag',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Title / lien flag — ' + cleanPublicText(firstLienTitle) + ' (verify payoff on prelim title)',
+          '产权 / 留置权警示 — ' + cleanPublicText(firstLienTitle) + '（过户前须核对产权预审报告）',
+          'Alerta de título / gravamen — ' + cleanPublicText(firstLienTitle) + ' (verificar en preliminar)'
+        )
+      });
+      candidates.push({
+        sev: 91,
+        tone: 'bad',
+        targetSection: 'titleLegalRadarPanel',
+        shortTitle: L3('Recorded lien / title flag', '产权留置权警示', 'Alerta de gravamen'),
+        plainDetail: L3(
+          cleanPublicText(firstLienTitle) + ' detected — confirm release/payoff prior to closing',
+          '检测到 ' + cleanPublicText(firstLienTitle) + ' — 过户前须确认解除或清偿',
+          cleanPublicText(firstLienTitle) + ' detectado — confirmar cancelación antes del cierre'
+        )
+      });
+    } else if (liensVerifiedClear) {
+      checks.push({
+        status: 'clear',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Checked, clear — No involuntary liens or title encumbrances flagged in checked records',
+          '已核查，无异常 — 已检公开登记/预审档案中未见非自愿留置权或产权阻断',
+          'Verificado, sin alertas — Sin gravámenes involuntarios en registros consultados'
+        )
+      });
+    } else if (li.solarOwnershipStatus === 'installed_verify_ownership') {
       checks.push({
         status: 'watch',
-        target: 'risk',
+        target: 'titleLegalRadarPanel',
         text: L3(
-          'Unverified — Seismic ground shaking & fault zone lookup unavailable (verify USGS / CGS)',
-          '未核实 — 地震动峰值与断层液化查询暂不可用（请核实 USGS / CGS）',
-          'Sin verificar — consulta sísmica y de fallas no disponible'
+          'Title & liens — Solar PV detected; verify paid-off ownership vs. UCC-1 fixture filing on prelim title',
+          '产权与留置权 — 检测到屋顶光伏；请核对预审报告确认是否已买断或存在 UCC-1 留置',
+          'Título y gravámenes — Solar detectado; verifique propiedad vs. gravamen UCC-1'
+        )
+      });
+    } else if (isDebugModeOn()) {
+      checks.push({
+        status: 'watch',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Title & liens — Verify County Recorder filings & Preliminary Title Report before removing contingencies',
+          '产权与留置权 — 解除保护期前请核查县记录局登记与初步产权报告（Prelim）',
+          'Título y gravámenes — Verifique registros del condado y reporte preliminar de título'
         )
       });
     }
 
-    // 4. Superfund & Toxic Sites within 1 mile check
+    // 2. Preforeclosure, Foreclosure & Property Tax Distress check
+    var fc = (tlr && tlr.foreclosureAndDistress) || {};
+    var dStage = String(fc.distressStage || '').toLowerCase();
+    var taxDelinqFlag = dStage === 'tax_delinquent' || Boolean(tlFacts.taxDelinquent || (f.countyRecords && f.countyRecords.taxAndAssessment && f.countyRecords.taxAndAssessment.delinquent));
+    if (dStage === 'active_nod_or_nts') {
+      checks.push({
+        status: 'flag',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Active preforeclosure / Notice of Default (NOD) or Trustee Sale signal detected',
+          '检测到在途法拍 / 违约通知（NOD）或受托人拍卖信号',
+          'Señal activa de pre-ejecución / Aviso de mora (NOD) o subasta fiduciaria'
+        )
+      });
+      candidates.push({
+        sev: 94,
+        tone: 'bad',
+        targetSection: 'titleLegalRadarPanel',
+        shortTitle: L3('Active preforeclosure / NOD', '法拍违约通知警示', 'Pre-ejecución / NOD activo'),
+        plainDetail: L3(
+          'Notice of Default or Trustee Sale signal detected in public distress records — verify payoff & timeline',
+          '公开档案检测到违约或拍卖通知信号 — 须立即核实清偿金额与时间线',
+          'Aviso de mora o remate detectado en registros públicos — verificar liquidación'
+        )
+      });
+    } else if (taxDelinqFlag) {
+      checks.push({
+        status: 'flag',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Property tax delinquency flagged — verify unpaid tax balance & penalties with County Tax Collector',
+          '检测到房产税欠缴记录 — 请向县税务局核实欠税余额与滞纳金',
+          'Morosidad fiscal detectada — verificar saldo y recargos con el recaudador del condado'
+        )
+      });
+      candidates.push({
+        sev: 85,
+        tone: 'bad',
+        targetSection: 'titleLegalRadarPanel',
+        shortTitle: L3('Tax delinquency flag', '房产税欠缴警示', 'Impuestos morosos'),
+        plainDetail: L3(
+          'Delinquent property taxes flagged in public records — confirm escrow payoff at closing',
+          '公开档案存在房产税欠缴提示 — 需确认过户托管结清',
+          'Impuestos prediales morosos registrados — confirmar pago en escrow al cierre'
+        )
+      });
+    } else if (dStage === 'prior_reo_or_trustee_deed' || fc.quitclaimInChain) {
+      checks.push({
+        status: 'watch',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          fc.quitclaimInChain
+            ? 'Chain-of-title note — Quitclaim or prior trustee/REO deed in history (confirm title insurance)'
+            : 'Prior REO / trustee deed transfer in chain of title — review vesting continuity',
+          fc.quitclaimInChain
+            ? '产权链留意 — 历史含放弃契约（Quitclaim）或银行回收过户，请确认产权保险承保'
+            : '历史含银行回收/受托过户记录 — 建议复核产权连续性',
+          fc.quitclaimInChain
+            ? 'Cadena de título — Escritura quitclaim o transferencia REO previa (confirmar seguro de título)'
+            : 'Transferencia REO / fiduciaria previa en el historial — revisar continuidad de título'
+        )
+      });
+    } else if (dStage === 'none_in_public_records' || fc.coverageStatus === 'live_open_distress_checked') {
+      checks.push({
+        status: 'clear',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Checked, clear — No active preforeclosure, NOD/NTS, or tax delinquency in public records',
+          '已核查，无异常 — 公开档案中未见活跃法拍、违约通知或房产税欠缴记录',
+          'Verificado, sin alertas — Sin pre-ejecución, NOD/NTS ni morosidad fiscal en registros públicos'
+        )
+      });
+    } else if (isDebugModeOn()) {
+      checks.push({
+        status: 'watch',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Preforeclosure & tax status — Verify current tax roll & distress filings with county records',
+          '法拍与地税状态 — 请向县税务与登记部门核实最新缴税与违约档案',
+          'Pre-ejecución e impuestos — Verificar registros actuales del condado'
+        )
+      });
+    }
+
+    // 3. Litigation & Court Dockets check
+    var lit = (tlr && tlr.litigationAndDockets) || {};
+    var docketHits = Array.isArray(lit.docketHits) ? lit.docketHits : [];
+    var hasLitFlag = docketHits.length > 0 || lit.condoWarrantabilityImpact === 'non_warrantable_risk';
+    if (hasLitFlag) {
+      checks.push({
+        status: 'flag',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          docketHits.length > 0
+            ? docketHits.length + ' court litigation docket hit(s) linked — review case status & lis pendens'
+            : 'Condo / HOA litigation warrantability risk flagged — review lender questionnaire',
+          docketHits.length > 0
+            ? '检索到 ' + docketHits.length + ' 条关联法院诉讼卷宗 — 请核查案件状态与未决诉讼登记'
+            : '检测到公寓 / HOA 诉讼可贷性风险 — 请复核贷款方问卷',
+          docketHits.length > 0
+            ? docketHits.length + ' expediente(s) judicial(es) vinculados — revisar estado y lis pendens'
+            : 'Riesgo de litigio HOA / condominio no elegible — revisar cuestionario hipotecario'
+        )
+      });
+      candidates.push({
+        sev: 82,
+        tone: 'bad',
+        targetSection: 'titleLegalRadarPanel',
+        shortTitle: L3('Litigation docket signal', '关联诉讼卷宗警示', 'Señal de litigio'),
+        plainDetail: L3(
+          docketHits.length > 0
+            ? docketHits.length + ' court docket hit(s) surfaced — verify whether active litigation affects title'
+            : 'HOA/condo litigation signal may affect conventional loan warrantability',
+          docketHits.length > 0
+            ? '检测到 ' + docketHits.length + ' 条关联法院卷宗 — 请核实是否涉及在审产权诉讼'
+            : 'HOA / 公寓诉讼信号可能影响常规按揭贷款资格',
+          docketHits.length > 0
+            ? docketHits.length + ' expediente(s) judicial(es) encontrados — verificar impacto en el título'
+            : 'Señal de litigio HOA puede afectar elegibilidad hipotecaria'
+        )
+      });
+    } else if (lit.coverageStatus === 'courtlistener_live_checked') {
+      checks.push({
+        status: 'clear',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Checked, clear — 0 litigation docket hits in searched court records',
+          '已核查，无异常 — 已检索公开法院卷宗中 0 条关联诉讼记录',
+          'Verificado, sin alertas — 0 expedientes de litigio en registros judiciales consultados'
+        )
+      });
+    } else if (isDebugModeOn()) {
+      checks.push({
+        status: 'watch',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          'Litigation & court dockets — County civil docket & lis pendens search unverified',
+          '法院诉讼与卷宗 — 县民事法院卷宗与未决诉讼检索暂未核实',
+          'Litigios y expedientes — Búsqueda judicial del condado sin verificar'
+        )
+      });
+    }
+
+    // 4. Building Permits & Municipal Code Enforcement check
+    var ce = lit.codeEnforcement || {};
+    var ceChecked = Boolean(
+      (f && (f.codeEnforcementChecked === true ||
+        (f.disclosures && f.disclosures.codeEnforcement && f.disclosures.codeEnforcement.checked === true) ||
+        (f.countyRecords && f.countyRecords.permitsAndCode && f.countyRecords.permitsAndCode.codeEnforcementChecked === true))) ||
+      (pr && pr.codeEnforcementIntel && pr.codeEnforcementIntel.checked === true) ||
+      (Array.isArray(ce.cases) && ce.cases.length > 0) ||
+      (isN(ce.openCount) && ce.openCount > 0) ||
+      (isN(ce.closedCount) && ce.closedCount > 0)
+    );
+    var openCodeCnt = isN(ce.openCount) ? ce.openCount
+      : (pr && pr.codeEnforcementIntel && isN(pr.codeEnforcementIntel.openCount) ? pr.codeEnforcementIntel.openCount : 0);
+    var permitArr = (pr && pr.permitsAndViolations && Array.isArray(pr.permitsAndViolations.permits) && pr.permitsAndViolations.permits) ||
+      (pr && pr.permitsHistory && Array.isArray(pr.permitsHistory.permits) && pr.permitsHistory.permits) ||
+      (f && Array.isArray(f.permits) && f.permits) || [];
+    var permitCnt = permitArr.length;
+    var unpermRisk = String((cond && cond.unpermittedAreaScreen && cond.unpermittedAreaScreen.riskLevel) || '').trim().toLowerCase();
+
+    if (openCodeCnt > 0) {
+      checks.push({
+        status: 'flag',
+        target: 'titleLegalRadarPanel',
+        text: L3(
+          openCodeCnt + ' open municipal code enforcement case(s) flagged — verify cure & fines',
+          '存在 ' + openCodeCnt + ' 项未结市政建筑违章案件 — 请核实整改与罚款',
+          openCodeCnt + ' caso(s) municipales de código abiertos — verificar sanción y cierre'
+        )
+      });
+      candidates.push({
+        sev: 84,
+        tone: 'bad',
+        targetSection: 'titleLegalRadarPanel',
+        shortTitle: L3('Open code violation (' + openCodeCnt + ')', '未结市政违章 (' + openCodeCnt + ')', 'Violación de código (' + openCodeCnt + ')'),
+        plainDetail: L3(
+          openCodeCnt + ' open municipal code enforcement case(s) detected in public records',
+          '公开档案检测到 ' + openCodeCnt + ' 项未结市政违章记录',
+          openCodeCnt + ' caso(s) abiertos de cumplimiento de código municipal'
+        )
+      });
+    } else if (unpermRisk === 'high' || unpermRisk === 'elevated') {
+      checks.push({
+        status: 'watch',
+        target: 'condition',
+        text: L3(
+          'Permits & area screen — Elevated unpermitted-area signal; cross-check finaled city permits',
+          '施工许可与面积核查 — 存在疑似未审批扩建信号，请向市政核对竣工许可记录',
+          'Permisos y superficie — Señal de área sin permiso; verificar permisos municipales finalizados'
+        )
+      });
+    } else if (ceChecked) {
+      checks.push({
+        status: 'clear',
+        target: 'county',
+        text: L3(
+          'Checked, clear — 0 open code enforcement cases' + (permitCnt > 0 ? ' (' + permitCnt + ' building permit(s) on file)' : ''),
+          '已核查，无异常 — 0 项未结市政违章案件' + (permitCnt > 0 ? '（档案含 ' + permitCnt + ' 条施工许可）' : ''),
+          'Verificado, sin alertas — 0 casos abiertos de código' + (permitCnt > 0 ? ' (' + permitCnt + ' permiso(s) registrados)' : '')
+        )
+      });
+    } else if (isDebugModeOn()) {
+      checks.push({
+        status: 'watch',
+        target: 'county',
+        text: L3(
+          permitCnt > 0
+            ? permitCnt + ' building permit(s) on file — verify open code enforcement cases with city'
+            : 'Permits & code enforcement — Pull municipal building permit & code-violation history',
+          permitCnt > 0
+            ? '档案含 ' + permitCnt + ' 条施工许可 — 请向市政核实是否存在未结违章案件'
+            : '建筑许可与市政违章 — 请向市政规划部门核查施工许可与违章记录',
+          permitCnt > 0
+            ? permitCnt + ' permiso(s) de obra registrados — verificar casos abiertos con el municipio'
+            : 'Permisos y cumplimiento — Consultar historial municipal de permisos y código'
+        )
+      });
+    }
+
+    // 5. HOA Delinquency / Active Lien check
+    if (hoa && hoa.debtAndLienStatus && (hoa.debtAndLienStatus.hasActiveHoaLien || hoa.debtAndLienStatus.nodaDetected)) {
+      checks.push({
+        status: 'flag',
+        target: 'hoa',
+        text: L3(
+          'HOA delinquency / active lien signal flagged — verify estoppel & payoff before closing',
+          '检测到 HOA 欠费留置权信号 — 过户前务必核实结清证明',
+          'Señal de gravamen o mora HOA detectada — verificar certificado libre de deuda'
+        )
+      });
+      candidates.push({
+        sev: 88,
+        tone: 'bad',
+        targetSection: 'hoa',
+        shortTitle: L3('HOA lien signal', 'HOA 留置权警示', 'Alerta de gravamen HOA'),
+        plainDetail: L3('Active HOA lien or notice of default signal detected in diligence records', '尽调记录检测到 HOA 留置权或违约通知信号', 'Señal de gravamen HOA detectada en registros')
+      });
+    }
+
+    // 6. EPA Superfund / Public Environmental Cleanup Registry check (public-record registry, not natural hazard)
     var stSites = env && env.sites;
     var npl = stSites && stSites.nearestByProgram && stSites.nearestByProgram.npl;
     var nplWithin1 = Boolean(npl && isN(npl.distanceMi) && npl.distanceMi <= 1.0);
@@ -1657,11 +2226,6 @@
           cleanPublicText(npl.name) + ' federal cleanup site is ' + npl.distanceMi + ' mi away; review groundwater/vapor filings',
           '距联邦超级基金管控点 ' + cleanPublicText(npl.name) + ' 仅 ' + npl.distanceMi + ' 英里，需核查地下水与土壤挥发档案',
           'Sitio federal Superfund ' + cleanPublicText(npl.name) + ' a ' + npl.distanceMi + ' mi; revisar monitoreo ambiental'
-        ),
-        findingClause: L3(
-          'proximity to a federal Superfund cleanup site (' + npl.distanceMi + ' mi) is a primary environmental risk',
-          '邻近联邦超级基金污染治理点（' + npl.distanceMi + ' 英里）是主要环境风险',
-          'la cercanía a un sitio federal Superfund (' + npl.distanceMi + ' mi) es un riesgo ambiental clave'
         )
       });
     } else if (closeActive) {
@@ -1683,11 +2247,6 @@
           cleanPublicText(closeActive.name) + ' (' + closeActive.distanceMi + ' mi) — check closure/vapor status',
           cleanPublicText(closeActive.name) + '（' + closeActive.distanceMi + ' 英里）— 建议查阅监管进度',
           cleanPublicText(closeActive.name) + ' (' + closeActive.distanceMi + ' mi) — revisar expediente ambiental'
-        ),
-        findingClause: L3(
-          'an active regulated environmental case ' + closeActive.distanceMi + ' mi away warrants review',
-          '距房源 ' + closeActive.distanceMi + ' 英里的在办环保监管点值得核查',
-          'un caso ambiental regulado a ' + closeActive.distanceMi + ' mi amerita revisión'
         )
       });
     } else if (sitesVerifiedClear) {
@@ -1703,166 +2262,80 @@
           'Verificado, sin alertas — 0 sitios tóxicos Superfund en un radio de 1 milla' + nearNplNoteEs
         )
       });
-    } else if (env || hz) {
-      hasUnverified = true;
-      unverifiedDomains.push(L3('Superfund / toxic sites', '超级基金污染场地', 'sitios tóxicos EPA'));
-      checks.push({
-        status: 'watch',
-        target: 'environment',
-        text: L3(
-          'Unverified — EPA Superfund & cleanup site search unavailable (check Envirofacts / GeoTracker)',
-          '未核实 — EPA 超级基金与污染场地检索暂不可用（请核查 EPA / GeoTracker）',
-          'Sin verificar — búsqueda de sitios tóxicos EPA no disponible'
-        )
-      });
     }
 
-    // 5. Public Drinking Water System check
-    var waterVerified = Boolean(env && env.water && env.water.checked !== false && !(env.checks && env.checks.water === false) && env.water.primary);
-    if (waterVerified) {
-      var wp = env.water.primary;
-      var v10 = env.water.violations10y || {};
-      var openViol = isN(v10.unresolvedHealthBased) ? v10.unresolvedHealthBased : 0;
-      var pastHealth = isN(v10.healthBased) ? v10.healthBased : 0;
-      var wName = cleanPublicText(wp.name || 'Public Water System');
-
-      if (openViol > 0) {
-        checks.push({
-          status: 'flag',
-          target: 'environment',
-          text: L3(
-            openViol + ' open health-based drinking water violation(s) — ' + wName,
-            '供水系统存在 ' + openViol + ' 项未结健康类水质违规 — ' + wName,
-            openViol + ' infracción(es) sanitarias abiertas de agua potable — ' + wName
-          )
-        });
-        candidates.push({
-          sev: 78,
-          tone: 'bad',
-          targetSection: 'environment',
-          shortTitle: L3('Open water violation (' + openViol + ')', '自来水未结违规 (' + openViol + ')', 'Infracción de agua (' + openViol + ')'),
-          plainDetail: L3(
-            wName + ' reports ' + openViol + ' unresolved EPA health-based drinking water violation(s)',
-            wName + ' 存在 ' + openViol + ' 项 EPA 未结健康类饮用水违规记录',
-            wName + ' registra ' + openViol + ' infracción(es) de salud sin resolver en agua potable'
-          ),
-          findingClause: L3(
-            openViol + ' unresolved public drinking-water health violation(s) require attention',
-            '公共供水系统存在 ' + openViol + ' 项未结健康违规需重点留意',
-            openViol + ' infracción(es) sanitarias abiertas en el sistema de agua requieren atención'
-          )
-        });
-      } else if (pastHealth > 0) {
-        checks.push({
-          status: 'watch',
-          target: 'environment',
-          text: L3(
-            '0 open water violations (' + pastHealth + ' resolved health notice in past 10 yrs · ' + wName + ')',
-            '当前 0 项未结水质违规（过去 10 年曾有 ' + pastHealth + ' 项已整改记录 · ' + wName + '）',
-            '0 infracciones abiertas de agua (' + pastHealth + ' aviso resuelto en 10 años · ' + wName + ')'
-          )
-        });
-      } else {
-        checks.push({
-          status: 'clear',
-          target: 'environment',
-          text: L3(
-            'Checked, clear — 0 health-based drinking water violations (' + wName + ')',
-            '已核查，无异常 — 公共自来水系统 0 项健康类违规（' + wName + '）',
-            'Verificado, sin alertas — 0 infracciones sanitarias en agua potable (' + wName + ')'
-          )
-        });
-      }
-    } else if (env || hz) {
-      hasUnverified = true;
-      unverifiedDomains.push(L3('SDWIS drinking water', '饮用水合规', 'agua potable SDWIS'));
-      checks.push({
-        status: 'watch',
-        target: 'environment',
-        text: L3(
-          'Unverified — EPA SDWIS drinking water check unavailable (verify utility Consumer Confidence Report)',
-          '未核实 — EPA 公共饮用水 SDWIS 合规检索暂不可用（请查阅供水商年度水质报告）',
-          'Sin verificar — consulta EPA SDWIS de agua potable no disponible'
-        )
-      });
-    }
-
-    // Check HOA / Condition severe deal-breakers if any
-    if (hoa && hoa.debtAndLienStatus && (hoa.debtAndLienStatus.hasActiveHoaLien || hoa.debtAndLienStatus.nodaDetected)) {
-      checks.push({
-        status: 'flag',
-        target: 'hoa',
-        text: L3(
-          'HOA delinquency / active lien signal flagged — verify estoppel & payoff before closing',
-          '检测到 HOA 欠费留置权信号 — 过户前务必核实结清证明',
-          'Señal de gravamen o mora HOA detectada — verificar certificado libre de deuda'
-        )
-      });
-      candidates.push({
-        sev: 88,
-        tone: 'bad',
-        targetSection: 'hoa',
-        shortTitle: L3('HOA lien signal', 'HOA 留置权警示', 'Alerta de gravamen HOA'),
-        plainDetail: L3('Active HOA lien or notice of default signal detected in diligence records', '尽调记录检测到 HOA 留置权或违约通知信号', 'Señal de gravamen HOA detectada en registros'),
-        findingClause: L3('an HOA lien signal requires immediate title verification', 'HOA 欠费留置权信号需优先核验产权', 'una alerta de gravamen HOA requiere verificación de título')
-      });
-    }
-
-    // Sort checks: bad/flag first, then watch, then clear
-    var rankMap = { bad: 0, flag: 0, watch: 1, clear: 2 };
-    checks.sort(function (a, b) {
-      var ra = rankMap[a.status] != null ? rankMap[a.status] : 2;
-      var rb = rankMap[b.status] != null ? rankMap[b.status] : 2;
-      return ra - rb;
-    });
-
+    checks = sortCheckRows(checks);
     candidates.sort(function (a, b) { return b.sev - a.sev; });
     var top = candidates[0] || null;
-    if (!top && (hz || env)) {
-      if (hasUnverified) {
+    if (!top && (hz || env || tlr)) {
+      if (hasUnverified && isDebugModeOn()) {
         var uvList = unverifiedDomains.join(', ');
         top = {
           sev: 35,
           tone: 'watch',
           targetSection: 'risk',
-          shortTitle: L3('Unverified public hazard checks', '部分灾害/环保核查未返回', 'Consultas de riesgo sin verificar'),
+          shortTitle: L3('Unverified public checks', '部分公开核查未返回', 'Consultas sin verificar'),
           plainDetail: L3(
-            'Upstream checks unavailable for: ' + uvList + ' — verify official government maps before removing contingencies',
-            '以下官方实时检索暂未返回：' + uvList + ' — 解除保护期前请人工核验对应政府官网地图',
-            'Consultas oficiales no disponibles para: ' + uvList + ' — verificar mapas oficiales antes de cerrar'
-          ),
-          findingClause: L3(
-            'incomplete public-record checks (' + uvList + ') still require manual verification',
-            '部分政府公开检索（' + uvList + '）暂未返回，需人工复核',
-            'consultas oficiales incompletas (' + uvList + ') aún requieren verificación manual'
+            'Upstream checks unavailable for: ' + uvList + ' — verify official government records before removing contingencies',
+            '以下官方实时检索暂未返回：' + uvList + ' — 解除保护期前请人工核验对应政府官网档案',
+            'Consultas oficiales no disponibles para: ' + uvList + ' — verificar registros oficiales antes de cerrar'
           )
         };
-      } else {
+      } else if (checks.length > 0 || hazRes.checks.length > 0) {
         var ageNoteEn = (f.yearBuilt && f.yearBuilt < 1978)
           ? 'Routine pre-' + f.yearBuilt + ' sewer, electrical panel & roof inspection advised'
-          : 'Outside high-risk flood, wildfire, fault-rupture & Superfund zones';
+          : 'No severe public-record or mapped hazard flags detected';
         var ageNoteZh = (f.yearBuilt && f.yearBuilt < 1978)
-          ? '公开灾害档案无重大红灯；建于 ' + f.yearBuilt + ' 年，建议常规核查排污管、配电箱与屋顶寿命'
-          : '已排除高风险洪水、山火、活动断层及 1 英里内超级基金污染源';
+          ? '公开档案无重大红灯；建于 ' + f.yearBuilt + ' 年，建议常规核查排污管、配电箱与屋顶状况'
+          : '公开档案与自然灾害核验均未发现重大红灯';
         var ageNoteEs = (f.yearBuilt && f.yearBuilt < 1978)
           ? 'Sin alertas graves en registros públicos; vivienda de ' + f.yearBuilt + ', revisar drenaje, panel eléctrico y techo'
-          : 'Fuera de zonas de inundación grave, incendios, fallas activas y sitios Superfund';
+          : 'Sin alertas graves en registros públicos ni riesgos naturales mapeados';
         top = {
           sev: 10,
           tone: 'good',
-          targetSection: cond ? 'condition' : 'risk',
-          shortTitle: L3('No severe hazard flags', '无重大公开灾害红灯', 'Sin riesgos graves'),
-          plainDetail: L3(ageNoteEn, ageNoteZh, ageNoteEs),
-          findingClause: L3(
-            'no severe public-record hazards are flagged',
-            '公开政府记录中未发现重大自然与环境灾害红灯',
-            'no se detectan riesgos graves en los registros públicos'
-          )
+          targetSection: cond ? 'condition' : 'titleLegalRadarPanel',
+          shortTitle: L3('No severe red flags', '无重大公开档案红灯', 'Sin alertas graves'),
+          plainDetail: L3(ageNoteEn, ageNoteZh, ageNoteEs)
         };
       }
     }
 
-    return { top: top, checks: checks, hasUnverified: hasUnverified };
+    return { top: top, checks: checks, hazardChecks: hazRes.checks, hasUnverified: hasUnverified };
+  }
+
+  function renderClimateNaturalHazardChecks() {
+    var el = byId('climateNaturalHazardChecks');
+    if (!el) return;
+    var rep = getRep() || {};
+    var haz = extractNaturalHazardChecks(rep);
+    if (!haz.checks.length) {
+      el.replaceChildren();
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    var flagCnt = haz.checks.filter(function (c) { return c.status !== 'clear'; }).length;
+    var clearCnt = haz.checks.filter(function (c) { return c.status === 'clear'; }).length;
+    var summaryBadge = L3(
+      flagCnt + ' watch/flag · ' + clearCnt + ' clear',
+      flagCnt + ' 项风险提示 · ' + clearCnt + ' 项核查通过',
+      flagCnt + ' alerta(s) · ' + clearCnt + ' limpias'
+    );
+    el.innerHTML =
+      '<div class="vc-hdr">' +
+        '<span class="vc-title">' + esc(L3('Natural Hazards Screening', '自然灾害专项核验', 'Evaluación de riesgos naturales')) + '</span>' +
+        '<span class="vc-badge">' + esc(summaryBadge) + '</span>' +
+      '</div>' +
+      '<ul class="vc-list" role="list">' +
+        haz.checks.map(function (c) {
+          var ico = c.status === 'clear' ? '✓' : '⚠';
+          return '<li class="vc-item vcheck-row ' + esc(c.status) + '">' +
+            '<span class="vc-ico" aria-hidden="true">' + ico + '</span>' +
+            '<span class="vc-txt">' + esc(c.text) + '</span>' +
+          '</li>';
+        }).join('') +
+      '</ul>';
   }
 
   function renderVerdictHero() {
@@ -1881,65 +2354,7 @@
       ? rrHero.recommendedMonthlyRent
       : (isN(v.monthlyRent) && v.monthlyRent > 0 ? v.monthlyRent : (isN(o.rentEstimate) && o.rentEstimate > 0 ? o.rentEstimate : null));
 
-    // 1. Plain-language finding sentence (#verdictFindingLine) — strictly real report fields
-    var findEl = byId('verdictFindingLine');
-    if (findEl) {
-      var clauses = [];
-      if (est != null) {
-        clauses.push(L3(
-          'Estimated near ' + fUsdK(est),
-          '真实估值约 ' + fUsdK(est),
-          'Estimación Real cerca de ' + fUsdK(est)
-        ));
-      }
-      if (ownMo != null && rentMo != null) {
-        var ratio = ownMo / rentMo;
-        var rStr = ratio.toFixed(1);
-        if (ratio >= 1.25) {
-          clauses.push(L3(
-            'owning (' + fUsd(ownMo) + '/mo) costs ~' + rStr + '× market rent (' + fUsd(rentMo) + '/mo)',
-            '每月真实持有成本（' + fUsd(ownMo) + '/月）约为同区市场租金（' + fUsd(rentMo) + '/月）的 ' + rStr + ' 倍',
-            'ser propietario (' + fUsd(ownMo) + '/mes) cuesta ~' + rStr + '× el alquiler de mercado (' + fUsd(rentMo) + '/mes)'
-          ));
-        } else if (ratio <= 0.9) {
-          var pctBelow = Math.max(1, Math.round((1 - ratio) * 100));
-          clauses.push(L3(
-            'owning (' + fUsd(ownMo) + '/mo) runs ~' + pctBelow + '% below market rent (' + fUsd(rentMo) + '/mo)',
-            '每月真实持有成本（' + fUsd(ownMo) + '/月）低于同区市场月租（' + fUsd(rentMo) + '/月）约 ' + pctBelow + '%',
-            'ser propietario (' + fUsd(ownMo) + '/mes) está ~' + pctBelow + '% por debajo del alquiler de mercado (' + fUsd(rentMo) + '/mes)'
-          ));
-        } else {
-          clauses.push(L3(
-            'owning (' + fUsd(ownMo) + '/mo) is roughly in line with market rent (' + fUsd(rentMo) + '/mo, ~' + rStr + '×)',
-            '每月真实持有成本（' + fUsd(ownMo) + '/月）与同区市场月租（' + fUsd(rentMo) + '/月，约 ' + rStr + ' 倍）基本相当',
-            'ser propietario (' + fUsd(ownMo) + '/mes) está en línea con el alquiler de mercado (' + fUsd(rentMo) + '/mes, ~' + rStr + '×)'
-          ));
-        }
-      } else if (ownMo != null) {
-        clauses.push(L3(
-          'estimated all-in monthly cost is ' + fUsd(ownMo) + '/mo',
-          '每月真实持有总成本约 ' + fUsd(ownMo) + '/月',
-          'el costo mensual real estimado es ' + fUsd(ownMo) + '/mes'
-        ));
-      }
-      if (rk.top && rk.top.findingClause) {
-        clauses.push(rk.top.findingClause);
-      }
-
-      if (clauses.length) {
-        var sep = langCode() === 'zh' ? '；' : '; ';
-        var endPunc = langCode() === 'zh' ? '。' : '.';
-        var sentence = clauses.join(sep);
-        if (!/[.。!?]$/.test(sentence)) sentence += endPunc;
-        findEl.textContent = sentence;
-        findEl.hidden = false;
-      } else {
-        findEl.textContent = '';
-        findEl.hidden = true;
-      }
-    }
-
-    // 2. Three real-quantity tiles (#verdictKeyTiles) — NEVER bare 0-100 composite scores
+    // 1. Three real-quantity tiles (#verdictKeyTiles) — NEVER bare 0-100 composite scores
     var tilesEl = byId('verdictKeyTiles');
     if (tilesEl) {
       var costSubParts = [];
@@ -2017,52 +2432,89 @@
         });
       });
     }
-
-    // 3. Carfax-style Flags & Clear Checks (#verdictFlagsChecks)
-    var checksEl = byId('verdictFlagsChecks');
-    if (checksEl) {
-      if (!rk.checks.length) {
-        checksEl.innerHTML = '';
-        checksEl.hidden = true;
-      } else {
-        checksEl.hidden = false;
-        var flagCnt = rk.checks.filter(function (c) { return c.status !== 'clear'; }).length;
-        var clearCnt = rk.checks.filter(function (c) { return c.status === 'clear'; }).length;
-        var summaryBadge = L3(
-          flagCnt + ' watch/flag · ' + clearCnt + ' clear',
-          flagCnt + ' 项风险提示 · ' + clearCnt + ' 项核查通过',
-          flagCnt + ' alerta(s) · ' + clearCnt + ' limpias'
-        );
-        checksEl.innerHTML =
-          '<div class="vc-hdr">' +
-            '<span class="vc-title">' + esc(L3('Flags & Public-Record Checks', '风险警示与公开档案核验', 'Alertas y verificaciones oficiales')) + '</span>' +
-            '<span class="vc-badge">' + esc(summaryBadge) + '</span>' +
-          '</div>' +
-          '<ul class="vc-list" role="list">' +
-            rk.checks.map(function (c) {
-              var ico = c.status === 'clear' ? '✓' : '⚠';
-              return '<li class="vc-item vcheck-row ' + esc(c.status) + '" data-vjump="' + esc(c.target) + '" tabindex="0" role="button">' +
-                '<span class="vc-ico" aria-hidden="true">' + ico + '</span>' +
-                '<span class="vc-txt">' + esc(c.text) + '</span>' +
-              '</li>';
-            }).join('') +
-          '</ul>';
-        qAll('[data-vjump]', checksEl).forEach(function (li) {
-          li.addEventListener('click', function () {
-            jumpToSection(li.getAttribute('data-vjump'), true, { pushHash: true });
-          });
-          li.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              jumpToSection(li.getAttribute('data-vjump'), true, { pushHash: true });
-            }
-          });
-        });
-      }
-    }
   }
 
   function buildQuestionCardFaceData(qId, rep) {
+    if (getRole() === 'renter') {
+      var riF = getRenterIntelData(rep) || {};
+      var mcF = riF.monthlyCost || {};
+      var miF = riF.moveInCash || {};
+      var frF = riF.fairRent || {};
+      var tpF = riF.tenantProtections || {};
+      var hbF = riF.habitabilityAndRisk || {};
+      var rrF = getRentResearchData(rep);
+      var mktMedF = isN(frF.compMedianMonthly) ? frF.compMedianMonthly : (rrF && isN(rrF.recommendedMonthlyRent) ? rrF.recommendedMonthlyRent : null);
+      if (qId === 'cost') {
+        var ansR = isN(mcF.trueAllInMonthly)
+          ? L3(
+              'Estimated true monthly burn is ' + fUsd(mcF.trueAllInMonthly) + '/mo (net-effective rent ' + fUsd(mcF.netEffectiveRent) + ' + tenant-paid utilities ' + fUsd(mcF.tenantPaidUtilitiesTotal || 0) + ' + fees ' + fUsd(mcF.recurringFeesTotal || 0) + ' + HO-4 benchmark ' + fUsd(mcF.ho4InsuranceMonthly || 0) + ')' +
+                (isN(miF.estimatedTotalMoveInCash) ? '; estimated move-in cash is ' + fUsd(miF.estimatedTotalMoveInCash) + (miF.depositExceedsStateCap ? ' (deposit exceeds state statutory cap).' : '.') : '.'),
+              '真实月租总支出约 ' + fUsd(mcF.trueAllInMonthly) + '/月（净有效月租 ' + fUsd(mcF.netEffectiveRent) + ' + 自付水电网 ' + fUsd(mcF.tenantPaidUtilitiesTotal || 0) + ' + 杂费 ' + fUsd(mcF.recurringFeesTotal || 0) + ' + HO-4 租客险基准 ' + fUsd(mcF.ho4InsuranceMonthly || 0) + '）' +
+                (isN(miF.estimatedTotalMoveInCash) ? '；预计入住总资金 ' + fUsd(miF.estimatedTotalMoveInCash) + (miF.depositExceedsStateCap ? '（押金超过州法定上限）。' : '。') : '。'),
+              'El costo mensual real estimado es ' + fUsd(mcF.trueAllInMonthly) + '/mes (renta neta ' + fUsd(mcF.netEffectiveRent) + ' + servicios ' + fUsd(mcF.tenantPaidUtilitiesTotal || 0) + ' + tarifas ' + fUsd(mcF.recurringFeesTotal || 0) + ' + seguro HO-4 ' + fUsd(mcF.ho4InsuranceMonthly || 0) + ').'
+            )
+          : L3(
+              'Enter the asking monthly rent, deposit, fees, and landlord-included utilities below to calculate your true all-in monthly burn and move-in cash' +
+                (isN(mcF.modeledUtilitiesTotal) ? ' (modeled utilities ~' + fUsd(mcF.modeledUtilitiesTotal) + '/mo' + (isN(mcF.ho4InsuranceMonthly) ? ', HO-4 benchmark ~' + fUsd(mcF.ho4InsuranceMonthly) + '/mo' : '') + ').' : '.'),
+              '在下方输入要价月租、押金、附加月费及房东包水电项，即可实时测算真实每月总支出与入住资金' +
+                (isN(mcF.modeledUtilitiesTotal) ? '（本地参考水电网约 ' + fUsd(mcF.modeledUtilitiesTotal) + '/月' + (isN(mcF.ho4InsuranceMonthly) ? '，HO-4 租客险约 ' + fUsd(mcF.ho4InsuranceMonthly) + '/月' : '') + '）。' : '。'),
+              'Ingrese la renta solicitada, depósito, tarifas y servicios incluidos abajo para calcular su gasto mensual real y efectivo inicial.'
+            );
+        return { answer: ansR, pills: [] };
+      }
+      if (qId === 'price') {
+        var ansP = frF.scamRiskFlag
+          ? L3(
+              'Warning: Asking rent is far below nearby rental comparables' + (mktMedF ? ' (median ' + fUsd(mktMedF) + '/mo)' : '') + '. Verify landlord ownership and never wire funds sight-unseen.',
+              '高危防骗提示：当前要价显著低于周边可比租约' + (mktMedF ? '（中位 ' + fUsd(mktMedF) + '/月）' : '') + '。未实地核验产权与房东身份前切勿转账。',
+              'Alerta: La renta solicitada está muy por debajo de los comparables cercanos. Verifique la propiedad antes de transferir fondos.'
+            )
+          : (mktMedF != null
+              ? L3(
+                  'Nearby rental comparables point to a market median of ' + fUsd(mktMedF) + '/mo' +
+                    (isN(frF.compP25Monthly) && isN(frF.compP75Monthly) ? ' (P25–P75 range ' + fUsd(frF.compP25Monthly) + '–' + fUsd(frF.compP75Monthly) + '/mo)' : '') +
+                    (isN(frF.deltaPct) ? '; entered asking rent is ' + (frF.deltaPct >= 0 ? '+' : '') + Math.round(frF.deltaPct) + '% vs median.' : '. Enter asking rent above to benchmark fairness and screen for scam pricing.'),
+                  '周边可比租约中位数约 ' + fUsd(mktMedF) + '/月' +
+                    (isN(frF.compP25Monthly) && isN(frF.compP75Monthly) ? '（P25–P75 区间 ' + fUsd(frF.compP25Monthly) + '–' + fUsd(frF.compP75Monthly) + '/月）' : '') +
+                    (isN(frF.deltaPct) ? '；您输入的要价较中位值 ' + (frF.deltaPct >= 0 ? '+' : '') + Math.round(frF.deltaPct) + '%。' : '。输入要价月租即可评估是否公允并筛查低价骗局。'),
+                  'Los comparables de renta locales muestran una mediana de ' + fUsd(mktMedF) + '/mes' +
+                    (isN(frF.compP25Monthly) && isN(frF.compP75Monthly) ? ' (rango P25–P75 ' + fUsd(frF.compP25Monthly) + '–' + fUsd(frF.compP75Monthly) + '/mes)' : '') + '.'
+                )
+              : L3(
+                  'Review nearby rental comparables, market trends, and fair-rent benchmarks below.',
+                  '展开查看周边可比租约样本、区域租金趋势与公允租金研判。',
+                  'Revise comparables de renta cercanos y tendencias locales abajo.'
+                ));
+        return { answer: ansP, pills: [] };
+      }
+      if (qId === 'risk') {
+        var lrF = rep && rep.leaseReview;
+        var riskBits = [];
+        if (lrF && Array.isArray(lrF.redFlags)) {
+          riskBits.push(L3('Lease review flagged ' + lrF.redFlags.length + ' clause(s)', 'AI 租约审查发现 ' + lrF.redFlags.length + ' 项风险条款', 'La revisión detectó ' + lrF.redFlags.length + ' cláusula(s)'));
+        } else {
+          riskBits.push(L3('Upload or paste your lease agreement below to scan for junk fees, illegal deposit caps, and traps', '在下方上传或粘贴租约文本，AI 自动识别乱收费、违规押金与霸王条款', 'Suba o pegue su contrato abajo para detectar cláusulas abusivas'));
+        }
+        if (hbF.preForeclosureOrDistressFlag) {
+          riskBits.push(L3('active landlord pre-foreclosure/NOD signal detected in public records', '公开档案检测到房东在途法拍/违约信号', 'señal activa de pre-ejecución en registros públicos'));
+        }
+        if (isN(hbF.openCodeViolationsCount) && hbF.openCodeViolationsCount > 0) {
+          riskBits.push(L3(hbF.openCodeViolationsCount + ' open municipal code violation(s) on file', '存在 ' + hbF.openCodeViolationsCount + ' 项未结市政建筑违章', hbF.openCodeViolationsCount + ' violación(es) de código abiertas'));
+        }
+        if (tpF.rentControlProgram) {
+          riskBits.push(cleanPublicText(tpF.rentControlProgram));
+        }
+        return { answer: riskBits.join(langCode() === 'zh' ? '；' : '; ') + (langCode() === 'zh' ? '。' : '.'), pills: [] };
+      }
+      if (qId === 'potential') {
+        var potR = L3(
+          'Inspect building profile, unit rules, and open Renter Copilot for a property-grounded in-person tour checklist and copyable rent/concession negotiation script.',
+          '查看建筑与单元规则，并打开租客 AI 副驾获取结合本房实情的实地看房核验清单与可复制的月租/免租期谈判话术。',
+          'Revise las reglas de la unidad y abra el Copiloto Inquilino para obtener la lista de visita presencial y el guión de negociación.'
+        );
+        return { answer: potR, pills: [] };
+      }
+    }
     var v = mod(rep, 'valuation') || {};
     var e = v.estimate || {};
     var o = v.ownership || {};
@@ -2135,7 +2587,7 @@
           text: '🌐 ' + topFib + (topMbps >= 1000 ? ' (' + Math.round(topMbps / 1000) + ' Gbps)' : ''),
           tone: 'good'
         });
-      } else if (bbCost && pillsCost.length < 5) {
+      } else if (isDebugModeOn() && bbCost && pillsCost.length < 5) {
         pillsCost.push({
           text: '🌐 ' + L3('Broadband: Unverified (Check address)', '宽带：未核实（待查地址）', 'Banda ancha: sin verificar'),
           tone: 'neutral'
@@ -2150,13 +2602,18 @@
     if (qId === 'risk') {
       var flagChecks = rk.checks.filter(function (c) { return c.status !== 'clear'; });
       var clearChecks = rk.checks.filter(function (c) { return c.status === 'clear'; });
-      var capex5 = cond && cond.capex5YrSummary && (cond.capex5YrSummary.fiveYearExpectedUSD ?? cond.capex5YrSummary.totalExpectedUsd);
+      var condSysList = (cond && Array.isArray(cond.systemList)) ? cond.systemList : [];
+      var hasVerifiedSysAge = condSysList.length === 0 || condSysList.some(function (s2) {
+        return s2 && isN(s2.estimatedAgeYears) && s2.effectiveYearSource !== 'year_built_unverified' && s2.riskLevel !== 'unknown';
+      });
+      var capex5Raw = cond && cond.capex5YrSummary && (cond.capex5YrSummary.fiveYearExpectedUSD ?? cond.capex5YrSummary.totalExpectedUsd);
+      var capex5 = hasVerifiedSysAge ? capex5Raw : null;
       var ansRisk = '';
       if (rk.top && rk.top.sev >= 45) {
         ansRisk = rk.top.plainDetail + (f.yearBuilt && f.yearBuilt < 1978
           ? L3('; built in ' + f.yearBuilt + ', so budget for sewer-lateral, electrical-panel, and pre-1978 lead/asbestos checks.', '；房屋建于 ' + f.yearBuilt + ' 年，建议同步核查主排污管、配电箱及 1978 年前含铅建材。', '; construida en ' + f.yearBuilt + ', revise drenaje lateral, panel eléctrico y pintura previa a 1978.')
           : '.');
-      } else if (rk.hasUnverified && rk.top) {
+      } else if (isDebugModeOn() && rk.hasUnverified && rk.top) {
         ansRisk = rk.top.plainDetail + '.';
       } else if (clearChecks.length > 0 && flagChecks.length === 0) {
         ansRisk = L3(
@@ -2164,11 +2621,17 @@
           '公开档案已排除高风险洪水区、山火高危区、活动断层带及 1 英里内超级基金污染点' + (f.yearBuilt ? '（建于 ' + f.yearBuilt + ' 年，建议常规核查屋顶、排污管与许可证记录）。' : '。'),
           'Los registros oficiales descartan zonas graves de inundación, incendio, falla activa y sitios Superfund ≤1 mi' + (f.yearBuilt ? ' (año ' + f.yearBuilt + ', verificar techo, drenaje y permisos).' : '.')
         );
-      } else {
+      } else if (isDebugModeOn()) {
         ansRisk = L3(
           'Hazard & environmental screening incomplete — review unverified feeds below before waiving contingencies.',
           '灾害与环境公开接口部分未返回 — 解除保护期前请核查下方未核实项目。',
           'Evaluación de riesgos incompleta — revise los datos sin verificar abajo.'
+        );
+      } else {
+        ansRisk = L3(
+          'Review mapped flood, wildfire, seismic, environmental, and building condition details below.',
+          '展开查看自然灾害、环境评估及房屋维护状况详情。',
+          'Revise abajo los detalles de inundación, incendio, sismo, entorno y estado de la propiedad.'
         );
       }
 
@@ -2186,9 +2649,9 @@
       } else if (flCheckedOk) {
         var fzOk = String(flZoneRaw).toUpperCase();
         pillsRisk.push({ text: L3('✓ Flood Zone ' + fzOk + ' (minimal)', '✓ 洪水 ' + fzOk + ' 区 (极低风险)', '✓ Zona FEMA ' + fzOk + ' (mínimo)'), tone: 'good' });
-      } else if (flUnmapped) {
+      } else if (isDebugModeOn() && flUnmapped) {
         pillsRisk.push({ text: L3('⚠ FEMA NFHL unmapped', '⚠ FEMA 未测绘区域', '⚠ Área FEMA sin mapa'), tone: 'watch' });
-      } else {
+      } else if (isDebugModeOn()) {
         pillsRisk.push({ text: L3('⚠ Flood zone unverified', '⚠ 洪水区未核实', '⚠ Inundación sin verificar'), tone: 'watch' });
       }
       if (isN(pga)) {
@@ -2201,7 +2664,7 @@
       }
       if (isN(capex5)) {
         pillsRisk.push({ text: L3('5-yr system CapEx: ~' + fUsdK(capex5), '5年预计大修：~' + fUsdK(capex5), 'CapEx 5 años: ~' + fUsdK(capex5)), tone: 'neutral' });
-      } else {
+      } else if (clearChecks.length || flagChecks.length) {
         pillsRisk.push({ text: L3(clearChecks.length + ' clear · ' + flagChecks.length + ' watch/flag', clearChecks.length + ' 项通过 · ' + flagChecks.length + ' 项提示', clearChecks.length + ' limpias · ' + flagChecks.length + ' alertas'), tone: flagChecks.length ? 'watch' : 'good' });
       }
       return { answer: ansRisk, pills: pillsRisk.slice(0, 3) };
@@ -2277,9 +2740,14 @@
           );
 
       var pillsLiv = [];
+      var solLiv = (rep && rep.solarPotentialDisabled !== true)
+        ? (rep.solarPotential || (rep.modules && rep.modules.solar && rep.modules.solar.data) || null)
+        : null;
+      var solLivKw = solLiv && isN(solLiv.recommendedSystemKw) && solLiv.recommendedSystemKw > 0 ? solLiv.recommendedSystemKw : null;
       if (compSch != null) pillsLiv.push({ text: L3('Assigned-school score: ' + compSch + '/10', '划片学区综合分：' + compSch + '/10', 'Escuelas asignadas: ' + compSch + '/10'), tone: compSch >= 7 ? 'good' : 'neutral' });
       if (walkIdx != null) pillsLiv.push({ text: L3('Walkability: ' + walkIdx + '/100', '步行指数：' + walkIdx + '/100', 'Caminabilidad: ' + walkIdx + '/100'), tone: 'neutral' });
-      if (noiseLbl) pillsLiv.push({ text: L3('Noise: ' + cleanPublicText(noiseLbl), '环境噪音：' + cleanPublicText(noiseLbl), 'Ruido: ' + cleanPublicText(noiseLbl)), tone: 'neutral' });
+      if (solLivKw != null) pillsLiv.push({ text: L3('Solar: ' + solLivKw.toFixed(1) + ' kW', '光伏潜力：' + solLivKw.toFixed(1) + ' kW', 'Solar: ' + solLivKw.toFixed(1) + ' kW'), tone: 'pri' });
+      else if (noiseLbl) pillsLiv.push({ text: L3('Noise: ' + cleanPublicText(noiseLbl), '环境噪音：' + cleanPublicText(noiseLbl), 'Ruido: ' + cleanPublicText(noiseLbl)), tone: 'neutral' });
       else if (df.safety && df.safety.fireStation && isN(df.safety.fireStation.distMi)) {
         pillsLiv.push({ text: L3('Fire station: ' + df.safety.fireStation.distMi + ' mi', '距消防站：' + df.safety.fireStation.distMi + ' 英里', 'Bomberos: ' + df.safety.fireStation.distMi + ' mi'), tone: 'good' });
       }
@@ -2288,7 +2756,6 @@
 
     // Q5: potential ('What can I do with it?') — Chinese-only Feng Shui!
     var la = df.lotAndAdu || {};
-    var sol = df.solar || {};
     var isZh = langCode() === 'zh';
     var fs = isZh ? mod(rep, 'fengshui') : null;
     var openSqft = isN(la.openLotSqft) ? la.openLotSqft : (isN(f.lotSqft) && f.buildingRegister && isN(f.buildingRegister.footprintSqft) ? Math.max(0, f.lotSqft - f.buildingRegister.footprintSqft) : null);
@@ -2300,13 +2767,6 @@
         '~' + fNum(openSqft) + ' sq ft of open lot area' + (covPct != null ? ' (' + covPct + '% roof coverage)' : '') + (la.feasibility ? ' — ' + cleanPublicText(la.feasibility) : '') + (isN(la.estRentMonthly) ? ' (~' + fUsd(la.estRentMonthly) + '/mo est. ADU rent)' : ''),
         '约 ' + fNum(openSqft) + ' 平尺未建院落空地' + (covPct != null ? '（当前建筑占地率 ' + covPct + '%）' : '') + (isN(la.estRentMonthly) ? '，具备 ADU 加建潜力（预估月租 ~' + fUsd(la.estRentMonthly) + '）' : ''),
         '~' + fNum(openSqft) + ' pies² de terreno libre' + (covPct != null ? ' (' + covPct + '% ocupado)' : '') + (isN(la.estRentMonthly) ? ' con potencial ADU (~' + fUsd(la.estRentMonthly) + '/mes est.)' : '')
-      ));
-    }
-    if (isN(sol.systemKw)) {
-      potParts.push(L3(
-        '~' + sol.systemKw + ' kW rooftop solar capacity' + (isN(sol.estAnnualSavingsUsd) ? ' (~' + fUsd(sol.estAnnualSavingsUsd) + '/yr utility offset)' : ''),
-        '屋顶光伏潜力约 ' + sol.systemKw + ' kW' + (isN(sol.estAnnualSavingsUsd) ? '（预计年省电费 ~' + fUsd(sol.estAnnualSavingsUsd) + '）' : ''),
-        'potencial solar de ~' + sol.systemKw + ' kW' + (isN(sol.estAnnualSavingsUsd) ? ' (~' + fUsd(sol.estAnnualSavingsUsd) + '/año de ahorro)' : '')
       ));
     }
     if (isZh && fs && fs.available && fs.orientation && fs.orientation.mountain) {
@@ -2321,7 +2781,6 @@
 
     var pillsPot = [];
     if (openSqft != null) pillsPot.push({ text: L3('Open lot: ' + fNum(openSqft) + ' sqft', '院落空地：' + fNum(openSqft) + ' 平尺', 'Terreno libre: ' + fNum(openSqft) + ' p²'), tone: 'good' });
-    if (isN(sol.systemKw)) pillsPot.push({ text: L3('Solar: ~' + sol.systemKw + ' kW', '光伏潜力：~' + sol.systemKw + ' kW', 'Solar: ~' + sol.systemKw + ' kW'), tone: 'pri' });
     if (isZh && fs && fs.available) {
       pillsPot.push({ text: '3D日照 · 翻新 · 堪舆排盘', tone: 'neutral' });
     } else if (f.zoning) {
@@ -2363,10 +2822,10 @@
     var tag = String(el.tagName || '').toUpperCase();
     if (tag === 'SCRIPT' || tag === 'STYLE') return true;
     if (el.getAttribute && el.getAttribute('data-l2a-keep') === '1') return true;
-    if (el.matches && el.matches('.eyebrow, .stitle, .ai, .map, .chart, .calc, .brief-table-expand, .brief-chk-expand, .hpfeats, .cards, #payLoanSeg, #rentResearch, #insurance, #rateShockMatrixBox, #mpPaneMortgage, #mpPaneInsurance, #mpPaneTitle, #publicResearchBox, #hpPhotoResultsBox, #utilitiesRatesPanel, #homeInternetCatalog, #oeRainSoilPanel, #oeNoiseExtPanel, details.sec-evidence-drawer')) {
+    if (el.matches && el.matches('.eyebrow, .stitle, .ai, .map, .chart, .calc, .brief-table-expand, .brief-chk-expand, .hpfeats, .cards, #payLoanSeg, #renterIntelPanel, #leaseReviewPanel, #rentResearch, #insurance, #rateShockMatrixBox, #mpPaneMortgage, #mpPaneInsurance, #mpPaneTitle, #publicResearchBox, #hpPhotoResultsBox, #utilitiesRatesPanel, #homeInternetCatalog, #oeRainSoilPanel, #oeNoiseExtPanel, #oeWaterOriginPanel, #climateNaturalHazardChecks, details.sec-evidence-drawer')) {
       return true;
     }
-    if (el.querySelector && el.querySelector('.map, [id$="Map"], .chart, canvas, .calc, .brief-table-expand, .brief-chk-expand, .ccard, #ficoTierTable, #mpVertTab, #mpMortgageBenchBody, #rateShockMatrixBox, #openTourPhotosBtn, #houseFeatTabs, #houseFeatDetectedOnly, #yourMatchCard, #insuranceQuoteStudio, #rentResearchCostMount, #utilitiesRatesPanel, #homeInternetCatalog, #dilTab, #compModeSeg, #oeRainSoilPanel, #oeNoiseExtPanel, #weatherMap')) {
+    if (el.querySelector && el.querySelector('.map, [id$="Map"], .chart, canvas, .calc, .brief-table-expand, .brief-chk-expand, .ccard, #ficoTierTable, #mpVertTab, #mpMortgageBenchBody, #rateShockMatrixBox, #openTourPhotosBtn, #houseFeatTabs, #houseFeatDetectedOnly, #yourMatchCard, #insuranceQuoteStudio, #renterIntelPanel, #leaseReviewPanel, #rentResearchCostMount, #utilitiesRatesPanel, #homeInternetCatalog, #dilTab, #compModeSeg, #oeRainSoilPanel, #oeNoiseExtPanel, #oeWaterOriginPanel, #climateNaturalHazardChecks, #weatherMap')) {
       return true;
     }
     return false;
@@ -2575,7 +3034,7 @@
     if (!tbl || tbl.getAttribute('data-no-clamp') === '1') return true;
     if (tbl.id && NO_CLAMP_TABLE_IDS[tbl.id]) return true;
     if (tbl.querySelector && tbl.querySelector('#mpMortgageBenchBody, tr[data-fico-row], tr[data-cre-concept-row]')) return true;
-    if (typeof tbl.closest === 'function' && tbl.closest('#miLedgerBox, #cre, #insuranceQuoteStudio, [data-no-clamp="1"]')) return true;
+    if (typeof tbl.closest === 'function' && tbl.closest('#miLedgerBox, #cre, #insuranceQuoteStudio, #renterIntelPanel, #leaseReviewPanel, [data-no-clamp="1"]')) return true;
     return false;
   }
 
@@ -2787,6 +3246,22 @@
     if (!_resizingVisuals && typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
       try { window.dispatchEvent(new Event('resize')); } catch (e) {}
     }
+    if (qId === 'living' || qId === 'all') {
+      try {
+        if (window.OpenEstateSolar) {
+          if (typeof window.OpenEstateSolar.syncFromReport === 'function') window.OpenEstateSolar.syncFromReport();
+          if (typeof window.OpenEstateSolar.resize === 'function') window.OpenEstateSolar.resize();
+        }
+        var solEl = byId('solar');
+        if (solEl && solEl._oeSolarCtrl && typeof solEl._oeSolarCtrl.refresh === 'function') {
+          solEl._oeSolarCtrl.refresh();
+        }
+      } catch (e) {}
+    }
+    if (qId === 'risk' || qId === 'all') {
+      try { renderClimateNaturalHazardChecks(); } catch (e) {}
+      try { if (window.OpenEstateWaterOrigin && typeof window.OpenEstateWaterOrigin.mount === 'function') window.OpenEstateWaterOrigin.mount(); } catch (e) {}
+    }
     if (qId === 'potential' || qId === 'all') {
       try {
         var h3 = window.OpenEstateHouse3D;
@@ -2984,7 +3459,7 @@
     updateHorizontalScrollFades();
   }
 
-  /* ------------------------------------------------------------------ 1B. Google-Docs-Style Collapsible Left Tree TOC */
+  /* ------------------------------------------------------------------ 1B. Outline-Style Collapsible Left Tree TOC */
   var TOC_OPEN_KEY = 'openestate:toc_open:v1';
   var _tocState = {
     desktopOpen: (function () {
@@ -3031,6 +3506,7 @@
       zh: '月度持有成本',
       es: 'Costo mensual',
       children: [
+        { target: 'renterIntelPanel', en: 'Renter Cost & Fair-Rent Studio', zh: '租客真实成本与公允租金台', es: 'Costo y Renta Justa' },
         { target: 'payment', en: 'Mortgage & Property Tax', zh: '月供与重评房产税', es: 'Hipoteca y predial' },
         { target: 'rentResearch', en: 'Rent Research (Median & Avg)', zh: '多样本租金研判（中位与均值）', es: 'Investigación de Renta' },
         { target: 'insuranceQuoteStudio', en: 'Insurance Quotes', zh: '房屋与巨灾险报价', es: 'Seguros del hogar' },
@@ -3047,7 +3523,8 @@
       zh: '潜在风险与隐患',
       es: 'Riesgos y peligros',
       children: [
-        { target: 'risk', en: 'Natural Hazards', zh: '自然灾害筛查', es: 'Riesgos naturales' },
+        { target: 'leaseReviewPanel', en: 'AI Lease Agreement Review', zh: 'AI 租约条款审查与红旗预警', es: 'Revisión IA de Contrato' },
+        { target: 'risk', en: 'Climate, Seismic, Hazards & Water', zh: '气候、地震、自然灾害与水源', es: 'Clima, sísmica, riesgos y agua' },
         { target: 'weather', en: 'Live Weather & Radar Map', zh: '实时气象与雷达图', es: 'Clima y radar en vivo', optionalDom: true },
         { target: 'environment', en: 'Environment, Water & Noise', zh: '环境污染、水质与噪音', es: 'Entorno, agua y ruido' },
         { target: 'condition', en: 'System Condition & CapEx', zh: '房屋老化与大修预算', es: 'Estado y CapEx' },
@@ -3084,6 +3561,7 @@
         { target: 'schools', en: 'Schools & Districts', zh: '划片学区与周边学校', es: 'Escuelas y distritos' },
         { target: 'neighborhood', en: 'Walkability & Amenities', zh: '步行便利与生活圈', es: 'Amenidades cercanas' },
         { target: 'safety', en: 'Public Safety & Fire', zh: '公共治安与消防应急', es: 'Seguridad y bomberos' },
+        { target: 'solar', en: 'Solar Potential & Roof Heatmap', zh: '屋顶光伏潜力与光照热力图', es: 'Potencial solar y mapa térmico', optionalDom: true },
         { target: 'buyerLivingIntelPanel', en: 'Insurability, 5G, Zoning & ADU', zh: '投保悬崖、5G 覆盖与加建规则', es: 'Seguro, 5G, zonificación y ADU' }
       ]
     },
@@ -3096,7 +3574,6 @@
       es: 'Potencial y remodelación',
       children: [
         { target: 'house3d', en: '3D LiDAR & Sun Study', zh: '3D 激光雷达与日照', es: 'Modelo 3D y sol' },
-        { target: 'solar', en: 'Solar Potential & Roof Heatmap', zh: '屋顶光伏潜力与光照热力图', es: 'Potencial solar y mapa térmico', optionalDom: true },
         { target: 'house', en: 'House Profile & Style', zh: '建筑画像与特征标签', es: 'Perfil y estilo' },
         { target: 'remodel', en: 'Remodel, Rebuild & Lawn', zh: '翻新、推倒重建与草坪', es: 'Remodelar y reconstruir' },
         { target: 'fengshui', en: '堪舆风水', zh: '堪舆风水罗盘排盘', es: '堪舆风水', zhOnly: true },
@@ -3279,6 +3756,7 @@
       if (hasKids) {
         var visibleKids = node.children.filter(function (c) {
           if (_roleState.hiddenMap && _roleState.hiddenMap[c.target]) return false;
+          if (isTargetHiddenInActiveRole(c.target)) return false;
           if (c.optionalDom) {
             var domEl = byId(c.target);
             if (!domEl || domEl.hidden || (domEl.classList && domEl.classList.contains('role-hidden')) || (domEl.style && domEl.style.display === 'none') || !String(domEl.innerHTML || '').trim()) {
@@ -3471,7 +3949,7 @@
 
   function renderChapterFooterNav() {
     var foot = byId('chapterNextNav');
-    if (foot) foot.innerHTML = '';
+    if (foot) foot.replaceChildren();
   }
 
   function syncTabsNavChapterState() {}
@@ -3890,6 +4368,32 @@
     return Boolean(typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-display-links') === '1');
   }
 
+  function isDebugModeOn() {
+    if (Core && typeof Core.isDebugModeEnabled === 'function') {
+      return Core.isDebugModeEnabled();
+    }
+    if (typeof window !== 'undefined' && window.OpenEstateCore && typeof window.OpenEstateCore.isDebugModeEnabled === 'function') {
+      return window.OpenEstateCore.isDebugModeEnabled();
+    }
+    try {
+      if (typeof location !== 'undefined' && location.href) {
+        var u = new URL(location.href, 'http://localhost');
+        if (u.searchParams.has('debug')) {
+          var q = String(u.searchParams.get('debug') || '').trim().toLowerCase();
+          return q === '1' || q === 'true';
+        }
+      }
+    } catch (e) {}
+    return Boolean(typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-debug') === '1');
+  }
+
+  function isUnverifiedRadarStatus(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    if (!s) return false;
+    return /^(courtlistener_unauthenticated|courtlistener_unavailable|offline_or_upstream_unavailable|fcc_bdc_unavailable|fcc_bdc_unconfigured|unverified|unavailable|unconfigured|insufficient_data|missing_electric_rate|unknown)$/.test(s) ||
+      /unauth|unavail|unconfig|unverif/.test(s);
+  }
+
   var _plbState = { open: false, idx: 0, items: [] };
 
   function renderHeroMediaHub() {
@@ -3909,8 +4413,11 @@
         ? L3('Last Sale Listing Photo', '上次成交挂牌实拍', 'Foto de Última Venta')
         : L3('Aerial / Street Archive', '航拍 / 街景档案', 'Archivo Aéreo / Calle');
       var yr = it.capturedAt ? (' · ' + it.capturedAt) : '';
+      var imgLoadAttrs = isLead
+        ? 'fetchpriority="high" decoding="async"'
+        : (idx < 2 ? 'loading="eager" decoding="async"' : 'loading="lazy" decoding="async"');
       return '<div class="bento-tile' + (isLead ? ' lead' : '') + '" data-photo-idx="' + idx + '" tabindex="0" role="button" aria-label="' + esc(it.roomTag + ' — ' + it.caption) + '">' +
-        '<img src="' + esc(isLead ? (it.url || it.thumbUrl) : (it.thumbUrl || it.url)) + '" data-fb="' + esc(it.fallbackSvg) + '" alt="' + esc(it.roomTag) + '" loading="' + (idx < 2 ? 'eager' : 'lazy') + '">' +
+        '<img src="' + esc(isLead ? (it.url || it.thumbUrl) : (it.thumbUrl || it.url)) + '" data-fb="' + esc(it.fallbackSvg) + '" alt="' + esc(it.roomTag || it.caption || 'Property photo') + '" ' + imgLoadAttrs + '>' +
         '<span class="bento-prov ' + badgeCls + '">' + esc(badgeTxt + yr) + '</span>' +
         '<div class="bento-cap">' +
           '<b>' + esc(it.roomTag) + '</b>' +
@@ -4005,6 +4512,7 @@
       });
       tile.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter' || ev.key === ' ') {
+          if (ev.isComposing || ev.keyCode === 229) return;
           ev.preventDefault();
           openPhotoLightbox(+(tile.getAttribute('data-photo-idx') || 0));
         }
@@ -4062,7 +4570,7 @@
         '</div>' +
         '<div class="plb-stage">' +
           '<button type="button" class="plb-nav prev" id="plbPrevBtn" aria-label="Previous photo">‹</button>' +
-          '<img id="plbMainImg" src="' + esc(cur.url) + '" data-fb="' + esc(cur.fallbackSvg) + '" alt="' + esc(cur.roomTag) + '">' +
+          '<img id="plbMainImg" src="' + esc(cur.url) + '" data-fb="' + esc(cur.fallbackSvg) + '" alt="' + esc(cur.roomTag || cur.caption || 'Property photo') + '" decoding="async">' +
           '<button type="button" class="plb-nav next" id="plbNextBtn" aria-label="Next photo">›</button>' +
         '</div>' +
         '<div class="plb-foot">' +
@@ -4071,8 +4579,8 @@
           '</div>' +
           '<div class="plb-thumbs">' +
             _plbState.items.map(function (it, i) {
-              return '<button type="button" class="plb-th' + (i === idx ? ' on' : '') + '" data-plb-go="' + i + '">' +
-                '<img src="' + esc(it.thumbUrl || it.url) + '" data-fb="' + esc(it.fallbackSvg) + '" alt="">' +
+              return '<button type="button" class="plb-th' + (i === idx ? ' on' : '') + '" data-plb-go="' + i + '" aria-label="' + esc(it.roomTag || ('View photo ' + (i + 1))) + '">' +
+                '<img src="' + esc(it.thumbUrl || it.url) + '" data-fb="' + esc(it.fallbackSvg) + '" alt="" loading="lazy" decoding="async">' +
               '</button>';
             }).join('') +
           '</div>' +
@@ -4117,7 +4625,7 @@
     if (modal) {
       modal.hidden = true;
       if (modal.classList) modal.classList.remove('open');
-      modal.innerHTML = '';
+      modal.replaceChildren();
     }
   }
 
@@ -4273,7 +4781,7 @@
     var la = df.lotAndAdu || {};
     var sf = df.safety || {};
     var flChecked = hz.flood && hz.flood.checked !== false && !(hz.checks && hz.checks.flood === false) && (hz.flood.zone || hz.flood.femaZone);
-    var floodZone = flChecked ? (hz.flood.zone || hz.flood.femaZone) : (hz.flood && hz.flood.checked === true && hz.flood.mapped === false ? L3('Unmapped (No FEMA polygon)', '未测绘（无 FEMA 图斑）', 'Sin mapa FEMA') : L3('Unverified (FEMA unavailable)', '未核实（FEMA 暂不可用）', 'Sin verificar (FEMA no disponible)'));
+    var floodZone = flChecked ? (hz.flood.zone || hz.flood.femaZone) : (isDebugModeOn() ? (hz.flood && hz.flood.checked === true && hz.flood.mapped === false ? L3('Unmapped (No FEMA polygon)', '未测绘（无 FEMA 图斑）', 'Sin mapa FEMA') : L3('Unverified (FEMA unavailable)', '未核实（FEMA 暂不可用）', 'Sin verificar (FEMA no disponible)')) : '—');
     var pga = getDesignPga(hz);
     var wsSlide = f[_T.wsKey];
     var walkVal = (wsSlide && wsSlide.walk) || (civ.scores && civ.scores.walkability) || null;
@@ -4434,13 +4942,13 @@
           var heroValS = piti ? (fUsd(piti) + '/mo') : (isN(insMoS) ? (fUsd(insMoS) + '/mo Ins.') : '—');
           var ho3PtEn = isN(insMoS)
             ? ('HO-3 homeowners estimate: ~' + fUsd(insMoS) + '/mo' + (isN(insAnnS) ? ' (' + fUsd(insAnnS) + '/yr)' : '') + (isN(covAS) ? ' for ' + fUsdK(covAS) + ' Coverage A rebuild.' : '.'))
-            : 'Homeowners insurance quote data unavailable in payload — obtain carrier quotes directly during contingency.';
+            : 'Homeowners insurance quote data is not yet available — obtain carrier quotes directly during your contingency period.';
           var addPtEn = (isN(eqMoS) || isN(flMoS))
             ? ('Optional specialty protection:' + (isN(eqMoS) ? ' Earthquake +' + fUsd(eqMoS) + '/mo' : '') + (isN(eqMoS) && isN(flMoS) ? ' ·' : '') + (isN(flMoS) ? ' Flood +' + fUsd(flMoS) + '/mo' : '') + '.')
             : 'Evaluate separate earthquake and flood endorsements based on mapped parcel hazard zones.';
           var ho3PtZh = isN(insMoS)
             ? ('HO-3 房屋主险测算：约 ' + fUsd(insMoS) + '/月' + (isN(insAnnS) ? '（' + fUsd(insAnnS) + '/年）' : '') + (isN(covAS) ? '，对应重建保额 Coverage A ' + fUsdK(covAS) + '。' : '。'))
-            : '报告载荷未包含保险公司核价数据，请在尽调期内向持牌机构实询。';
+            : '当前报告暂未包含保险公司核价数据，请在尽调期内向持牌机构实询。';
           var addPtZh = (isN(eqMoS) || isN(flMoS))
             ? ('专项灾害附加险测算：' + (isN(eqMoS) ? '地震险约 +' + fUsd(eqMoS) + '/月' : '') + (isN(eqMoS) && isN(flMoS) ? ' · ' : '') + (isN(flMoS) ? '洪水险约 +' + fUsd(flMoS) + '/月' : '') + '。')
             : '请结合地块灾害分区分开评估地震险与洪水险保费。';
@@ -4818,9 +5326,9 @@
 
   function renderWalkthroughOverviewBanner() {
     var mount = byId('walkthroughBannerMount');
-    if (mount) mount.innerHTML = '';
+    if (mount) mount.replaceChildren();
     var sideCta = byId('sideWalkthroughMount');
-    if (sideCta) sideCta.innerHTML = '';
+    if (sideCta) sideCta.replaceChildren();
   }
 
   function renderWalkthroughModal() {
@@ -4948,7 +5456,7 @@
     if (modal) {
       modal.hidden = true;
       if (modal.classList) modal.classList.remove('open');
-      modal.innerHTML = '';
+      modal.replaceChildren();
     }
   }
 
@@ -4964,8 +5472,12 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(alreadyAi ? { refresh: true } : {})
     })
-      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; }); })
       .then(function (res) {
+        if (res.status === 402 && window.OpenEstatePaywall && typeof window.OpenEstatePaywall.handle402 === 'function') {
+          window.OpenEstatePaywall.handle402(res.body);
+          return;
+        }
         var deck = res.body && (res.body.walkthroughSlides || res.body.deck || (Array.isArray(res.body.slides) ? res.body : null));
         if (res.ok && deck && Array.isArray(deck.slides) && deck.slides.length) {
           rep.walkthroughSlides = deck;
@@ -5087,7 +5599,7 @@
       'APN: ' + (uw.apn || f.apn || '—') + ' | County: ' + (g.county || '—'),
       'Year Built: ' + (uw.yearBuilt || f.yearBuilt || '—') + ' | Stories: ' + (uw.stories || f.stories || '—') + ' | Living Area: ' + (f.sqft ? fNum(f.sqft) + ' sq ft' : '—') + ' | Lot: ' + (f.lotSqft ? fNum(f.lotSqft) + ' sq ft' : '—'),
       'Target Coverage A (Dwelling Rebuild): ' + covA + rPsf,
-      'Roof / Foundation / HVAC: ' + ([uw.roof || f.roof || null, uw.foundation || f.foundation || null, f.heating || null].filter(Boolean).join(' · ') || 'Verify on inspection'),
+      'Roof / Foundation / HVAC: ' + [uw.roofMaterial || uw.roof || f.roof || 'Unknown', uw.foundationType || uw.foundation || f.foundation || 'Unknown', uw.heatingAndCooling || f.heating || 'Unknown'].join(' · '),
       'Fire Protection & Flood: ' + (sf.fireStation && isN(sf.fireStation.distMi) ? ('Nearest Fire Station ' + sf.fireStation.distMi + ' mi') : 'Verify ISO class') + ' | FEMA Flood: ' + fz
     ];
     return lines.join('\n');
@@ -5118,7 +5630,7 @@
           '</div>' +
           '<div class="callout warn" style="margin-top:10px">' +
             esc(L3(
-              'Insurance quote data unavailable in this report payload. No commercial carrier quotes were synthesized.',
+              'Insurance quote data is not available for this report. No commercial carrier quotes were estimated.',
               '当前报告数据中未包含结构化保险核价明细，系统绝不伪造任何商业保险公司报价。',
               'Datos de cotización de seguro no disponibles en este informe. No se sintetizaron cotizaciones.'
             )) +
@@ -5343,13 +5855,13 @@
   /* ------------------------------------------------------------------ 5B. Multi-Example Rent Research (Median & Average · Condition & Sq Ft Adjusted) */
   function _arrMedian(vals) {
     if (!vals || !vals.length) return null;
-    var s = vals.slice().sort(function (a, b) { return a - b; });
+    var s = vals.toSorted(function (a, b) { return a - b; });
     var m = Math.floor(s.length / 2);
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
   function _arrQuantile(vals, q) {
     if (!vals || !vals.length) return null;
-    var s = vals.slice().sort(function (a, b) { return a - b; });
+    var s = vals.toSorted(function (a, b) { return a - b; });
     if (s.length === 1) return s[0];
     var pos = Math.max(0, Math.min(1, q)) * (s.length - 1);
     var lo = Math.floor(pos), hi = Math.ceil(pos);
@@ -5381,19 +5893,24 @@
     var hasRemodelKw = /remodeled|renovated|updated|new kitchen|new roof|turnkey|gut/.test(txt);
     var hasDatedKw = /original|fixer|deferred|unrenovated|needs work|as-is/.test(txt);
     var nowYr = 2026;
-    if ((isN(remYr) && nowYr - remYr <= 10) || (isN(yr) && nowYr - yr <= 10) || (isN(effAge) && effAge <= 10) || hasRemodelKw) {
-      return { idx: 1.06, tier: 'renovated', summary: L3('Renovated / newer condition (+6% index vs unrenovated baseline)', '近期翻新或次新成色（较常规基准 +6%）', 'Renovada / construcción reciente (+6% vs base)') };
+    if ((isN(remYr) && nowYr - remYr <= 10) || (isN(effAge) && effAge <= 10) || hasRemodelKw) {
+      return { idx: 1.06, tier: 'renovated', summary: L3('Documented recent remodel / newer condition (+6% index)', '有记录近期翻新或次新成色（成色系数 +6%）', 'Remodelación reciente documentada (+6% índice)') };
     }
-    if ((isN(remYr) && nowYr - remYr <= 20) || (isN(yr) && nowYr - yr <= 25) || (isN(effAge) && effAge <= 20)) {
-      return { idx: 1.03, tier: 'updated', summary: L3('Updated / modern systems (+3% condition index)', '成色良好 / 系统已更新（成色系数 +3%）', 'Actualizada (+3% índice de condición)') };
+    if ((isN(remYr) && nowYr - remYr <= 20) || (isN(effAge) && effAge <= 20)) {
+      return { idx: 1.03, tier: 'updated', summary: L3('Documented updated condition (+3% condition index)', '有记录更新成色（成色系数 +3%）', 'Condición actualizada documentada (+3% índice)') };
     }
-    if (hasDatedKw || (isN(effAge) && effAge >= 45) || (isN(yr) && nowYr - yr >= 55 && !remYr)) {
-      return { idx: 0.95, tier: 'vintage_unrenovated', summary: L3('Vintage stock without documented recent remodel (-5% condition index)', '老房龄且无近期大翻新许可记录（成色系数 -5%）', 'Antigua sin remodelación reciente documentada (-5%)') };
+    if (hasDatedKw) {
+      return { idx: 0.95, tier: 'vintage_unrenovated', summary: L3('Documented dated / deferred condition (-5% condition index)', '档案注明待修缮/原始成色（成色系数 -5%）', 'Condición antigua / pendiente documentada (-5%)') };
     }
-    if (isN(yr)) {
-      return { idx: 1.00, tier: 'well_maintained', summary: L3('Built ' + yr + ' — standard well-maintained baseline (1.00x)', '建于 ' + yr + ' 年 — 常规良好维护基准 (1.00x)', 'Construida en ' + yr + ' — condición estándar (1.00x)') };
-    }
-    return { idx: null, tier: null, summary: L3('Condition / year-built unreported — condition adjustments omitted', '未登记建成与翻新年代 — 暂不套用成色修正', 'Año y condición no reportados — sin ajuste de condición') };
+    return {
+      idx: null,
+      tier: null,
+      summary: L3(
+        (yr ? 'Built ' + yr + ' · ' : '') + 'Condition unknown (no verified remodel or inspection records) — condition adjustments omitted',
+        (yr ? '建于 ' + yr + ' 年 · ' : '') + '房屋成色未知（暂无核实翻新或验房记录）— 暂不套用成色修正',
+        (yr ? 'Construida en ' + yr + ' · ' : '') + 'Condición desconocida (sin registros verificados) — sin ajuste'
+      )
+    };
   }
 
   var _rentalMarketFetchState = {};
@@ -6376,6 +6893,7 @@
     assessor_or_violations_only: ['Assessor / Municipal Violations Screen', '基于评估档案与市政违规记录初筛', 'Evaluación catastral y municipal'],
     ucc1_recorded_on_prelim: ['UCC-1 Recorded on Prelim', '预审档含太阳能 UCC-1 留置', 'UCC-1 solar registrado'],
     installed_verify_ownership: ['Installed · Verify Owned vs Leased', '已装光伏 · 核实买断/租赁', 'Instalado · verificar propiedad'],
+    permitted_verify_ownership: ['Permitted · Verify Owned vs Leased', '已获光伏许可 · 核实买断/租赁', 'Con permiso · verificar propiedad'],
     owned_confirmed: ['Seller-Owned Confirmed', '已确认为卖方买断', 'Propiedad confirmada'],
     none_detected: ['None Detected', '未检出', 'No detectado'],
     active_nod_or_nts: ['Active NOD / Trustee Sale', '存在违约或拍卖通知', 'Aviso de mora/remate activo'],
@@ -6385,7 +6903,7 @@
     non_judicial: ['Non-Judicial Trustee Sale', '非司法受托拍卖', 'Ejecución no judicial'],
     judicial: ['Judicial Foreclosure', '司法诉讼止赎', 'Ejecución judicial'],
     courtlistener_live_checked: ['CourtListener Dockets Checked', '已检索公开法院卷宗', 'Expedientes judiciales consultados'],
-    courtlistener_unauthenticated: ['CourtListener Unauthenticated (Token Needed)', '法院卷宗接口未鉴权（需 API Token）', 'CourtListener sin autenticación'],
+    courtlistener_unauthenticated: ['CourtListener Dockets Unavailable', '法院卷宗服务暂不可用', 'CourtListener no disponible'],
     courtlistener_unavailable: ['CourtListener Feed Unavailable', '法院卷宗服务暂不可用', 'CourtListener no disponible'],
     local_disclosures_and_assessor_only: ['Local Disclosures & Assessor Screen', '基于地方披露与评估初筛', 'Divulgaciones y catastro local'],
     non_warrantable_risk: ['Non-Warrantable Condo Risk', '不可担保公寓贷款风险', 'Riesgo de condominio no elegible'],
@@ -6403,10 +6921,10 @@
     live_projects_mapped: ['Live Municipal Projects Mapped', '已匹配周边在建/申报项目', 'Proyectos municipales mapeados'],
     live_queried_zero_active_projects: ['Queried · 0 Active Projects Nearby', '已查询 · 周边无活跃申报项目', 'Consultado · 0 proyectos activos'],
     deterministic_zoning_only: ['Zoning & Statutory Overlay Screen', '基于区划与法定叠加层研判', 'Evaluación de zonificación y leyes'],
-    offline_or_upstream_unavailable: ['Municipal Feed Unavailable', '市政实时接口暂不可用', 'Fuente municipal no disponible'],
+    offline_or_upstream_unavailable: ['Municipal Feed Unavailable', '市政实时数据暂不可用', 'Fuente municipal no disponible'],
     fcc_bdc_live: ['FCC Broadband Map Live', 'FCC 官方宽带实测库', 'Mapa FCC en vivo'],
-    fcc_bdc_unavailable: ['FCC Mobile Feed Unavailable', 'FCC 移动信号接口暂不可用', 'Datos móviles FCC no disponibles'],
-    fcc_bdc_unconfigured: ['FCC API Key Unconfigured (Check Map)', 'FCC API 未配置（请查官方地图）', 'API FCC sin configurar'],
+    fcc_bdc_unavailable: ['FCC Mobile Feed Unavailable', 'FCC 移动信号数据暂不可用', 'Datos móviles FCC no disponibles'],
+    fcc_bdc_unconfigured: ['FCC Coverage Lookup Unavailable (Check Map)', 'FCC 覆盖查询暂不可用（请查官方地图）', 'Consulta FCC no disponible'],
     fcc_urban_tract_tier: ['FCC Tract Coverage Tier', 'FCC 普查区覆盖层级', 'Nivel de cobertura censal FCC'],
     unverified: ['Unverified', '未核实', 'Sin verificar'],
     unavailable: ['Unavailable', '暂不可用', 'No disponible'],
@@ -6437,8 +6955,42 @@
     missing_electric_rate: ['Electric Rate Unavailable', '暂无电价数据', 'Tarifa eléctrica no disponible'],
     low: ['Low', '低', 'Bajo'],
     moderate: ['Moderate', '中等', 'Moderado'],
-    high: ['High', '高', 'Alto'],
-    standard: ['Standard', '常规', 'Estándar']
+    medium: ['Medium', '中危', 'Medio'],
+    high: ['High', '高危', 'Alto'],
+    info: ['Info', '提示', 'Info'],
+    below_market: ['Below Market', '低于市价', 'Bajo el mercado'],
+    fair: ['Fair Market', '价格公允', 'Precio justo'],
+    above_market: ['Above Market', '高于市价', 'Sobre el mercado'],
+    suspiciously_low: ['Suspiciously Low (Scam Risk)', '异常低价（防骗警报）', 'Sospechosamente baja (Estafa)'],
+    likely_covered: ['Likely Covered', '大概率受限租保护', 'Probablemente cubierto'],
+    likely_exempt: ['Likely Exempt', '大概率豁免', 'Probablemente exento'],
+    conditional: ['Conditional — Verify Ownership', '视条件适用（须核实产权主体）', 'Condicional — Verificar'],
+    none_statewide: ['No Statewide Cap', '无全州限租上限', 'Sin límite estatal'],
+    conflict: ['Conflict', '冲突警示', 'Conflicto'],
+    confirmed: ['Confirmed', '核实一致', 'Confirmado'],
+    missing_disclosure: ['Missing Disclosure', '缺失法定披露', 'Divulgación faltante'],
+    security_deposit_cap: ['Security Deposit Cap', '押金法定上限', 'Tope de depósito'],
+    late_fee: ['Late Fee', '滞纳金条款', 'Cargo por mora'],
+    grace_period: ['Grace Period', '宽限期', 'Período de gracia'],
+    auto_renewal: ['Auto-Renewal', '自动续约', 'Renovación automática'],
+    move_out_notice: ['Move-Out Notice', '退租通知期', 'Aviso de desalojo'],
+    early_termination: ['Early Termination', '提前解约罚金', 'Terminación anticipada'],
+    unlawful_waiver: ['Unlawful Waiver', '违法免责条款', 'Renuncia ilegal'],
+    landlord_entry: ['Landlord Entry', '房东入户条款', 'Entrada del propietario'],
+    unilateral_changes: ['Unilateral Changes', '单方改约条款', 'Cambios unilaterales'],
+    use_restrictions: ['Use Restrictions', '使用限制', 'Restricciones de uso'],
+    junk_fees: ['Junk / Add-On Fees', '附加杂费', 'Tarifas adicionales'],
+    rent_control_mismatch: ['Rent-Control Mismatch', '限租声明冲突', 'Conflicto control de renta'],
+    active_nod_foreclosure: ['Active Foreclosure / NOD', '在途法拍/违约', 'Pre-ejecución activa'],
+    open_code_violations: ['Open Code Violations', '未结建筑违章', 'Violaciones de código'],
+    lead_paint_disclosure: ['Pre-1978 Lead Disclosure', '含铅油漆披露', 'Divulgación de plomo'],
+    flood_disclosure: ['Flood Risk Disclosure', '洪水风险披露', 'Divulgación de inundación'],
+    short_term_lease: ['Short-Term Lease', '短租条款', 'Contrato a corto plazo'],
+    other: ['Clause Watchout', '条款提示', 'Aviso de cláusula'],
+    warning: ['Warning', '注意核实', 'Advertencia'],
+    watchout: ['Watchout', '留意事项', 'Alerta'],
+    standard: ['Standard', '常规', 'Estándar'],
+    unknown: ['Unknown', '未知', 'Desconocido']
   };
 
   function humanRadarEnum(raw) {
@@ -6508,9 +7060,10 @@
     var rep = getRep();
     var r = (rep && rep.titleLegalRadar) || mod(rep, 'titleLegalRadar');
     if (!r || typeof r !== 'object') {
-      mount.innerHTML = '';
+      mount.replaceChildren();
       return;
     }
+    var dbg = isDebugModeOn();
     var role = getRole();
     var uf = r.underwriterRateFiling || {};
     var li = r.recordedLiensAndEncumbrances || {};
@@ -6535,6 +7088,7 @@
         }).join('') + '</ul>';
     }
 
+    var liUnverified = isUnverifiedRadarStatus(li.coverageStatus);
     var recordsHtml = '';
     var recs = Array.isArray(li.liveRecorderRecords) ? li.liveRecorderRecords.slice(0, 4) : [];
     if (recs.length) {
@@ -6543,10 +7097,11 @@
           return '<div>• ' + esc(cleanPublicText(rc.documentType || 'Recorded instrument')) +
             (rc.recordedDate ? ' (' + esc(rc.recordedDate) + ')' : '') + '</div>';
         }).join('') + '</div>';
-    } else if (li.coverageSummary) {
+    } else if (li.coverageSummary && (dbg || (!liUnverified && !/unavailable|unverified|not queried|verify with/i.test(String(li.coverageSummary))))) {
       recordsHtml = '<div class="small" style="margin-top:6px">' + esc(cleanPublicText(li.coverageSummary)) + '</div>';
     }
 
+    var litUnverified = isUnverifiedRadarStatus(lit.coverageStatus);
     var docketsHtml = '';
     var hits = Array.isArray(lit.docketHits) ? lit.docketHits.slice(0, 4) : [];
     if (hits.length) {
@@ -6557,7 +7112,7 @@
           return '<li style="margin-bottom:4px">' + (dAttrs ? '<a ' + dAttrs + ' target="_blank" rel="noopener noreferrer">' + ttl + '</a>' : ttl) +
             (d.court ? ' · ' + esc(cleanPublicText(d.court)) : '') + (d.dateFiled ? ' (' + esc(d.dateFiled) + ')' : '') + '</li>';
         }).join('') + '</ul>';
-    } else if (lit.coverageNote) {
+    } else if (lit.coverageNote && (dbg || (!litUnverified && !/COURTLISTENER_API_TOKEN|unauthenticated|not queried|unavailable|unverified|verify with/i.test(String(lit.coverageNote))))) {
       docketsHtml = '<div class="small" style="margin-top:6px">' + esc(cleanPublicText(lit.coverageNote)) + '</div>';
     }
 
@@ -6566,23 +7121,25 @@
     var ce = lit.codeEnforcement || {};
     var repw = lit.builderWarrantyRepose || {};
 
-    var isModeledRate = uf.rateRegime === 'estimated_schedule' || uf.rateRegime === 'modeled_benchmark';
+    var ceChecked = Boolean(
+      (rep && rep.facts && (rep.facts.codeEnforcementChecked === true || (rep.facts.disclosures && rep.facts.disclosures.codeEnforcement && rep.facts.disclosures.codeEnforcement.checked === true) || (rep.facts.countyRecords && rep.facts.countyRecords.permitsAndCode && rep.facts.countyRecords.permitsAndCode.codeEnforcementChecked === true))) ||
+      (Array.isArray(ce.cases) && ce.cases.length > 0) ||
+      (isN(ce.openCount) && ce.openCount > 0) ||
+      (isN(ce.closedCount) && ce.closedCount > 0)
+    );
 
-    mount.innerHTML =
-      '<div class="eyebrow">' + span3('Title, Liens & Legal Radar', '产权留置权与诉讼雷达', 'Radar Legal y de Título') + '</div>' +
-      '<div class="stitle">' +
-        '<h2>' + (isModeledRate
-          ? span3('Estimated Title Schedule, Liens, Foreclosure & Litigation', '产权费率估算、留置权、法拍与法院诉讼筛查', 'Estimación de Título, Gravámenes, Ejecución y Litigios')
-          : span3('Underwriter Tariffs, Liens, Foreclosure & Litigation', '州备案产权费率、留置权、法拍与法院诉讼筛查', 'Tarifas, Gravámenes, Ejecución y Litigios')) + '</h2>' +
-        '<div class="meta"><span class="pill ' + statusPillCls(r.overallRadarStatus) + '">' + esc(humanRadarEnum(r.overallRadarStatus)) + '</span></div>' +
-      '</div>' +
-      (r.headline ? '<div class="small" style="margin-bottom:6px;color:var(--ink2)">' + esc(cleanPublicText(r.headline)) + '</div>' : '') +
-      '<div class="studio-grid">' +
+    var isModeledRate = uf.rateRegime === 'estimated_schedule' || uf.rateRegime === 'modeled_benchmark';
+    var hasTariffData = isN(uf.ownerStandardUsd) || isN(uf.ownerEnhancedUsd) || isN(uf.simultaneousLenderUsd) || isN(uf.escrowSettlementUsd);
+
+    var subcards = [];
+
+    if (hasTariffData || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + (isModeledRate
             ? span3('Modeled Title & Escrow Schedule', '产权与托管费率估算基准', 'Estimación de Título y Escrow')
             : span3('State Title & Escrow Tariff', '州备案产权与托管费率', 'Tarifa Estatal de Título y Escrow')) +
-            (uf.rateRegime ? '<span class="pill ' + (isModeledRate ? 'watch' : 'info') + '">' + esc(humanRadarEnum(uf.rateRegime)) + '</span>' : '') +
+            (uf.rateRegime && (dbg || !isUnverifiedRadarStatus(uf.rateRegime)) ? '<span class="pill ' + (isModeledRate ? 'watch' : 'info') + '">' + esc(humanRadarEnum(uf.rateRegime)) + '</span>' : '') +
           '</h3>' +
           '<div class="tiles" style="grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">' +
             '<div class="tile"><div class="k">' + span3('Owner Standard / Enhanced', '标准 / 增强型产权险', 'Propietario Estándar / Plus') + '</div><div class="v">' + esc((isN(uf.ownerStandardUsd) ? fUsd(uf.ownerStandardUsd) : '—') + ' / ' + (isN(uf.ownerEnhancedUsd) ? fUsd(uf.ownerEnhancedUsd) : '—')) + '</div></div>' +
@@ -6595,24 +7152,42 @@
               span3('Seller ≈ ', '卖家 ≈ ', 'Vendedor ≈ ') + esc(isN(wp.sellerEstimatedTitleEscrowUsd) ? fUsd(wp.sellerEstimatedTitleEscrowUsd) : '—') + '</div>'
             : (wp.note || wp.customSummary ? '<div class="small" style="margin-top:6px">' + span3('Local Who-Pays Custom:', '当地惯例分摊：', 'Costumbre local:') + ' ' + esc(cleanPublicText(wp.note || wp.customSummary)) + '</div>' : '')) +
           (uf.regulator || rateAttrs ? '<div class="small" style="margin-top:6px">' + esc(cleanPublicText(uf.regulator || '')) + (rateAttrs ? ' · <a ' + rateAttrs + ' target="_blank" rel="noopener noreferrer">' + span3('Filing reference', '费率备案出处', 'Referencia tarifaria') + '</a>' : '') + '</div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var liSolarKnown = Boolean(li.solarOwnershipStatus && !isUnverifiedRadarStatus(li.solarOwnershipStatus));
+    var hasLiensCardData = Boolean(
+      recs.length || flags.length || liSolarKnown || spr.isSuperPriorityState ||
+      lienGuidance || recAttrs || taxAttrs || !liUnverified || recordsHtml
+    );
+    if (hasLiensCardData || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Recorded Liens, Solar & HOA Priority', '留置权、太阳能 UCC-1 与 HOA 优先权', 'Gravámenes, Solar UCC-1 y HOA') +
-            (li.coverageStatus ? '<span class="pill ' + statusPillCls(li.coverageStatus) + '">' + esc(humanRadarEnum(li.coverageStatus)) + '</span>' : '') +
+            (li.coverageStatus && (dbg || !liUnverified) ? '<span class="pill ' + statusPillCls(li.coverageStatus) + '">' + esc(humanRadarEnum(li.coverageStatus)) + '</span>' : '') +
           '</h3>' +
           '<div class="small">' +
-            (li.solarOwnershipStatus ? '<b>' + span3('Solar:', '太阳能：', 'Solar:') + '</b> ' + esc(humanRadarEnum(li.solarOwnershipStatus)) + ' · ' : '') +
+            (li.solarOwnershipStatus && (dbg || liSolarKnown) ? '<b>' + span3('Solar:', '太阳能：', 'Solar:') + '</b> ' + esc(humanRadarEnum(li.solarOwnershipStatus)) + ' · ' : '') +
             (spr.isSuperPriorityState ? '<b>' + span3('HOA Super-Priority:', 'HOA 超级优先留置：', 'Súper prioridad HOA:') + '</b> ' + esc(String(spr.monthsPriority || '') + ' mo (' + (spr.statute || '') + ')') : span3('Non-super-priority HOA state', '非超级优先 HOA 州', 'Estado sin súper prioridad HOA')) +
           '</div>' +
           recordsHtml + flagsHtml +
           (lienGuidance ? '<div class="small" style="margin-top:8px"><b>' + span3('Role Action:', '角色行动建议：', 'Acción recomendada:') + '</b> ' + esc(cleanPublicText(lienGuidance)) + '</div>' : '') +
           (recAttrs || taxAttrs ? '<div class="small" style="margin-top:6px">' + (recAttrs ? '<a ' + recAttrs + ' target="_blank" rel="noopener noreferrer">' + esc(cleanPublicText((li.recorderPortal && li.recorderPortal.name) || L3('County Recorder', '县记录局', 'Registro del condado'))) + '</a>' : '') + (recAttrs && taxAttrs ? ' · ' : '') + (taxAttrs ? '<a ' + taxAttrs + ' target="_blank" rel="noopener noreferrer">' + esc(cleanPublicText((li.recorderPortal && li.recorderPortal.taxCollectorName) || L3('Tax Collector', '税务局', 'Recaudador fiscal'))) + '</a>' : '') + '</div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var fcUnverified = isUnverifiedRadarStatus(fc.distressStage) || isUnverifiedRadarStatus(fc.coverageStatus);
+    var hasFcCardData = Boolean(
+      (fc.distressStage && !isUnverifiedRadarStatus(fc.distressStage)) ||
+      fc.statutoryForeclosureTrack || fc.quitclaimInChain || fha.rule || fcGuidance
+    );
+    if (hasFcCardData || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Foreclosure, Distress & FHA Flip Rule', '法拍违约、历史折价与 FHA 倒手限制', 'Ejecución, Mora y Regla FHA') +
-            (fc.distressStage ? '<span class="pill ' + statusPillCls(fc.distressStage) + '">' + esc(humanRadarEnum(fc.distressStage)) + '</span>' : '') +
+            (fc.distressStage && (dbg || !fcUnverified) ? '<span class="pill ' + statusPillCls(fc.distressStage) + '">' + esc(humanRadarEnum(fc.distressStage)) + '</span>' : '') +
           '</h3>' +
           '<div class="small">' +
             (fc.statutoryForeclosureTrack ? '<b>' + span3('Track:', '程序类型：', 'Vía:') + '</b> ' + esc(humanRadarEnum(fc.statutoryForeclosureTrack)) + (fc.statutoryCitation ? ' (' + esc(fc.statutoryCitation) + ')' : '') : '') +
@@ -6620,29 +7195,62 @@
           '</div>' +
           (fha.rule ? '<div class="small" style="margin-top:6px"><b>' + span3('FHA Anti-Flipping:', 'FHA 防炒房规则：', 'Regla anti-flipping FHA:') + '</b> ' + esc(cleanPublicText(fha.note || fha.rule)) + '</div>' : '') +
           (fcGuidance ? '<div class="small" style="margin-top:6px"><b>' + span3('Role Note:', '角色提示：', 'Nota para su rol:') + '</b> ' + esc(cleanPublicText(fcGuidance)) + '</div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var showCodeLine = (ceChecked && isN(ce.openCount)) || dbg;
+    var showWarrantability = Boolean(lit.condoWarrantabilityImpact && (dbg || !isUnverifiedRadarStatus(lit.condoWarrantabilityImpact)));
+    var hasLitCardData = Boolean(
+      hits.length ||
+      (ceChecked && isN(ce.openCount)) ||
+      showWarrantability ||
+      repw.statute ||
+      docketsHtml ||
+      (lit.coverageStatus && !litUnverified)
+    );
+    if (hasLitCardData || dbg) {
+      var litMetaParts = [];
+      if (showCodeLine) {
+        litMetaParts.push(
+          '<b>' + span3('Open Code Cases:', '未结市政违章：', 'Casos municipales abiertos:') + '</b> ' +
+          esc((ceChecked && isN(ce.openCount)) ? String(ce.openCount) : L3('Verify with city', '待向市政核查', 'Verificar'))
+        );
+      }
+      if (showWarrantability) {
+        litMetaParts.push('<b>' + span3('Warrantability:', '公寓可贷性：', 'Elegibilidad:') + '</b> ' + esc(humanRadarEnum(lit.condoWarrantabilityImpact)));
+      }
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Litigation Dockets, Code & Repose', '法院卷宗、市政违章与建造商保修期', 'Litigios, Código y Garantía') +
-            (lit.coverageStatus ? '<span class="pill ' + statusPillCls(lit.coverageStatus) + '">' + esc(humanRadarEnum(lit.coverageStatus)) + '</span>' : '') +
+            (lit.coverageStatus && (dbg || !litUnverified) ? '<span class="pill ' + statusPillCls(lit.coverageStatus) + '">' + esc(humanRadarEnum(lit.coverageStatus)) + '</span>' : '') +
           '</h3>' +
-          '<div class="small">' +
-            '<b>' + span3('Open Code Cases:', '未结市政违章：', 'Casos municipales abiertos:') + '</b> ' +
-            esc((function () {
-              var ceChecked = Boolean(
-                (rep && rep.facts && (rep.facts.codeEnforcementChecked === true || (rep.facts.disclosures && rep.facts.disclosures.codeEnforcement && rep.facts.disclosures.codeEnforcement.checked === true) || (rep.facts.countyRecords && rep.facts.countyRecords.permitsAndCode && rep.facts.countyRecords.permitsAndCode.codeEnforcementChecked === true))) ||
-                (Array.isArray(ce.cases) && ce.cases.length > 0) ||
-                (isN(ce.openCount) && ce.openCount > 0) ||
-                (isN(ce.closedCount) && ce.closedCount > 0)
-              );
-              return (ceChecked && isN(ce.openCount)) ? String(ce.openCount) : L3('Verify with city', '待向市政核查', 'Verificar');
-            })()) +
-            (lit.condoWarrantabilityImpact ? ' · <b>' + span3('Warrantability:', '公寓可贷性：', 'Elegibilidad:') + '</b> ' + esc(humanRadarEnum(lit.condoWarrantabilityImpact)) : '') +
-          '</div>' +
+          (litMetaParts.length ? '<div class="small">' + litMetaParts.join(' · ') + '</div>' : '') +
           (repw.statute ? '<div class="small" style="margin-top:6px"><b>' + span3('Builder Repose:', '建造商责任时效：', 'Plazo de garantía:') + '</b> ' + esc(cleanPublicText(repw.statute)) + (isN(repw.expiresYear) ? ' → ' + esc(String(repw.expiresYear)) : '') + (repw.active ? ' (' + span3('Active', '仍在期内', 'Vigente') + ')' : '') + '</div>' : '') +
           docketsHtml +
-        '</div>' +
+        '</div>'
+      );
+    }
+
+    if (!subcards.length) {
+      mount.replaceChildren();
+      mount.hidden = true;
+      return;
+    }
+    mount.hidden = false;
+
+    mount.innerHTML =
+      '<div class="eyebrow">' + span3('Title, Liens & Legal Radar', '产权留置权与诉讼雷达', 'Radar Legal y de Título') + '</div>' +
+      '<div class="stitle">' +
+        '<h2>' + (isModeledRate
+          ? span3('Estimated Title Schedule, Liens, Foreclosure & Litigation', '产权费率估算、留置权、法拍与法院诉讼筛查', 'Estimación de Título, Gravámenes, Ejecución y Litigios')
+          : span3('Underwriter Tariffs, Liens, Foreclosure & Litigation', '州备案产权费率、留置权、法拍与法院诉讼筛查', 'Tarifas, Gravámenes, Ejecución y Litigios')) + '</h2>' +
+        (r.overallRadarStatus && (dbg || !isUnverifiedRadarStatus(r.overallRadarStatus))
+          ? '<div class="meta"><span class="pill ' + statusPillCls(r.overallRadarStatus) + '">' + esc(humanRadarEnum(r.overallRadarStatus)) + '</span></div>'
+          : '') +
       '</div>' +
+      (r.headline ? '<div class="small" style="margin-bottom:6px;color:var(--ink2)">' + esc(cleanPublicText(r.headline)) + '</div>' : '') +
+      '<div class="studio-grid">' + subcards.join('') + '</div>' +
       (r.disclaimer ? '<div class="small" style="margin-top:8px">' + esc(cleanPublicText(r.disclaimer)) + '</div>' : '');
   }
 
@@ -6652,9 +7260,10 @@
     var rep = getRep();
     var bi = (rep && rep.buyerLivingIntel) || mod(rep, 'buyerLivingIntel');
     if (!bi || typeof bi !== 'object') {
-      mount.innerHTML = '';
+      mount.replaceChildren();
       return;
     }
+    var dbg = isDebugModeOn();
     var ins = bi.insurabilityCliff || {};
     var rc = ins.roofCliff || {};
     var vs = ins.vintageSystems || {};
@@ -6670,6 +7279,7 @@
     var strObj = st.shortTermRental || {};
     var aduObj = st.aduAndJadu || {};
 
+    var fcUnavail = isUnverifiedRadarStatus(fc.coverageStatus);
     var mProj = Array.isArray(fc.mappedProjects) ? fc.mappedProjects.slice(0, 4) : [];
     var cFoot = Array.isArray(tod.constructionFootprintsHalfMi) ? tod.constructionFootprintsHalfMi.slice(0, 3) : [];
     var projHtml = mProj.length
@@ -6682,7 +7292,9 @@
             return '<li><b>' + esc(cleanPublicText(c.name || c.kind || 'Construction / Proposed')) + '</b>' +
               (isN(c.distanceMi) ? ' (' + Number(c.distanceMi).toFixed(2) + ' mi ' + esc(c.direction || '') + ')' : '') + '</li>';
           }).join('') + '</ul>'
-        : '<div class="small" style="margin-top:6px">' + span3('Zero active municipal development applications mapped within search radius.', '检索半径内未发现已立案的在建/规划申报项目。', 'Cero proyectos municipales activos mapeados en el radio.') + '</div>';
+        : (!fcUnavail || dbg)
+          ? '<div class="small" style="margin-top:6px">' + span3('Zero active municipal development applications mapped within search radius.', '检索半径内未发现已立案的在建/规划申报项目。', 'Cero proyectos municipales activos mapeados en el radio.') + '</div>'
+          : '';
 
     var overlays = Array.isArray(zn.statutoryUpzoningOverlays) ? zn.statutoryUpzoningOverlays.filter(function (o) { return o && o.applies; }) : [];
     var todTriggers = Array.isArray(tod.statutoryTodTriggers) ? tod.statutoryTodTriggers.filter(function (t) { return t && t.triggered; }) : [];
@@ -6713,7 +7325,7 @@
     var hasCarrierH3 = m5.available !== false && !hasCarrierPcts && carriers.some(function (c) {
       return c && (typeof c.bestTier === 'string' || (c.nr35x3 && typeof c.nr35x3.covered === 'boolean') || typeof c.outdoor5gNr35x3 === 'string');
     });
-    var m5Unavail = m5.status === 'unavailable' || m5.status === 'unconfigured' || m5.available === false || /unavail|unconfig/i.test(String(m5.provenance || ''));
+    var m5Unavail = m5.status === 'unavailable' || m5.status === 'unconfigured' || m5.available === false || isUnverifiedRadarStatus(m5.provenance);
     var carrierHtml = '';
     if (hasCarrierPcts) {
       carrierHtml = '<div class="small">' + carriers.map(function (c) {
@@ -6748,7 +7360,7 @@
         '<div class="small" style="margin-top:4px;font-size:11px;color:var(--muted)">' +
           span3('FCC BDC outdoor link-budget threshold — never indoor signal bars.', '注：RSRP 为 FCC 室外链路预算最低门槛，并非室内手机信号格数。', 'Umbral exterior modelado por FCC BDC — no barras de señal interior.') +
         '</div>';
-    } else {
+    } else if (dbg) {
       carrierHtml = '<div class="small">' + esc(cleanPublicText(m5.reason || m5.indoorPenetrationNote || m5.dbmHonestyNote || (fccAttrs ? L3(
         'Live FCC carrier coverage tiers unavailable here — check the official FCC Broadband Map for this address.',
         '暂未获取实时运营商 5G/4G 覆盖数据 — 请在下方 FCC 官方信号地图核查门牌信号。',
@@ -6786,62 +7398,109 @@
             : '') +
         '</div>'
       : '';
-    var panelHtml = pnlRdy.estimatedPanelClass || pnlRdy.recommendation
+    var panelClassRaw = pnlRdy.estimatedPanelClass ? String(pnlRdy.estimatedPanelClass).trim() : '';
+    var panelClassKnown = Boolean(panelClassRaw && !/^(unknown|insufficient_data|unverified)$/i.test(panelClassRaw));
+    var panelHtml = (panelClassKnown || (dbg && pnlRdy.recommendation))
       ? '<div class="small" style="margin-top:5px"><b>' + span3('200A Panel Readiness:', '200A 电箱与慢充就绪度：', 'Tablero eléctrico 200A:') + '</b> ' +
-          (pnlRdy.estimatedPanelClass ? '<span class="pill ' + (pnlRdy.panelUpgradeLikelyNeeded ? 'watch' : 'good') + '">' + esc(humanRadarEnum(pnlRdy.estimatedPanelClass)) + '</span> ' : '') +
+          (panelClassKnown
+            ? '<span class="pill ' + (pnlRdy.panelUpgradeLikelyNeeded ? 'watch' : 'good') + '">' + esc(humanRadarEnum(panelClassRaw)) + '</span> '
+            : '<span class="pill mute">' + span3('Unknown', '未知', 'Desconocido') + '</span> ') +
           (pnlRdy.loadSplitterAlternativeApplicable ? '<span class="pill info">' + span3('NEC 625.42 Load-Splitter Option', '支持 NEC 625.42 智能分流器', 'Divisor de carga NEC 625.42') + '</span> ' : '') +
         '</div>'
       : '';
 
-    mount.innerHTML =
-      '<div class="eyebrow">' + span3('Buyer Insurability & Living Intelligence', '买家投保悬崖、5G 信号与居住深度核查', 'Seguro, 5G, Ruido y Normas de Vida') + '</div>' +
-      '<div class="stitle">' +
-        '<h2>' + span3('Carrier Cliff, Future Development, 5G, Electrification & ADU', '承保门槛、周边规划、5G 覆盖、电气化账本与 ADU 法规', 'Elegibilidad de Seguro, Desarrollo Futuro, 5G, Electrificación y ADU') + '</h2>' +
-      '</div>' +
-      '<div class="studio-grid">' +
+    var rcStatusLc = String(rc.cliffStatus || '').trim().toLowerCase();
+    var rcAgeBasisLc = String(rc.ageBasis || '').trim().toLowerCase();
+    var rcHasConcreteRoof = Boolean(
+      rcStatusLc &&
+      rcStatusLc !== 'unknown' &&
+      rcStatusLc !== 'insufficient_data' &&
+      rcAgeBasisLc !== 'unknown' &&
+      rcAgeBasisLc !== 'year_built_unverified' &&
+      (rc.hasVerifiedReroofPermit === true || isN(rc.latestReroofPermitYear) || isN(rc.estimatedRoofAgeYears))
+    );
+    var rcRoofLineHtml = rcHasConcreteRoof
+      ? '<b>' + span3('Roof Status:', '屋顶承保状态：', 'Estado del techo:') + '</b> ' + esc(humanRadarEnum(rc.cliffStatus)) + (isN(rc.estimatedRoofAgeYears) ? ' (~' + Math.round(rc.estimatedRoofAgeYears) + ' yr)' : '')
+      : '<b>' + span3('Roof Age / Reroof:', '屋顶房龄 / 换顶记录：', 'Antigüedad / reemplazo de techo:') + '</b> ' + span3('Unknown', '未知', 'Desconocido');
+
+    var subcards = [];
+
+    var hasInsCard = Boolean(
+      (ins.fairPlanRiskTier && !isUnverifiedRadarStatus(ins.fairPlanRiskTier)) ||
+      rcHasConcreteRoof ||
+      ins.fourPointInspectionRequired ||
+      (vs.electrical && vs.electrical.eraCheckTriggers && vs.electrical.eraCheckTriggers[0])
+    );
+    if (hasInsCard || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Insurability Cliff & Vintage Systems', '保险承保悬崖与老旧管线', 'Umbral de Seguro e Instalaciones') +
-            (ins.fairPlanRiskTier ? '<span class="pill ' + statusPillCls(ins.fairPlanRiskTier) + '">' + esc(humanRadarEnum(ins.fairPlanRiskTier)) + '</span>' : '') +
+            (ins.fairPlanRiskTier && (dbg || !isUnverifiedRadarStatus(ins.fairPlanRiskTier)) ? '<span class="pill ' + statusPillCls(ins.fairPlanRiskTier) + '">' + esc(humanRadarEnum(ins.fairPlanRiskTier)) + '</span>' : '') +
           '</h3>' +
           '<div class="small">' +
-            (rc.cliffStatus ? '<b>' + span3('Roof Status:', '屋顶承保状态：', 'Estado del techo:') + '</b> ' + esc(humanRadarEnum(rc.cliffStatus)) + (isN(rc.estimatedRoofAgeYears) ? ' (~' + Math.round(rc.estimatedRoofAgeYears) + ' yr)' : '') : '') +
+            rcRoofLineHtml +
             (ins.fourPointInspectionRequired ? ' · <span class="pill watch">' + span3('4-Point Inspection Likely', '可能要求四点验屋', 'Inspección de 4 puntos probable') + '</span>' : '') +
           '</div>' +
-          (rc.summary ? '<div class="small" style="margin-top:6px">' + esc(cleanPublicText(rc.summary)) + '</div>' : '') +
+          (rcHasConcreteRoof && rc.summary ? '<div class="small" style="margin-top:6px">' + esc(cleanPublicText(rc.summary)) + '</div>' : '') +
           ((vs.electrical && vs.electrical.eraCheckTriggers && vs.electrical.eraCheckTriggers[0])
             ? '<div class="small" style="margin-top:6px"><b>' + span3('Electrical / Plumbing Check:', '电路与管道年代核查：', 'Revisión eléctrica/plomería:') + '</b> ' + esc(cleanPublicText(vs.electrical.eraCheckTriggers[0])) + '</div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var hasFutureCard = Boolean(
+      zn.parcelZoning ||
+      (zn.infillExposureTier && !isUnverifiedRadarStatus(zn.infillExposureTier)) ||
+      overlays.length || todExtraHtml || projHtml || portalAttrs || !fcUnavail
+    );
+    if (hasFutureCard || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Future Change & Zoning Radar', '周边规划变更与区划叠加层', 'Radar de Cambios y Zonificación') +
-            (fc.coverageStatus ? '<span class="pill ' + statusPillCls(fc.coverageStatus) + '">' + esc(humanRadarEnum(fc.coverageStatus)) + '</span>' : '') +
+            (fc.coverageStatus && (dbg || !fcUnavail) ? '<span class="pill ' + statusPillCls(fc.coverageStatus) + '">' + esc(humanRadarEnum(fc.coverageStatus)) + '</span>' : '') +
           '</h3>' +
-          '<div class="small">' +
-            (zn.parcelZoning ? '<b>' + span3('Zoning:', '土地分区：', 'Zonificación:') + '</b> ' + esc(zn.parcelZoning) + ' · ' : '') +
-            (zn.infillExposureTier ? '<b>' + span3('Infill Exposure:', '加密开发敏感度：', 'Exposición infill:') + '</b> ' + esc(humanRadarEnum(zn.infillExposureTier)) : '') +
-          '</div>' +
+          (zn.parcelZoning || zn.infillExposureTier ? '<div class="small">' +
+            (zn.parcelZoning ? '<b>' + span3('Zoning:', '土地分区：', 'Zonificación:') + '</b> ' + esc(zn.parcelZoning) + (zn.infillExposureTier ? ' · ' : '') : '') +
+            (zn.infillExposureTier && (dbg || !isUnverifiedRadarStatus(zn.infillExposureTier)) ? '<b>' + span3('Infill Exposure:', '加密开发敏感度：', 'Exposición infill:') + '</b> ' + esc(humanRadarEnum(zn.infillExposureTier)) : '') +
+          '</div>' : '') +
           (overlays.length ? '<div class="small" style="margin-top:6px"><b>' + span3('Applicable Overlays:', '适用法定叠加条款：', 'Normas aplicables:') + '</b> ' + esc(overlays.map(function (o) { return humanRadarEnum(o.code || o.title); }).join(', ')) + '</div>' : '') +
           todExtraHtml +
           projHtml +
           (portalAttrs ? '<div class="small" style="margin-top:6px"><a ' + portalAttrs + ' target="_blank" rel="noopener noreferrer">' + esc(cleanPublicText(fc.municipalPortalName || L3('City Planning Portal', '市政规划官网', 'Portal municipal'))) + '</a></div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var noiseLineHtml = (ns.laeq24hBandLabel || isN(ns.nighttimeDb))
+      ? '<div class="small" style="margin-top:6px"><b>' + span3('Noise Profile:', '噪音画像：', 'Perfil acústico:') + '</b> ' +
+        esc(cleanPublicText(ns.laeq24hBandLabel || '')) +
+        (isN(ns.nighttimeDb) ? ' · ' + span3('Nighttime ', '夜间 ', 'Nocturno ') + Math.round(ns.nighttimeDb) + ' dB' : '') +
+        (ns.schoolCurbCongestion && ns.schoolCurbCongestion.flaggedWithin250m ? ' · ' + span3('School curb bell traffic (<250m)', '250 米内含上下学接送高峰', 'Tráfico escolar (<250 m)') : '') +
+        '</div>'
+      : '';
+    var hasMobileCard = Boolean(hasCarrierPcts || hasCarrierH3 || towerHtml || noiseLineHtml || (dbg && (carrierHtml || m5.provenance)));
+    if (hasMobileCard) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('Mobile 5G Coverage, Towers & Noise', '蜂窝 5G 覆盖、周边基站与分时噪音', 'Cobertura 5G, Torres y Ruido') +
-            (m5.provenance ? '<span class="pill ' + (m5Unavail ? 'mute' : 'info') + '">' + esc(humanRadarEnum(m5.provenance)) + '</span>' : '') +
+            (m5.provenance && (dbg || !m5Unavail) ? '<span class="pill ' + (m5Unavail ? 'mute' : 'info') + '">' + esc(humanRadarEnum(m5.provenance)) + '</span>' : '') +
           '</h3>' +
           carrierHtml +
           towerHtml +
-          (ns.laeq24hBandLabel || isN(ns.nighttimeDb)
-            ? '<div class="small" style="margin-top:6px"><b>' + span3('Noise Profile:', '噪音画像：', 'Perfil acústico:') + '</b> ' +
-              esc(cleanPublicText(ns.laeq24hBandLabel || '')) +
-              (isN(ns.nighttimeDb) ? ' · ' + span3('Nighttime ', '夜间 ', 'Nocturno ') + Math.round(ns.nighttimeDb) + ' dB' : '') +
-              (ns.schoolCurbCongestion && ns.schoolCurbCongestion.flaggedWithin250m ? ' · ' + span3('School curb bell traffic (<250m)', '250 米内含上下学接送高峰', 'Tráfico escolar (<250 m)') : '') +
-              '</div>'
-            : '') +
+          noiseLineHtml +
           (fccAttrs ? '<div class="small" style="margin-top:6px"><a ' + fccAttrs + ' target="_blank" rel="noopener noreferrer">' + span3('Open FCC Broadband Map', '查看 FCC 信号地图', 'Ver mapa FCC') + '</a></div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
 
+    var hasEvAduCard = Boolean(
+      ev.available || isN(homeEvExt.offPeakCostPer1000MiUsd) || isN(homeEvExt.blendedCostPer1000MiUsd) ||
+      dcfcHtml || panelHtml || hp.available || (sb.available && isN(sb.recommendedSystemKw)) ||
+      (strObj.regulatoryTier && !isUnverifiedRadarStatus(strObj.regulatoryTier)) ||
+      (aduObj.feasibilityTier && !isUnverifiedRadarStatus(aduObj.feasibilityTier))
+    );
+    if (hasEvAduCard || dbg) {
+      subcards.push(
         '<div class="studio-subcard">' +
           '<h3>' + span3('EV Charging, 200A Panel, STR & ADU', '充电超充、200A 电箱、短租与 ADU', 'Carga EV, Tablero 200A, STR y ADU') + '</h3>' +
           (ev.available
@@ -6860,13 +7519,28 @@
           (sb.available && isN(sb.recommendedSystemKw)
             ? '<div class="small" style="margin-top:5px"><b>' + span3('Solar + Battery:', '光伏储能测算：', 'Solar + Batería:') + '</b> ' + sb.recommendedSystemKw + ' kW · ' +
               span3('Yr-1 offset ', '首年电费抵扣 ', 'Ahorro año 1 ') + esc(fUsd(sb.estimatedYear1OffsetWithBatteryUsd || sb.estimatedYear1OffsetSolarOnlyUsd)) + '</div>' : '') +
-          '<div class="small" style="margin-top:6px">' +
-            (strObj.regulatoryTier ? '<b>STR:</b> ' + esc(humanRadarEnum(strObj.regulatoryTier)) + ' · ' : '') +
-            (aduObj.feasibilityTier ? '<b>ADU:</b> ' + esc(humanRadarEnum(aduObj.feasibilityTier)) + (isN(aduObj.statutoryMaxDetachedAduSqft) ? ' (' + aduObj.statutoryMaxDetachedAduSqft + ' sq ft max)' : '') : '') +
-          '</div>' +
+          (strObj.regulatoryTier || aduObj.feasibilityTier ? '<div class="small" style="margin-top:6px">' +
+            (strObj.regulatoryTier && (dbg || !isUnverifiedRadarStatus(strObj.regulatoryTier)) ? '<b>STR:</b> ' + esc(humanRadarEnum(strObj.regulatoryTier)) + (aduObj.feasibilityTier ? ' · ' : '') : '') +
+            (aduObj.feasibilityTier && (dbg || !isUnverifiedRadarStatus(aduObj.feasibilityTier)) ? '<b>ADU:</b> ' + esc(humanRadarEnum(aduObj.feasibilityTier)) + (isN(aduObj.statutoryMaxDetachedAduSqft) ? ' (' + aduObj.statutoryMaxDetachedAduSqft + ' sq ft max)' : '') : '') +
+          '</div>' : '') +
           (afdcAttrs ? '<div class="small" style="margin-top:6px"><a ' + afdcAttrs + ' target="_blank" rel="noopener noreferrer">' + span3('Open DOE AFDC Charger Map', '查看美国能源部充电桩地图', 'Ver mapa DOE AFDC') + '</a></div>' : '') +
-        '</div>' +
+        '</div>'
+      );
+    }
+
+    if (!subcards.length) {
+      mount.replaceChildren();
+      mount.hidden = true;
+      return;
+    }
+    mount.hidden = false;
+
+    mount.innerHTML =
+      '<div class="eyebrow">' + span3('Buyer Insurability & Living Intelligence', '买家投保悬崖、5G 信号与居住深度核查', 'Seguro, 5G, Ruido y Normas de Vida') + '</div>' +
+      '<div class="stitle">' +
+        '<h2>' + span3('Carrier Cliff, Future Development, 5G, Electrification & ADU', '承保门槛、周边规划、5G 覆盖、电气化账本与 ADU 法规', 'Elegibilidad de Seguro, Desarrollo Futuro, 5G, Electrificación y ADU') + '</h2>' +
       '</div>' +
+      '<div class="studio-grid">' + subcards.join('') + '</div>' +
       (bi.disclaimer ? '<div class="small" style="margin-top:8px">' + esc(cleanPublicText(bi.disclaimer)) + '</div>' : '');
   }
 
@@ -6878,7 +7552,7 @@
     var rep = getRep();
     var ss = (rep && rep.sellerSuite) || mod(rep, 'sellerSuite');
     if (!ss || typeof ss !== 'object') {
-      mount.innerHTML = '';
+      mount.replaceChildren();
       return;
     }
     var ns = ss.netSheetModel || {};
@@ -7021,7 +7695,7 @@
       var priceNum = parseFloat(_sellerInputState.price);
       if (!hasAny || !isFinite(priceNum) || priceNum <= 0) {
         banner.setAttribute('hidden', '');
-        banner.innerHTML = '';
+        banner.replaceChildren();
         return;
       }
       var payoffNum = parseFloat(_sellerInputState.payoff);
@@ -7058,7 +7732,7 @@
     var rep = getRep();
     var ag = (rep && rep.agentSuite) || mod(rep, 'agentSuite');
     if (!ag || typeof ag !== 'object') {
-      mount.innerHTML = '';
+      mount.replaceChildren();
       return;
     }
     var sum = ag.escrowKillerSummary || {};
@@ -7192,13 +7866,13 @@
       var wAvg = wSum > 0 ? Math.round(wpSum / wSum) : null;
       var med = null;
       if (activePrices.length) {
-        var sorted = activePrices.slice().sort(function (a, b) { return a - b; });
+        var sorted = activePrices.toSorted(function (a, b) { return a - b; });
         var mid = Math.floor(sorted.length / 2);
         med = sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
       }
       var medPsf = null;
       if (activePsfs.length) {
-        var sPsf = activePsfs.slice().sort(function (a, b) { return a - b; });
+        var sPsf = activePsfs.toSorted(function (a, b) { return a - b; });
         var mIdx = Math.floor(sPsf.length / 2);
         medPsf = sPsf.length % 2 ? sPsf[mIdx] : (sPsf[mIdx - 1] + sPsf[mIdx]) / 2;
       }
@@ -7239,6 +7913,1091 @@
       });
     }
     recomputeAgentCma();
+  }
+
+  /* ------------------------------------------------------------------ 5C. Renter Cost, Fair-Rent & Habitability Studio + AI Lease Review Studio */
+  var _renterState = {
+    key: '',
+    askingRent: '',
+    deposit: '',
+    leaseMonths: '12',
+    concessionMonthsFree: '0',
+    petRent: '',
+    parkingFee: '',
+    otherFees: '',
+    petDeposit: '',
+    adminAppFees: '',
+    lastMonthRequired: false,
+    includedUtilities: {},
+    recalculating: false,
+    statusMsg: ''
+  };
+  var _renterRecalcTimer = null;
+
+  var RENTER_UTIL_KEYS = [
+    { key: 'water', en: 'Water', zh: '冷水', es: 'Agua' },
+    { key: 'trash', en: 'Trash', zh: '垃圾', es: 'Basura' },
+    { key: 'sewer', en: 'Sewer', zh: '排污', es: 'Alcantarillado' },
+    { key: 'gas', en: 'Gas', zh: '燃气', es: 'Gas' },
+    { key: 'electric', en: 'Electric', zh: '电费', es: 'Electricidad' },
+    { key: 'internet', en: 'Internet', zh: '宽带', es: 'Internet' }
+  ];
+
+  var _fallbackWorkspaceCid = '';
+  function _getClientIdSafe() {
+    try {
+      var kReport = 'openestate:client_id:v1';
+      var kCopilot = 'openestate_client_id';
+      if (typeof window !== 'undefined' && typeof window.getBrowserClientId === 'function') {
+        var wcid = String(window.getBrowserClientId() || '').trim();
+        if (wcid.length >= 8) {
+          if (typeof localStorage !== 'undefined') {
+            try { localStorage.setItem(kCopilot, wcid); } catch (_e1) {}
+          }
+          return wcid;
+        }
+      }
+      if (typeof localStorage !== 'undefined') {
+        var cid = String(localStorage.getItem(kReport) || '').trim();
+        if (cid.length < 8) cid = String(localStorage.getItem(kCopilot) || '').trim();
+        if (cid.length < 8) cid = 'oe_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+        try { localStorage.setItem(kReport, cid); } catch (_e2) {}
+        try { localStorage.setItem(kCopilot, cid); } catch (_e3) {}
+        return cid;
+      }
+    } catch (e) {}
+    if (!_fallbackWorkspaceCid) {
+      _fallbackWorkspaceCid = 'oe_' + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    }
+    return _fallbackWorkspaceCid;
+  }
+
+  function _buildFallbackRenterIntel(rep) {
+    var r = rep || {};
+    var f = r.facts || {};
+    var g = r.geo || {};
+    var bd = r.buyerDiligence || mod(r, 'buyerDiligence') || {};
+    var ut = (bd.ongoingCosts && bd.ongoingCosts.monthlyUtilities) || {};
+    var cn = bd.connectivity || {};
+    var bb = cn.broadbandCatalog || {};
+    var bl = r.buyerLivingIntel || mod(r, 'buyerLivingIntel') || {};
+    var tlr = r.titleLegalRadar || mod(r, 'titleLegalRadar') || {};
+    var hz = mod(r, 'hazards') || {};
+    var rr = getRentResearchData(r) || {};
+    var stateCode = String(g.state || f.state || '').trim().toUpperCase();
+    var cityName = String(g.city || f.city || '').trim();
+    var yr = isN(f.yearBuilt) ? Math.round(f.yearBuilt) : null;
+
+    var utilRows = [];
+    var pushUtil = function (key, label, val) {
+      if (isN(val) && val > 0) {
+        utilRows.push({ key: key, label: label, estimatedMonthly: Math.round(val), includedInRent: false });
+      }
+    };
+    pushUtil('electric', 'Electric', ut.electricityUsd || (ut.electricCarrier && ut.electricCarrier.estimatedMonthlyUsd));
+    pushUtil('gas', 'Gas / Heating', ut.heatingGasUsd || (ut.gasCarrier && ut.gasCarrier.estimatedMonthlyUsd));
+    pushUtil('water', 'Water', ut.waterMonthlyUsd || (ut.waterSewerTrash && ut.waterSewerTrash.waterMonthlyUsd));
+    pushUtil('sewer', 'Sewer', ut.sewerMonthlyUsd || (ut.waterSewerTrash && ut.waterSewerTrash.sewerMonthlyUsd));
+    pushUtil('trash', 'Trash', ut.trashMonthlyUsd || (ut.waterSewerTrash && ut.waterSewerTrash.trashMonthlyUsd));
+    pushUtil('internet', 'Internet', bb.estMonthlyInternetUsd);
+
+    var modeledUtilTotal = utilRows.reduce(function (s, x) { return s + (x.estimatedMonthly || 0); }, 0);
+    var ho4Map = { CA: 22, NY: 24, FL: 32, TX: 26, LA: 34, OK: 30, WA: 18, OR: 17, MA: 21, NJ: 21, IL: 20, CO: 22, AZ: 20 };
+    var ho4Bench = ho4Map[stateCode] || 19;
+    var ho4Gaps = [];
+    var fl = hz.flood || {};
+    if (fl.sfha || /^(A|V)/i.test(String(fl.zone || fl.femaZone || ''))) {
+      ho4Gaps.push('Standard HO-4 renter policies exclude surface flood damage — add a separate NFIP contents policy.');
+    }
+    var pgaVal = getDesignPga(hz);
+    if (isN(pgaVal) && pgaVal >= 0.45) {
+      ho4Gaps.push('Standard HO-4 renter policies exclude earthquake personal-property damage — consider a separate seismic contents endorsement.');
+    }
+
+    var capMonthsMap = { CA: 1.0, NY: 1.0, MA: 1.0, DC: 1.0, HI: 1.0, KS: 1.0, NE: 1.0, NH: 1.0, ND: 1.0, RI: 1.0, SD: 1.0, NJ: 1.5, AZ: 1.5, MI: 1.5, NC: 2.0, VA: 2.0, PA: 2.0, MD: 2.0, CT: 2.0, IA: 2.0, ME: 2.0, MO: 2.0, NV: 3.0 };
+    var retDaysMap = { CA: 21, NY: 14, TX: 30, FL: 30, WA: 30, OR: 31, MA: 30, NJ: 30, IL: 30, CO: 30, AZ: 14, VA: 45, MD: 45, PA: 30, DC: 45 };
+    var entryHrsMap = { CA: 24, WA: 48, OR: 24, AZ: 48, NV: 24, VA: 72, FL: 24, HI: 48 };
+    var capMo = Object.prototype.hasOwnProperty.call(capMonthsMap, stateCode) ? capMonthsMap[stateCode] : null;
+    var retDays = retDaysMap[stateCode] || 30;
+    var entryHrs = entryHrsMap[stateCode] || 24;
+    var rcStatus = 'none_statewide';
+    var rcProg = null;
+    var rcFormula = null;
+    if (stateCode === 'CA') {
+      rcStatus = (yr != null && yr <= new Date().getFullYear() - 15) ? 'conditional' : 'likely_exempt';
+      rcProg = 'CA AB 1482 Tenant Protection Act (verify local ordinance & SFR corporate exemption)';
+      rcFormula = '5% + local CPI (max 10%)';
+    } else if (stateCode === 'OR') {
+      rcStatus = (yr != null && yr <= new Date().getFullYear() - 15) ? 'likely_covered' : 'likely_exempt';
+      rcProg = 'OR SB 608 Statewide Rent Cap';
+      rcFormula = '7% + CPI (max 10%)';
+    } else if (stateCode === 'NY' && /new york|brooklyn|bronx|queens|manhattan|staten/i.test(cityName)) {
+      rcStatus = 'conditional';
+      rcProg = 'NY HSTPA / NYC Rent Stabilization (pre-1974 buildings with 6+ units)';
+    }
+
+    var compMed = isN(rr.recommendedMonthlyRent) && rr.recommendedMonthlyRent > 0 ? rr.recommendedMonthlyRent : null;
+    var compP25 = isN(rr.lowMonthly) && rr.lowMonthly > 0 ? rr.lowMonthly : null;
+    var compP75 = isN(rr.highMonthly) && rr.highMonthly > 0 ? rr.highMonthly : null;
+    var compCnt = isN(rr.sampleCount) ? rr.sampleCount : (Array.isArray(rr.examples) ? rr.examples.length : 0);
+
+    var dispAddr = String((r.meta && r.meta.displayAddress) || g.matchedAddress || f.address || '');
+    var unitM = dispAddr.match(/(?:\b(?:apt|unit|ste|suite)\s*\.?\s*|#\s*)([A-Za-z0-9-]+)/i);
+    var pType = String(f.propertyType || '').toLowerCase();
+    var isMulti = Boolean(unitM && ((isN(f.units) && f.units >= 5) || /apartment|multi[- ]?family/i.test(pType) || (isN(f.sqft) && f.sqft > 6000)));
+
+    var fc = (tlr && tlr.foreclosureAndDistress) || {};
+    var lit = (tlr && tlr.litigationAndDockets) || {};
+    var ce = (lit && lit.codeEnforcement) || (f.disclosures && f.disclosures.codeEnforcement) || {};
+    var openViol = isN(ce.openCount) ? ce.openCount : 0;
+    var preFc = String(fc.distressStage || '').toLowerCase() === 'active_nod_or_nts';
+
+    var tdn = bl.timeOfDayNoise || {};
+    var fcr = bl.futureChangeRadar || {};
+    var projCnt = Array.isArray(fcr.projects) ? fcr.projects.length : (isN(fcr.activeProjectCount) ? fcr.activeProjectCount : 0);
+
+    return {
+      mode: (r.mode === 'rental' || (r.meta && r.meta.mode === 'rental')) ? 'rental' : 'standard',
+      inputs: r.rentalInputs || {},
+      monthlyCost: {
+        askingRent: null,
+        netEffectiveRent: null,
+        modeledUtilitiesTotal: modeledUtilTotal > 0 ? modeledUtilTotal : null,
+        tenantPaidUtilitiesTotal: modeledUtilTotal > 0 ? modeledUtilTotal : null,
+        landlordIncludedUtilitiesSavings: 0,
+        recurringFeesTotal: 0,
+        ho4InsuranceMonthly: ho4Bench,
+        ho4GapWarnings: ho4Gaps,
+        trueAllInMonthly: null,
+        utilitiesBreakdown: utilRows
+      },
+      moveInCash: {
+        firstMonth: null,
+        securityDeposit: null,
+        depositExceedsStateCap: false,
+        depositCapMaxUsd: null,
+        lastMonth: 0,
+        petDeposit: 0,
+        adminAppFees: 0,
+        estimatedTotalMoveInCash: null
+      },
+      fairRent: {
+        compMedianMonthly: compMed,
+        compP25Monthly: compP25,
+        compP75Monthly: compP75,
+        compCount: compCnt,
+        deltaPct: null,
+        verdict: 'insufficient_data',
+        scamRiskFlag: false,
+        scamRiskReason: null
+      },
+      multiUnitGuard: {
+        hasUnitDesignator: Boolean(unitM),
+        unitLabel: unitM ? unitM[1] : null,
+        isMultiUnitBuildingParcel: isMulti,
+        warning: isMulti ? ('Assessor parcel records reflect the whole multi-unit building rather than individual Unit ' + unitM[1] + '. Verify unit-specific square footage, amenities, and metering directly.') : null
+      },
+      tenantProtections: {
+        state: stateCode,
+        city: cityName,
+        securityDepositCapMonths: capMo,
+        depositCapNote: stateCode === 'CA' ? 'CA AB 12 caps most residential security deposits at 1 month rent (small-landlord 2-month exception for ≤4 units owned by a natural person).' : (capMo != null ? ('Statutory baseline cap of ' + capMo + ' month(s) rent.') : 'No statewide statutory security deposit cap on file; check local ordinance.'),
+        depositReturnDays: retDays,
+        entryNoticeHours: entryHrs,
+        lateFeeLimitNote: stateCode === 'NY' ? 'Max $50 or 5% of monthly rent after 5-day grace period.' : (stateCode === 'CA' ? 'Must reflect reasonable estimate of actual damages; punitive fees unenforceable.' : null),
+        rentControlStatus: rcStatus,
+        rentControlProgram: rcProg,
+        annualCapFormula: rcFormula,
+        justCauseEviction: stateCode === 'CA' || stateCode === 'OR' || stateCode === 'NJ' ? true : null,
+        floodDisclosureRequired: /^(CA|NY|NJ|TX|GA|OK|IN)$/.test(stateCode),
+        leadPaintDisclosureRequired: yr != null && yr < 1978,
+        notes: [],
+        disclaimer: 'Informational research only — not legal advice. Verify current municipal ordinances and statutory exemptions with local housing counsel.'
+      },
+      habitabilityAndRisk: {
+        openCodeViolationsCount: openViol,
+        codeEnforcementFlags: openViol > 0 ? [openViol + ' open municipal code enforcement case(s) on file'] : [],
+        preForeclosureOrDistressFlag: preFc,
+        distressSignals: preFc ? ['Active Notice of Default (NOD) or Trustee Sale signal detected in public records'] : [],
+        leadPaintPre1978: yr != null && yr < 1978,
+        agingSystemsFlags: [],
+        acCoolingWarning: null,
+        coolingDegreeDays: null,
+        nighttimeNoiseDb: isN(tdn.nightDb) ? tdn.nightDb : (isN(tdn.nighttimeDb) ? tdn.nighttimeDb : null),
+        noiseAlerts: [],
+        nearbyConstructionCount: projCnt,
+        constructionSummary: projCnt > 0 ? (projCnt + ' active municipal development project(s) mapped nearby') : null,
+        wfhInternetSummary: {
+          hasFiber: Boolean(bb.fiberAvailable && (bb.fiberConfirmedFcc || cn.fiberConfirmedAddress)),
+          maxDownloadMbps: isN(bb.maxDownloadMbps) ? bb.maxDownloadMbps : null,
+          carriers5g: []
+        }
+      },
+      disclaimer: 'Informational benchmark only — not legal or financial advice. Every figure is grounded in public records or your inputs.'
+    };
+  }
+
+  function getRenterIntelData(rep) {
+    var r = rep || getRep();
+    var existing = mod(r, 'renterIntel');
+    if (existing && typeof existing === 'object' && (existing.monthlyCost || existing.tenantProtections || existing.fairRent)) {
+      return existing;
+    }
+    return _buildFallbackRenterIntel(r);
+  }
+
+  function _applyLocalRenterRecalc(baseData, inp) {
+    var out = JSON.parse(JSON.stringify(baseData || {}));
+    out.mode = 'rental';
+    out.inputs = inp;
+    var mc = out.monthlyCost || (out.monthlyCost = {});
+    var mi = out.moveInCash || (out.moveInCash = {});
+    var fr = out.fairRent || (out.fairRent = {});
+    var tp = out.tenantProtections || {};
+
+    var ask = isN(inp.askingRent) && inp.askingRent > 0 ? inp.askingRent : null;
+    var lm = isN(inp.leaseMonths) && inp.leaseMonths > 0 ? inp.leaseMonths : 12;
+    var conc = isN(inp.concessionMonthsFree) && inp.concessionMonthsFree > 0 ? Math.min(inp.concessionMonthsFree, lm) : 0;
+    var netEff = ask != null ? Math.round((ask * Math.max(0, lm - conc)) / lm) : null;
+
+    var incMap = {};
+    (inp.includedUtilities || []).forEach(function (k) { incMap[String(k).toLowerCase()] = true; });
+    var rows = Array.isArray(mc.utilitiesBreakdown) ? mc.utilitiesBreakdown : [];
+    var modTot = 0, tenTot = 0, savTot = 0;
+    rows.forEach(function (row) {
+      var rk = String(row.key || '').toLowerCase();
+      var inc = Boolean(incMap[rk]);
+      row.includedInRent = inc;
+      var est = isN(row.estimatedMonthly) ? row.estimatedMonthly : 0;
+      modTot += est;
+      if (inc) savTot += est;
+      else tenTot += est;
+    });
+    mc.askingRent = ask;
+    mc.netEffectiveRent = netEff;
+    mc.modeledUtilitiesTotal = rows.length ? Math.round(modTot) : mc.modeledUtilitiesTotal;
+    mc.tenantPaidUtilitiesTotal = rows.length ? Math.round(tenTot) : (incMap.electric && incMap.water ? 0 : mc.tenantPaidUtilitiesTotal);
+    mc.landlordIncludedUtilitiesSavings = Math.round(savTot);
+    var recFees = (isN(inp.petRent) ? inp.petRent : 0) + (isN(inp.parkingFee) ? inp.parkingFee : 0) + (isN(inp.otherFees) ? inp.otherFees : 0);
+    mc.recurringFeesTotal = Math.round(recFees);
+    var ho4 = isN(mc.ho4InsuranceMonthly) ? mc.ho4InsuranceMonthly : 0;
+    mc.trueAllInMonthly = netEff != null ? Math.round(netEff + (isN(mc.tenantPaidUtilitiesTotal) ? mc.tenantPaidUtilitiesTotal : 0) + recFees + ho4) : null;
+
+    var dep = isN(inp.deposit) && inp.deposit >= 0 ? inp.deposit : null;
+    var capMo = isN(tp.securityDepositCapMonths) ? tp.securityDepositCapMonths : null;
+    var capMax = (ask != null && capMo != null) ? Math.round(ask * capMo) : null;
+    var exceeds = Boolean(dep != null && capMax != null && dep > capMax);
+    var lastMo = (inp.lastMonthRequired && ask != null) ? Math.round(ask) : 0;
+    var petDep = isN(inp.petDeposit) && inp.petDeposit > 0 ? Math.round(inp.petDeposit) : 0;
+    var adminFee = isN(inp.adminAppFees) && inp.adminAppFees > 0 ? Math.round(inp.adminAppFees) : 0;
+    mi.firstMonth = ask != null ? Math.round(ask) : null;
+    mi.securityDeposit = dep != null ? Math.round(dep) : null;
+    mi.depositExceedsStateCap = exceeds;
+    mi.depositCapMaxUsd = capMax;
+    mi.lastMonth = lastMo;
+    mi.petDeposit = petDep;
+    mi.adminAppFees = adminFee;
+    mi.estimatedTotalMoveInCash = ask != null ? Math.round(ask + (dep || 0) + lastMo + petDep + adminFee) : null;
+
+    var med = isN(fr.compMedianMonthly) && fr.compMedianMonthly > 0 ? fr.compMedianMonthly : null;
+    var cnt = isN(fr.compCount) ? fr.compCount : 0;
+    if (ask != null && med != null) {
+      var dp = Math.round(((ask - med) / med) * 1000) / 10;
+      fr.deltaPct = dp;
+      if (dp <= -35 && cnt >= 3) {
+        fr.verdict = 'suspiciously_low';
+        fr.scamRiskFlag = true;
+        fr.scamRiskReason = 'Asking rent (' + fUsd(ask) + '/mo) is ' + Math.abs(Math.round(dp)) + '% below the nearby comparable median (' + fUsd(med) + '/mo across ' + cnt + ' comps). Verify ownership in county records and tour inside before sending any funds.';
+      } else if (dp <= -8) {
+        fr.verdict = 'below_market';
+        fr.scamRiskFlag = false;
+        fr.scamRiskReason = null;
+      } else if (dp >= 8) {
+        fr.verdict = 'above_market';
+        fr.scamRiskFlag = false;
+        fr.scamRiskReason = null;
+      } else {
+        fr.verdict = 'fair';
+        fr.scamRiskFlag = false;
+        fr.scamRiskReason = null;
+      }
+    } else {
+      fr.deltaPct = null;
+      fr.verdict = 'insufficient_data';
+      fr.scamRiskFlag = false;
+      fr.scamRiskReason = null;
+    }
+    return out;
+  }
+
+  function _renderRenterIntelOutputHtml(ri) {
+    var mc = (ri && ri.monthlyCost) || {};
+    var mi = (ri && ri.moveInCash) || {};
+    var fr = (ri && ri.fairRent) || {};
+    var tp = (ri && ri.tenantProtections) || {};
+    var hb = (ri && ri.habitabilityAndRisk) || {};
+    var mg = (ri && ri.multiUnitGuard) || {};
+    var moUnit = L3('/mo', '/月', '/mes');
+
+    var bannersHtml = '';
+    if (fr.scamRiskFlag) {
+      bannersHtml +=
+        '<div class="ri-banner bad" id="riScamWarningBanner" role="alert">' +
+          '<b>🚨 ' + span3('SCAM RISK WARNING — Suspiciously Low Asking Rent:', '低价防骗警报 — 要价显著异常偏低：', 'ALERTA DE ESTAFA — Renta sospechosamente baja:') + '</b> ' +
+          esc(cleanPublicText(fr.scamRiskReason || L3('Asking rent is far below comparable listings. Never wire deposits or sign sight-unseen.', '要价远低于周边可比房源，未实地入内看房并核验产权前切勿转账。', 'La renta está muy por debajo de los comparables. Nunca envíe dinero sin visitar.'))) +
+        '</div>';
+    }
+    if (mg.isMultiUnitBuildingParcel) {
+      var unitTag = mg.unitLabel || mg.detectedUnitDesignator || '';
+      bannersHtml +=
+        '<div class="ri-banner watch" id="riMultiUnitNotice">' +
+          '<b>🏢 ' + span3('Multi-Unit Building Honesty Notice', '多单元公寓地块核实提示', 'Aviso de edificio multifamiliar') + (unitTag ? ' (' + esc(cleanPublicText(unitTag)) + ')' : '') + ':</b> ' +
+          esc(cleanPublicText(mg.warning || L3('County parcel data covers the entire building, not this individual apartment unit.', '县府地块档案为整栋公寓数据，而非单个出租单元面积。', 'Los datos del condado corresponden a todo el edificio, no a la unidad individual.'))) +
+        '</div>';
+    }
+
+    var burnVal = isN(mc.trueAllInMonthly) ? (fUsd(mc.trueAllInMonthly) + moUnit) : L3('Enter asking rent', '请输入要价月租', 'Ingrese la renta');
+    var burnParts = [];
+    if (isN(mc.netEffectiveRent)) burnParts.push(L3('Net rent ' + fUsd(mc.netEffectiveRent), '净月租 ' + fUsd(mc.netEffectiveRent), 'Neta ' + fUsd(mc.netEffectiveRent)));
+    if (isN(mc.tenantPaidUtilitiesTotal)) burnParts.push(L3('Utilities ' + fUsd(mc.tenantPaidUtilitiesTotal), '自付水电 ' + fUsd(mc.tenantPaidUtilitiesTotal), 'Serv. ' + fUsd(mc.tenantPaidUtilitiesTotal)));
+    if (isN(mc.recurringFeesTotal) && mc.recurringFeesTotal > 0) burnParts.push(L3('Fees ' + fUsd(mc.recurringFeesTotal), '附加费 ' + fUsd(mc.recurringFeesTotal), 'Tarifas ' + fUsd(mc.recurringFeesTotal)));
+    if (isN(mc.ho4InsuranceMonthly)) burnParts.push('HO-4 ' + fUsd(mc.ho4InsuranceMonthly));
+
+    var moveInVal = isN(mi.estimatedTotalMoveInCash) ? fUsd(mi.estimatedTotalMoveInCash) : '—';
+    var depWarnBadge = mi.depositExceedsStateCap
+      ? ' <span class="pill bad" id="riDepositCapWarnBadge">⚠ ' + esc(L3('Exceeds state cap', '超过州法定押金上限', 'Excede límite legal') + (isN(mi.depositCapMaxUsd) ? ' (' + fUsd(mi.depositCapMaxUsd) + L3(' max)', ' 上限)', ' máx.)') : '')) + '</span>'
+      : '';
+
+    var frCls = fr.scamRiskFlag ? 'bad' : (fr.verdict === 'below_market' || fr.verdict === 'fair' ? 'good' : '');
+    var frVal = (fr.verdict && fr.verdict !== 'insufficient_data')
+      ? humanRadarEnum(fr.verdict)
+      : (isN(fr.compMedianMonthly) ? (fUsd(fr.compMedianMonthly) + moUnit) : '—');
+    var frSubParts = [];
+    if (isN(fr.deltaPct)) frSubParts.push((fr.deltaPct >= 0 ? '+' : '') + Math.round(fr.deltaPct) + '% ' + L3('vs comp median', '对比可比中位', 'vs mediana'));
+    if (isN(fr.compMedianMonthly)) frSubParts.push(L3('Median ' + fUsd(fr.compMedianMonthly), '中位 ' + fUsd(fr.compMedianMonthly), 'Mediana ' + fUsd(fr.compMedianMonthly)));
+    if (isN(fr.compP25Monthly) && isN(fr.compP75Monthly)) frSubParts.push('P25–P75 ' + fUsd(fr.compP25Monthly) + '–' + fUsd(fr.compP75Monthly));
+    if (isN(fr.compCount) && fr.compCount > 0) frSubParts.push(L3(fr.compCount + ' comps', fr.compCount + ' 样本', fr.compCount + ' comps'));
+
+    var kpisHtml =
+      '<div class="ri-kpi-grid">' +
+        '<div class="ri-kpi hl">' +
+          '<div class="k">' + span3('True All-In Monthly Burn', '真实每月总支出', 'Costo Mensual Real') + '</div>' +
+          '<div class="v" id="riTrueAllInVal">' + esc(burnVal) + '</div>' +
+          '<div class="d">' + esc(burnParts.join(' + ') || L3('Includes tenant-paid utilities, fees & HO-4 benchmark', '含自付水电网、月杂费与 HO-4 租客险参考', 'Incluye servicios, tarifas y HO-4')) + '</div>' +
+        '</div>' +
+        '<div class="ri-kpi">' +
+          '<div class="k">' + span3('Net-Effective Monthly Rent', '折算净有效月租', 'Renta Mensual Neta') + '</div>' +
+          '<div class="v" id="riNetEffectiveVal">' + esc(isN(mc.netEffectiveRent) ? (fUsd(mc.netEffectiveRent) + moUnit) : '—') + '</div>' +
+          '<div class="d">' + esc(
+            (isN(mc.landlordIncludedUtilitiesSavings) && mc.landlordIncludedUtilitiesSavings > 0)
+              ? L3('Landlord-included utilities save ~' + fUsd(mc.landlordIncludedUtilitiesSavings) + '/mo', '房东包水电约省 ' + fUsd(mc.landlordIncludedUtilitiesSavings) + '/月', 'Ahorro por servicios incluidos ~' + fUsd(mc.landlordIncludedUtilitiesSavings) + '/mes')
+              : L3('Amortizes free-month concessions across lease term', '按租期摊销免租期优惠后的净月租', 'Amortiza meses gratis en el plazo')
+          ) + '</div>' +
+        '</div>' +
+        '<div class="ri-kpi' + (mi.depositExceedsStateCap ? ' bad' : '') + '">' +
+          '<div class="k">' + span3('Move-In Cash Required', '入住需备总现金', 'Efectivo al Ingreso') + '</div>' +
+          '<div class="v" id="riMoveInCashVal">' + esc(moveInVal) + '</div>' +
+          '<div class="d">' +
+            (isN(mi.securityDeposit) ? esc(L3('Deposit ' + fUsd(mi.securityDeposit), '押金 ' + fUsd(mi.securityDeposit), 'Depósito ' + fUsd(mi.securityDeposit))) : esc(L3('1st mo + deposit + upfront fees', '首月租金 + 押金 + 申请/宠物押金', '1er mes + depósito + tarifas'))) +
+            depWarnBadge +
+          '</div>' +
+        '</div>' +
+        '<div class="ri-kpi' + (frCls ? ' ' + frCls : '') + '">' +
+          '<div class="k">' + span3('Fair-Rent Verdict', '公允租金判定', 'Veredicto de Renta') + '</div>' +
+          '<div class="v" id="riFairRentVal" style="font-size:16px">' + esc(frVal) + '</div>' +
+          '<div class="d">' + esc(frSubParts.join(' · ') || L3('Enter asking rent to benchmark vs local comps', '输入要价月租即可对比本地租约行情', 'Ingrese renta para comparar')) + '</div>' +
+        '</div>' +
+      '</div>';
+
+    var utilRows = Array.isArray(mc.utilitiesBreakdown) ? mc.utilitiesBreakdown : [];
+    var utilMetaByKey = {};
+    RENTER_UTIL_KEYS.forEach(function (um) { utilMetaByKey[um.key] = um; });
+    var utilTblHtml = utilRows.length
+      ? '<div class="scroll" style="margin-top:8px"><table class="t" data-no-clamp="1"><thead><tr>' +
+          '<th>' + span3('Utility', '公用事业项目', 'Servicio') + '</th>' +
+          '<th class="n">' + span3('Est. Monthly', '参考月费', 'Est. mensual') + '</th>' +
+          '<th>' + span3('Who Pays', '承担方', 'Quién paga') + '</th>' +
+        '</tr></thead><tbody>' +
+        utilRows.map(function (u) {
+          var isInc = Boolean(u.includedInRent);
+          var uKey = String(u.key || '').toLowerCase();
+          var uMeta = utilMetaByKey[uKey];
+          var uLabelHtml = uMeta
+            ? span3(uMeta.en, uMeta.zh, uMeta.es)
+            : esc(cleanPublicText(u.label || u.key || ''));
+          return '<tr>' +
+            '<td><b>' + uLabelHtml + '</b></td>' +
+            '<td class="n">' + esc(isN(u.estimatedMonthly) ? (fUsd(u.estimatedMonthly) + moUnit) : '—') + '</td>' +
+            '<td><span class="pill ' + (isInc ? 'good' : 'mute') + '">' + esc(isInc ? L3('Landlord included', '房东包含', 'Incluido en renta') : L3('Tenant pays', '租客自付', 'Paga inquilino')) + '</span></td>' +
+          '</tr>';
+        }).join('') +
+        '</tbody></table></div>'
+      : '';
+
+    var ho4Gaps = Array.isArray(mc.ho4GapWarnings) ? mc.ho4GapWarnings : [];
+    var ho4Html =
+      '<div class="ri-banner' + (ho4Gaps.length ? ' watch' : ' info') + '" style="margin-top:8px">' +
+        '<b>🛡️ ' + span3("HO-4 Renter's Insurance Benchmark:", 'HO-4 租客个人财产保险参考：', 'Referencia Seguro de Inquilino HO-4:') + '</b> ' +
+        esc(isN(mc.ho4InsuranceMonthly) ? ('~' + fUsd(mc.ho4InsuranceMonthly) + moUnit + ' ' + L3('(state benchmark — verify carrier quote)', '（州参考均值，请以承保报价为准）', '(referencia estatal)')) : L3('Verify local HO-4 quote', '请向保险公司询价', 'Verifique cotización HO-4')) +
+        (ho4Gaps.length ? '<ul style="margin:5px 0 0;padding-left:18px">' + ho4Gaps.map(function (gw) { return '<li>' + esc(cleanPublicText(gw)) + '</li>'; }).join('') + '</ul>' : '') +
+      '</div>';
+
+    var capText = isN(tp.securityDepositCapMonths)
+      ? L3(tp.securityDepositCapMonths + ' month(s) rent', tp.securityDepositCapMonths + ' 个月租金', tp.securityDepositCapMonths + ' mes(es) de renta')
+      : L3('No statewide statutory cap', '无全州统一月数上限', 'Sin límite estatal');
+    var retText = isN(tp.depositReturnDays)
+      ? L3(tp.depositReturnDays + ' days after move-out', '退房后 ' + tp.depositReturnDays + ' 天内退还', tp.depositReturnDays + ' días tras salida')
+      : '—';
+    var entryText = isN(tp.entryNoticeHours)
+      ? L3(tp.entryNoticeHours + ' hours notice', '提前 ' + tp.entryNoticeHours + ' 小时通知', tp.entryNoticeHours + ' horas de aviso')
+      : L3('Reasonable notice', '合理提前通知', 'Aviso razonable');
+    var rcText = tp.rentControlStatus ? humanRadarEnum(tp.rentControlStatus) : '—';
+    var discParts = [];
+    if (tp.leadPaintDisclosureRequired) discParts.push(L3('Federal pre-1978 lead paint disclosure required', '强制提供 1978 年前含铅油漆联邦披露', 'Divulgación federal de plomo pre-1978 obligatoria'));
+    if (tp.floodDisclosureRequired) discParts.push(L3('State landlord flood disclosure required', '州法要求房东书面披露洪水风险', 'Divulgación estatal de inundación obligatoria'));
+
+    var lawsHtml =
+      '<div class="studio-subcard">' +
+        '<h3>' + span3('Tenant Protections & Rent Control', '租客法定权益与限租法规', 'Protecciones al Inquilino y Control de Renta') +
+          '<span class="pill ' + (tp.rentControlStatus === 'likely_covered' ? 'good' : 'info') + '">' + esc((tp.city ? tp.city + ', ' : '') + (tp.state || 'US')) + '</span>' +
+        '</h3>' +
+        '<div class="ri-law-grid">' +
+          '<div class="ri-law-item"><div class="lk">' + span3('Security Deposit Cap', '押金法定上限', 'Tope de depósito') + '</div><div class="lv">' + esc(capText) + '</div>' + (tp.depositCapNote ? '<div class="small" style="margin-top:2px">' + esc(cleanPublicText(tp.depositCapNote)) + '</div>' : '') + '</div>' +
+          '<div class="ri-law-item"><div class="lk">' + span3('Deposit Return & Entry Notice', '退押期限与入户通知', 'Devolución y aviso') + '</div><div class="lv">' + esc(retText) + '</div><div class="small" style="margin-top:2px">' + span3('Entry:', '入户通知：', 'Entrada:') + ' ' + esc(entryText) + '</div></div>' +
+          '<div class="ri-law-item"><div class="lk">' + span3('Rent Control & Cap Formula', '限租适用与涨幅公式', 'Control de renta') + '</div><div class="lv">' + esc(rcText) + '</div>' + (tp.annualCapFormula ? '<div class="small" style="margin-top:2px"><b>' + esc(cleanPublicText(tp.annualCapFormula)) + '</b></div>' : '') + (tp.rentControlProgram ? '<div class="small" style="margin-top:2px">' + esc(cleanPublicText(tp.rentControlProgram)) + '</div>' : '') + '</div>' +
+          '<div class="ri-law-item"><div class="lk">' + span3('Just-Cause & Mandatory Disclosures', '正当驱逐保护与法定披露', 'Desalojo y divulgaciones') + '</div><div class="lv">' + esc(tp.justCauseEviction === true ? L3('Just-cause rules apply', '适用正当理由驱逐保护', 'Causa justa aplicable') : (tp.justCauseEviction === false ? L3('No statewide just-cause', '无全州正当驱逐保护', 'Sin causa justa estatal') : L3('Verify local rules', '核查当地市政规定', 'Verifique norma local'))) + '</div>' +
+            (tp.lateFeeLimitNote ? '<div class="small" style="margin-top:2px"><b>' + span3('Late fee:', '滞纳金：', 'Mora:') + '</b> ' + esc(cleanPublicText(tp.lateFeeLimitNote)) + '</div>' : '') +
+            (discParts.length ? '<div class="small" style="margin-top:2px">' + esc(discParts.join(' · ')) + '</div>' : '') +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    var wfh = hb.wfhInternetSummary || {};
+    var hbAlerts = [];
+    if (hb.preForeclosureOrDistressFlag) {
+      hbAlerts.push('<li class="dn"><b>⚠ ' + span3('Landlord Pre-Foreclosure / NOD Signal:', '房东在途法拍 / 违约通知信号：', 'Señal de pre-ejecución del propietario:') + '</b> ' + esc(cleanPublicText((hb.distressSignals || []).join(' · ') || L3('Active distress record found — verify landlord solvency & PTFA tenant protections.', '公开档案检出房东违约/法拍信号，签约前务必核查租客存续保护权。', 'Señal activa detectada — verifique solvencia y protección al inquilino.'))) + '</li>');
+    }
+    if (isN(hb.openCodeViolationsCount) && hb.openCodeViolationsCount > 0) {
+      hbAlerts.push('<li class="dn"><b>⚠ ' + esc(hb.openCodeViolationsCount) + ' ' + span3('Open Code Violation(s):', '项未结市政建筑违章：', 'violación(es) de código abiertas:') + '</b> ' + esc(cleanPublicText((hb.codeEnforcementFlags || []).join(' · '))) + '</li>');
+    }
+    if (hb.leadPaintPre1978) {
+      hbAlerts.push('<li><b>🧪 ' + span3('Pre-1978 Construction:', '1978 年前建房屋：', 'Construcción pre-1978:') + '</b> ' + span3('Federal lead-based paint disclosure & EPA pamphlet are legally required before signing.', '联邦法律要求房东签约前必须提供含铅油漆书面披露与 EPA 手册。', 'Se exige divulgación federal de pintura con plomo antes de firmar.') + '</li>');
+    }
+    if (hb.acCoolingWarning) {
+      hbAlerts.push('<li><b>🌡️ ' + span3('A/C & Cooling Check:', '空调与夏季高温提醒：', 'Verificación de A/C:') + '</b> ' + esc(cleanPublicText(hb.acCoolingWarning)) + (isN(hb.coolingDegreeDays) ? (' (' + Math.round(hb.coolingDegreeDays) + ' CDD)') : '') + '</li>');
+    }
+    if (isN(hb.nighttimeNoiseDb)) {
+      hbAlerts.push('<li><b>🔊 ' + span3('Day/Night Ambient Noise:', '昼夜环境噪音：', 'Ruido diurno y nocturno:') + '</b> ' + Math.round(hb.nighttimeNoiseDb) + ' dB ' + span3('nighttime model', '夜间模拟分贝', 'modelo nocturno') + (Array.isArray(hb.noiseAlerts) && hb.noiseAlerts.length ? (' · ' + esc(cleanPublicText(hb.noiseAlerts.join(' · ')))) : '') + '</li>');
+    }
+    if (isN(hb.nearbyConstructionCount) && hb.nearbyConstructionCount > 0) {
+      hbAlerts.push('<li><b>🏗️ ' + span3('Nearby Construction Radar:', '周边施工噪音雷达：', 'Obras cercanas:') + '</b> ' + esc(cleanPublicText(hb.constructionSummary || (hb.nearbyConstructionCount + ' nearby project(s)'))) + '</li>');
+    }
+    hbAlerts.push('<li><b>🌐 ' + span3('WFH Fiber & 5G Readiness:', '居家办公光纤与 5G 覆盖：', 'Fibra y 5G para WFH:') + '</b> ' +
+      esc(wfh.hasFiber
+        ? L3('Fiber FTTH confirmed' + (isN(wfh.maxDownloadMbps) ? ' (up to ' + wfh.maxDownloadMbps + ' Mbps)' : ''), '已确认光纤入户' + (isN(wfh.maxDownloadMbps) ? '（最高 ' + wfh.maxDownloadMbps + ' Mbps）' : ''), 'Fibra confirmada' + (isN(wfh.maxDownloadMbps) ? ' (hasta ' + wfh.maxDownloadMbps + ' Mbps)' : ''))
+        : L3('Fiber unconfirmed at street address — verify ISP drop & indoor cell bars during tour', '门牌级光纤待核实 — 实地看房时请实测室内手机信号并向宽带商核对入户线', 'Fibra sin confirmar en dirección — verifique señal interior durante la visita')) +
+      (Array.isArray(wfh.carriers5g) && wfh.carriers5g.length ? (' · 5G: ' + esc(wfh.carriers5g.join(', '))) : '') +
+    '</li>');
+
+    var habHtml =
+      '<div class="studio-subcard">' +
+        '<h3>' + span3('Habitability, Landlord Distress & WFH Snapshot', '宜居状况、房东财务风险与 WFH 快照', 'Habitabilidad, Propietario y WFH') +
+          '<span class="pill ' + ((hb.preForeclosureOrDistressFlag || (hb.openCodeViolationsCount || 0) > 0) ? 'bad' : 'good') + '">' +
+            esc((hb.preForeclosureOrDistressFlag || (hb.openCodeViolationsCount || 0) > 0) ? L3('Alerts detected', '检出风险项', 'Alertas detectadas') : L3('Public screen clear', '公开档案无高危异常', 'Sin alertas críticas')) +
+          '</span>' +
+        '</h3>' +
+        '<ul style="margin:6px 0 0;padding-left:18px;font-size:12.4px;line-height:1.5;color:var(--ink2)">' + hbAlerts.join('') + '</ul>' +
+      '</div>';
+
+    return bannersHtml + kpisHtml + utilTblHtml + ho4Html + '<div class="studio-grid">' + lawsHtml + habHtml + '</div>' +
+      '<div class="small" style="margin-top:8px">' + esc(cleanPublicText(ri.disclaimer || tp.disclaimer || 'Informational research only — not legal or financial advice.')) + '</div>';
+  }
+
+  function renderRenterIntelPanel() {
+    var mount = byId('renterIntelPanel');
+    if (!mount) return;
+    var rep = getRep() || {};
+    var ri = getRenterIntelData(rep);
+    var slug = String((rep.meta && rep.meta.slug) || (rep.geo && rep.geo.matchedAddress) || '');
+
+    if (_renterState.key !== slug) {
+      _renterState.key = slug;
+      var seeded = (ri && ri.inputs) || rep.rentalInputs || {};
+      _renterState.askingRent = isN(seeded.askingRent) && seeded.askingRent > 0 ? String(Math.round(seeded.askingRent)) : '';
+      _renterState.deposit = isN(seeded.deposit) && seeded.deposit >= 0 ? String(Math.round(seeded.deposit)) : '';
+      _renterState.leaseMonths = isN(seeded.leaseMonths) && seeded.leaseMonths > 0 ? String(Math.round(seeded.leaseMonths)) : '12';
+      _renterState.concessionMonthsFree = isN(seeded.concessionMonthsFree) && seeded.concessionMonthsFree > 0 ? String(seeded.concessionMonthsFree) : '0';
+      _renterState.petRent = isN(seeded.petRent) && seeded.petRent > 0 ? String(Math.round(seeded.petRent)) : '';
+      _renterState.parkingFee = isN(seeded.parkingFee) && seeded.parkingFee > 0 ? String(Math.round(seeded.parkingFee)) : '';
+      _renterState.otherFees = isN(seeded.otherFees) && seeded.otherFees > 0 ? String(Math.round(seeded.otherFees)) : '';
+      _renterState.petDeposit = isN(seeded.petDeposit) && seeded.petDeposit > 0 ? String(Math.round(seeded.petDeposit)) : '';
+      _renterState.adminAppFees = isN(seeded.adminAppFees) && seeded.adminAppFees > 0 ? String(Math.round(seeded.adminAppFees)) : '';
+      _renterState.lastMonthRequired = Boolean(seeded.lastMonthRequired);
+      _renterState.includedUtilities = {};
+      if (Array.isArray(seeded.includedUtilities)) {
+        seeded.includedUtilities.forEach(function (k) { _renterState.includedUtilities[String(k).toLowerCase()] = true; });
+      }
+      _renterState.statusMsg = '';
+    }
+
+    var compHint = (ri && ri.fairRent && isN(ri.fairRent.compMedianMonthly))
+      ? L3('e.g. ' + Math.round(ri.fairRent.compMedianMonthly), '如 ' + Math.round(ri.fairRent.compMedianMonthly), 'ej. ' + Math.round(ri.fairRent.compMedianMonthly))
+      : L3('Enter asking rent', '输入要价月租', 'Ingrese renta');
+
+    var utilChecksHtml = RENTER_UTIL_KEYS.map(function (u) {
+      var on = Boolean(_renterState.includedUtilities[u.key]);
+      return '<label class="ri-util-chip' + (on ? ' on' : '') + '">' +
+        '<input type="checkbox" class="ri-util-chk" data-ri-util="' + esc(u.key) + '"' + (on ? ' checked' : '') + '>' +
+        '<span>' + span3(u.en, u.zh, u.es) + '</span>' +
+      '</label>';
+    }).join('');
+
+    mount.innerHTML =
+      '<div class="eyebrow">' + span3('Renter Cost, Fair-Rent & Habitability Studio', '租客真实月支出、公允租金与权益工作台', 'Estudio de Costo Real, Renta Justa y Derechos del Inquilino') + '</div>' +
+      '<div class="stitle">' +
+        '<h2>' + span3('True All-In Monthly Burn, Move-In Cash & Tenant Rights', '全口径月支出、入住现金、公允比价与租客权益', 'Gasto Mensual Total, Efectivo Inicial y Derechos') + '</h2>' +
+      '</div>' +
+      '<div class="studio-subcard span2" style="margin-top:8px">' +
+        '<h3>' + span3('Interactive Renter Monthly Burn & Move-In Calculator', '交互式租房真实月花费与入住现金计算器', 'Calculadora Interactiva de Gasto Mensual e Ingreso') +
+          '<span class="pill info">' + span3('Grounded utilities & state caps pre-loaded', '已预载本地水电网费率与州押金上限', 'Servicios y límites legales precargados') + '</span>' +
+        '</h3>' +
+        '<div class="ri-inputs-grid">' +
+          '<label class="calcf"><span>' + span3('Asking Monthly Rent ($)', '挂牌要价月租 ($)', 'Renta mensual solicitada ($)') + '</span>' +
+            '<input id="riAskingRentInput" class="calcinp" type="number" min="0" step="50" placeholder="' + esc(compHint) + '" value="' + esc(_renterState.askingRent) + '">' +
+          '</label>' +
+          '<label class="calcf"><span>' + span3('Security Deposit ($)', '押金金额 ($)', 'Depósito de garantía ($)') + '</span>' +
+            '<input id="riDepositInput" class="calcinp" type="number" min="0" step="50" placeholder="' + esc(L3('e.g. 1 month rent', '如 1 个月租金', 'ej. 1 mes de renta')) + '" value="' + esc(_renterState.deposit) + '">' +
+          '</label>' +
+          '<label class="calcf"><span>' + span3('Lease Term (months)', '租约期限 (月)', 'Plazo del contrato (meses)') + '</span>' +
+            '<input id="riLeaseMonthsInput" class="calcinp" type="number" min="1" max="36" step="1" value="' + esc(_renterState.leaseMonths) + '">' +
+          '</label>' +
+          '<label class="calcf"><span>' + span3('Free-Month Concession', '免租期优惠 (月)', 'Meses gratis de concesión') + '</span>' +
+            '<input id="riConcessionInput" class="calcinp" type="number" min="0" max="6" step="0.5" value="' + esc(_renterState.concessionMonthsFree) + '">' +
+          '</label>' +
+          '<label class="calcf"><span>' + span3('Pet Rent ($/mo)', '宠物月费 ($/月)', 'Renta mascota ($/mes)') + '</span>' +
+            '<input id="riPetRentInput" class="calcinp" type="number" min="0" step="10" placeholder="0" value="' + esc(_renterState.petRent) + '">' +
+          '</label>' +
+          '<label class="calcf"><span>' + span3('Parking / Other Fees ($/mo)', '车位/物业杂费 ($/月)', 'Estacionamiento / otras tarifas ($/mes)') + '</span>' +
+            '<input id="riOtherFeesInput" class="calcinp" type="number" min="0" step="10" placeholder="0" value="' + esc(_renterState.otherFees) + '">' +
+          '</label>' +
+        '</div>' +
+        '<div class="ri-util-bar">' +
+          '<span class="ri-util-lbl">' + span3('Landlord-Included Utilities:', '房东已包含水电网：', 'Servicios incluidos por propietario:') + '</span>' +
+          utilChecksHtml +
+          '<label class="ri-util-chip' + (_renterState.lastMonthRequired ? ' on' : '') + '" style="margin-left:auto">' +
+            '<input type="checkbox" id="riLastMonthChk"' + (_renterState.lastMonthRequired ? ' checked' : '') + '>' +
+            '<span>' + span3('Last month upfront', '预付末月租金', 'Último mes por adelantado') + '</span>' +
+          '</label>' +
+        '</div>' +
+        '<div class="ri-actions">' +
+          '<button type="button" id="riRecalcBtn" class="copybtn pri-btn">' + span3('Recalculate', '重新测算', 'Recalcular') + '</button>' +
+          '<span id="riStatusMsg" class="small">' + esc(_renterState.statusMsg || '') + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div id="riOutputArea">' + _renderRenterIntelOutputHtml(ri) + '</div>';
+
+    function collectRenterPayload() {
+      var readPos = function (id) {
+        var el = byId(id);
+        var raw = el ? String(el.value || '').trim() : '';
+        var n = raw === '' ? NaN : parseFloat(raw);
+        return isFinite(n) && n >= 0 ? n : null;
+      };
+      var askEl = byId('riAskingRentInput');
+      var depEl = byId('riDepositInput');
+      var lmEl = byId('riLeaseMonthsInput');
+      var concEl = byId('riConcessionInput');
+      var petEl = byId('riPetRentInput');
+      var othEl = byId('riOtherFeesInput');
+      var lastChk = byId('riLastMonthChk');
+
+      _renterState.askingRent = askEl ? askEl.value : '';
+      _renterState.deposit = depEl ? depEl.value : '';
+      _renterState.leaseMonths = lmEl ? lmEl.value : '12';
+      _renterState.concessionMonthsFree = concEl ? concEl.value : '0';
+      _renterState.petRent = petEl ? petEl.value : '';
+      _renterState.otherFees = othEl ? othEl.value : '';
+      _renterState.lastMonthRequired = Boolean(lastChk && lastChk.checked);
+
+      var incArr = [];
+      qAll('.ri-util-chk', mount).forEach(function (chk) {
+        var uk = chk.getAttribute('data-ri-util');
+        var isOn = Boolean(chk.checked);
+        if (uk) _renterState.includedUtilities[uk] = isOn;
+        if (isOn && uk) incArr.push(uk);
+        if (chk.parentNode && chk.parentNode.classList) chk.parentNode.classList.toggle('on', isOn);
+      });
+      if (lastChk && lastChk.parentNode && lastChk.parentNode.classList) {
+        lastChk.parentNode.classList.toggle('on', _renterState.lastMonthRequired);
+      }
+
+      var payload = {
+        mode: 'rental',
+        includedUtilities: incArr,
+        lastMonthRequired: _renterState.lastMonthRequired
+      };
+      var askN = readPos('riAskingRentInput');
+      if (askN != null && askN > 0) payload.askingRent = askN;
+      var depN = readPos('riDepositInput');
+      if (depN != null) payload.deposit = depN;
+      var lmN = readPos('riLeaseMonthsInput');
+      if (lmN != null && lmN >= 1) payload.leaseMonths = Math.round(lmN);
+      var concN = readPos('riConcessionInput');
+      if (concN != null && concN > 0) payload.concessionMonthsFree = concN;
+      var petN = readPos('riPetRentInput');
+      if (petN != null && petN > 0) payload.petRent = petN;
+      var othN = readPos('riOtherFeesInput');
+      if (othN != null && othN > 0) payload.otherFees = othN;
+      return payload;
+    }
+
+    function commitUpdatedRenterIntel(nextData, msg) {
+      var curRep = getRep();
+      if (curRep && typeof curRep === 'object') {
+        if (!curRep.modules) curRep.modules = {};
+        if (!curRep.modules.renterIntel) curRep.modules.renterIntel = { ok: true, data: nextData };
+        else curRep.modules.renterIntel.data = nextData;
+      }
+      var outEl = byId('riOutputArea');
+      if (outEl) outEl.innerHTML = _renderRenterIntelOutputHtml(nextData);
+      var stEl = byId('riStatusMsg');
+      _renterState.statusMsg = msg || '';
+      if (stEl) stEl.textContent = _renterState.statusMsg;
+      renderRoleFocusBrief();
+      renderQuestionCards();
+    }
+
+    function runRecalcNow() {
+      var payload = collectRenterPayload();
+      var curRep = getRep() || {};
+      var curSlug = (curRep.meta && curRep.meta.slug) || '';
+      var base = getRenterIntelData(curRep);
+      var localPreview = _applyLocalRenterRecalc(base, payload);
+      commitUpdatedRenterIntel(localPreview, '');
+
+      if (typeof fetch !== 'function' || (typeof location !== 'undefined' && location.protocol === 'file:')) {
+        return;
+      }
+      var stEl = byId('riStatusMsg');
+      if (stEl) stEl.textContent = L3('Syncing calculation…', '正在同步精准测算…', 'Recalculando…');
+      var reqBody = curSlug
+        ? { slug: curSlug, rentalInputs: payload }
+        : { report: curRep, rentalInputs: payload };
+
+      fetch('/api/renter-intel/recalc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-OpenEstate-Client-Id': _getClientIdSafe() },
+        body: JSON.stringify(reqBody)
+      })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (res) {
+          if (res.ok && res.j && res.j.ok !== false) {
+            var nextRi = (res.j.renterIntel && res.j.renterIntel.data) || res.j.renterIntel || (res.j.data && res.j.data.data) || res.j.data || null;
+            if (nextRi && typeof nextRi === 'object') {
+              commitUpdatedRenterIntel(nextRi, L3('✓ Updated', '✓ 已更新测算', '✓ Actualizado'));
+              return;
+            }
+          }
+          if (stEl) stEl.textContent = L3('✓ Local preview updated', '✓ 已按本地基准更新', '✓ Vista previa actualizada');
+        })
+        .catch(function () {
+          if (stEl) stEl.textContent = L3('✓ Offline preview updated', '✓ 已按离线基准更新', '✓ Vista previa local actualizada');
+        });
+    }
+
+    function scheduleRecalc() {
+      if (_renterRecalcTimer) clearTimeout(_renterRecalcTimer);
+      _renterRecalcTimer = setTimeout(runRecalcNow, 320);
+    }
+
+    ['riAskingRentInput', 'riDepositInput', 'riLeaseMonthsInput', 'riConcessionInput', 'riPetRentInput', 'riOtherFeesInput'].forEach(function (id) {
+      var el = byId(id);
+      if (el && typeof el.addEventListener === 'function') {
+        el.addEventListener('input', scheduleRecalc);
+      }
+    });
+    qAll('.ri-util-chk', mount).forEach(function (chk) {
+      if (typeof chk.addEventListener === 'function') chk.addEventListener('change', runRecalcNow);
+    });
+    var lmChk = byId('riLastMonthChk');
+    if (lmChk && typeof lmChk.addEventListener === 'function') {
+      lmChk.addEventListener('change', runRecalcNow);
+    }
+    var recalcBtn = byId('riRecalcBtn');
+    if (recalcBtn && typeof recalcBtn.addEventListener === 'function') {
+      recalcBtn.addEventListener('click', runRecalcNow);
+    }
+  }
+
+  var _leaseState = { key: '', queued: [], pasted: '', status: '', running: false };
+
+  function _readFileAsBase64(file) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var rd = new FileReader();
+        rd.onload = function () {
+          var s = String(rd.result || '');
+          var idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        rd.onerror = function () { reject(new Error('Failed to read ' + (file && file.name))); };
+        rd.readAsDataURL(file);
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function _renderLeaseReviewResultsHtml(lr) {
+    if (!lr || typeof lr !== 'object') return '';
+    var ft = lr.financialTerms || {};
+    var flags = Array.isArray(lr.redFlags) ? lr.redFlags.slice() : [];
+    var checks = Array.isArray(lr.publicRecordCrossChecks) ? lr.publicRecordCrossChecks : [];
+    var negQs = Array.isArray(lr.negotiationQuestions) ? lr.negotiationQuestions : [];
+    var sevRank = { high: 0, medium: 1, info: 2 };
+    flags.sort(function (a, b) {
+      var ra = sevRank[String((a && a.severity) || 'info').toLowerCase()];
+      var rb = sevRank[String((b && b.severity) || 'info').toLowerCase()];
+      return (ra != null ? ra : 2) - (rb != null ? rb : 2);
+    });
+    var highCnt = flags.filter(function (x) { return String((x && x.severity) || '').toLowerCase() === 'high'; }).length;
+    var medCnt = flags.filter(function (x) { return String((x && x.severity) || '').toLowerCase() === 'medium'; }).length;
+    var lawCnt = flags.filter(function (x) { return Boolean(x && x.stateLawConflict); }).length;
+
+    var termTiles = [];
+    var addTerm = function (kEn, kZh, kEs, val, sub) {
+      if (val == null || val === '') return;
+      termTiles.push('<div class="tile"><div class="k">' + span3(kEn, kZh, kEs) + '</div><div class="v" style="font-size:16px">' + esc(val) + '</div>' + (sub ? '<div class="small">' + esc(sub) + '</div>' : '') + '</div>');
+    };
+    if (isN(ft.monthlyRent)) addTerm('Monthly Rent', '合同月租', 'Renta mensual', fUsd(ft.monthlyRent) + L3('/mo', '/月', '/mes'), isN(ft.netEffectiveRent) ? (L3('Net eff. ', '折算净租 ', 'Neta ') + fUsd(ft.netEffectiveRent) + L3('/mo', '/月', '/mes')) : (ft.concessionText ? cleanPublicText(ft.concessionText) : ''));
+    if (isN(ft.securityDeposit)) addTerm('Security Deposit', '押金金额', 'Depósito', fUsd(ft.securityDeposit), isN(ft.petDeposit) && ft.petDeposit > 0 ? (L3('+ Pet dep. ', '+ 宠物押金 ', '+ Mascota ') + fUsd(ft.petDeposit)) : '');
+    var junkBits = [];
+    if (isN(ft.petRentMonthly) && ft.petRentMonthly > 0) junkBits.push(L3('Pet ', '宠物 ', 'Mascota ') + fUsd(ft.petRentMonthly));
+    if (isN(ft.parkingFeeMonthly) && ft.parkingFeeMonthly > 0) junkBits.push(L3('Park ', '车位 ', 'Estac. ') + fUsd(ft.parkingFeeMonthly));
+    if (isN(ft.rubsUtilityFee) && ft.rubsUtilityFee > 0) junkBits.push('RUBS ' + fUsd(ft.rubsUtilityFee));
+    if (isN(ft.trashAmenityFees) && ft.trashAmenityFees > 0) junkBits.push(L3('Amenity/Trash ', '杂费 ', 'Amenidades ') + fUsd(ft.trashAmenityFees));
+    if (isN(ft.adminApplicationFee) && ft.adminApplicationFee > 0) junkBits.push(L3('Admin/App ', '申请/管理费 ', 'Admin ') + fUsd(ft.adminApplicationFee));
+    if (junkBits.length) addTerm('Add-On & Junk Fees', '附加杂费明细', 'Tarifas adicionales', junkBits.slice(0, 2).join(' · '), junkBits.slice(2).join(' · '));
+
+    var lateStr = isN(ft.lateFeeAmount) ? fUsd(ft.lateFeeAmount) : (isN(ft.lateFeePct) ? (ft.lateFeePct + '%') : null);
+    if (lateStr || isN(ft.gracePeriodDays)) {
+      addTerm('Late Fee & Grace', '滞纳金与宽限期', 'Mora y gracia', lateStr || L3('Check clause', '见条款', 'Ver cláusula'), isN(ft.gracePeriodDays) ? L3(ft.gracePeriodDays + '-day grace', ft.gracePeriodDays + ' 天宽限期', ft.gracePeriodDays + ' días gracia') : '');
+    }
+    if (isN(ft.leaseTermMonths) || isN(ft.moveOutNoticeDays) || ft.autoRenewal != null) {
+      addTerm(
+        'Term & Renewal Notice', '租期与退租通知', 'Plazo y renovación',
+        isN(ft.leaseTermMonths) ? L3(ft.leaseTermMonths + ' months', ft.leaseTermMonths + ' 个月', ft.leaseTermMonths + ' meses') : L3('See lease', '见租约', 'Ver contrato'),
+        [
+          isN(ft.moveOutNoticeDays) ? L3(ft.moveOutNoticeDays + 'd notice', '提前 ' + ft.moveOutNoticeDays + ' 天通知', ft.moveOutNoticeDays + 'd aviso') : '',
+          ft.autoRenewal === true ? L3('⚠ Auto-renewal', '⚠ 自动续约', '⚠ Auto-renovación') : ''
+        ].filter(Boolean).join(' · ')
+      );
+    }
+    if (isN(ft.rentersInsuranceMinLiability)) {
+      addTerm('Required HO-4 Liability', '要求租客险保额', 'Seguro HO-4 requerido', fUsdK(ft.rentersInsuranceMinLiability), L3('Min personal liability', '最低责任险保额', 'Responsabilidad mín.'));
+    }
+
+    var flagsHtml = flags.length
+      ? '<div class="lr-flag-list">' + flags.map(function (fl) {
+          var sev = String((fl && fl.severity) || 'info').toLowerCase();
+          var sevPill = sev === 'high' ? 'bad' : (sev === 'medium' ? 'watch' : 'info');
+          var cite = fl && fl.citation;
+          var citeDoc = cite && (cite.docName || cite.doc_name || cite.sourceDoc || 'Lease');
+          var citePg = cite && (cite.page != null ? cite.page : cite.sourcePage);
+          var citeQuote = cite && cite.quote ? cleanPublicText(cite.quote) : '';
+          return '<div class="lr-flag-card ' + esc(sev) + '">' +
+            '<div class="lr-flag-hdr">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+                '<span class="pill ' + sevPill + '">' + esc(humanRadarEnum(sev)) + '</span>' +
+                '<b>' + esc(cleanPublicText((fl && fl.title) || '')) + '</b>' +
+                (fl && fl.category ? '<span class="pill mute">' + esc(humanRadarEnum(fl.category)) + '</span>' : '') +
+              '</div>' +
+              (fl && fl.stateLawConflict ? '<span class="pill bad">⚖️ ' + span3('State-Law Conflict', '涉嫌违反州法', 'Conflicto ley estatal') + '</span>' : '') +
+            '</div>' +
+            (fl && fl.detail ? '<div class="small" style="color:var(--ink2)">' + esc(cleanPublicText(fl.detail)) + '</div>' : '') +
+            (citeQuote ? '<div class="lr-cite-quote"><b>📄 ' + esc(citeDoc) + (citePg != null ? (' · p.' + esc(citePg)) : '') + ':</b> “' + esc(citeQuote) + '”</div>' : '') +
+          '</div>';
+        }).join('') + '</div>'
+      : '<div class="ri-banner good" style="margin-top:8px">✓ ' + span3('No high- or medium-severity red-flag clauses detected in the submitted text. Always read the entire agreement carefully.', '已提交文本中未检出高危或中危霸王条款，请仍务必通读租约全文。', 'No se detectaron cláusulas críticas en el texto enviado. Lea todo el contrato.') + '</div>';
+
+    var checksHtml = checks.length
+      ? '<div class="lr-check-grid">' + checks.map(function (ck) {
+          var stRaw = String((ck && ck.status) || 'info').toLowerCase();
+          var pillCls = /conflict|flag|high|fail|missing|bad/.test(stRaw) ? 'bad' : (/watch|warn|verify|medium/.test(stRaw) ? 'watch' : (/clear|confirm|pass|ok/.test(stRaw) ? 'good' : 'info'));
+          var cTitle = cleanPublicText((ck && (ck.title || ck.topic || ck.check)) || 'Cross-check');
+          var cDetail = cleanPublicText((ck && (ck.detail || ck.note || ck.summary)) || '');
+          var cEvid = ck && ck.publicRecordEvidence ? cleanPublicText(ck.publicRecordEvidence) : '';
+          var cCite = ck && ck.citation;
+          var cCiteDoc = cCite && (cCite.docName || cCite.doc_name || 'Lease');
+          var cCitePg = cCite && cCite.page != null ? cCite.page : null;
+          var cCiteQuote = cCite && cCite.quote ? cleanPublicText(cCite.quote) : '';
+          return '<div class="lr-check-card">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px">' +
+              '<b>' + esc(cTitle) + '</b>' +
+              '<span class="pill ' + pillCls + '">' + esc(humanRadarEnum(stRaw)) + '</span>' +
+            '</div>' +
+            '<div class="small" style="color:var(--ink2)">' + esc(cDetail) + '</div>' +
+            (cEvid ? '<div class="small" style="margin-top:4px;color:var(--muted)"><b>' + span3('Public record:', '公开档案依据：', 'Registro público:') + '</b> ' + esc(cEvid) + '</div>' : '') +
+            (cCiteQuote ? '<div class="lr-cite-quote"><b>📄 ' + esc(cCiteDoc) + (cCitePg != null ? (' · p.' + esc(cCitePg)) : '') + ':</b> “' + esc(cCiteQuote) + '”</div>' : '') +
+          '</div>';
+        }).join('') + '</div>'
+      : '';
+
+    var negHtml = negQs.length
+      ? '<div class="lr-neg-box">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">' +
+            '<b style="font-size:13.5px;color:var(--ink)">✍️ ' + span3('Negotiation Questions & Addendum Requests', '签约前向房东核实问题与补充协议建议', 'Preguntas de Negociación y Solicitudes de Adenda') + '</b>' +
+            '<button type="button" id="lrCopyNegBtn" class="copybtn pri-btn">' + span3('Copy Checklist', '一键复制清单', 'Copiar lista') + '</button>' +
+          '</div>' +
+          '<ul style="margin:0;padding-left:18px;font-size:12.5px;line-height:1.5;color:var(--ink2)">' +
+            negQs.map(function (q) { return '<li style="margin-bottom:3px">' + esc(cleanPublicText(q)) + '</li>'; }).join('') +
+          '</ul>' +
+        '</div>'
+      : '';
+
+    var overallRatingRaw = lr.overallRiskRating ? String(lr.overallRiskRating).trim() : '';
+    var overallRating = overallRatingRaw.toLowerCase();
+    var overallPillCls = /critical|high/.test(overallRating) ? 'bad' : (/moderate|medium|watch/.test(overallRating) ? 'watch' : 'good');
+    return (
+      '<div class="ri-banner ' + (highCnt > 0 ? 'bad' : (medCnt > 0 ? 'watch' : 'good')) + '" style="margin-top:12px">' +
+        '<b>📋 ' + esc(cleanPublicText(lr.headline || L3('Lease Agreement Audit Complete', 'AI 租约条款审查完成', 'Auditoría de Contrato Completa'))) + '</b> ' +
+        (overallRatingRaw ? '<span class="pill ' + overallPillCls + '" style="margin-left:6px">' + span3('Overall: ', '综合评级：', 'General: ') + esc(humanRadarEnum(overallRatingRaw)) + '</span> ' : '') +
+        '<span class="pill bad" style="margin-left:4px">' + esc(highCnt + ' ' + L3('High', '高危', 'Alta')) + '</span> ' +
+        '<span class="pill watch">' + esc(medCnt + ' ' + L3('Medium', '中危', 'Media')) + '</span> ' +
+        (lawCnt > 0 ? '<span class="pill bad">⚖️ ' + esc(lawCnt + ' ' + L3('State-Law', '州法冲突', 'Ley estatal')) + '</span> ' : '') +
+        (isN(lr.piiRedactedCount) ? '<span class="pill good">🔒 ' + esc(lr.piiRedactedCount + ' ' + L3('PII redacted', '项隐私已脱敏', 'PII redactados')) + '</span>' : '') +
+      '</div>' +
+      (termTiles.length ? '<div class="sub" style="margin-top:10px">' + span3('Extracted Financial & Notice Terms', '提取的核心财务与通知条款', 'Términos Financieros y de Aviso') + '</div><div class="tiles" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">' + termTiles.join('') + '</div>' : '') +
+      '<div class="sub" style="margin-top:12px">' + span3('Red-Flag Clauses & Citations', '风险条款预警与原文页码引用', 'Cláusulas de Alerta y Citas') + '</div>' +
+      flagsHtml +
+      (checksHtml ? '<div class="sub" style="margin-top:12px">' + span3('Public-Record Cross-Checks (Lease vs. Official Property Data)', '公开档案交叉核验（租约声明 vs 官方产权/限租/违章档案）', 'Cruces con Registros Públicos') + '</div>' + checksHtml : '') +
+      negHtml +
+      '<div class="small" style="margin-top:8px">' + esc(cleanPublicText(lr.disclaimer || L3('Informational lease analysis only — NOT legal advice. Consult a licensed tenant attorney for legal review.', '仅供参考与条款提示，绝不构成法律意见。如需法律审查请咨询当地执业租务律师。', 'Análisis meramente informativo — NO constituye asesoría legal.'))) + '</div>'
+    );
+  }
+
+  function renderLeaseReviewPanel() {
+    var mount = byId('leaseReviewPanel');
+    if (!mount) return;
+    var rep = getRep() || {};
+    var slug = String((rep.meta && rep.meta.slug) || '');
+    if (_leaseState.key !== slug) {
+      _leaseState.key = slug;
+      _leaseState.queued = [];
+      _leaseState.pasted = '';
+      _leaseState.status = '';
+      _leaseState.running = false;
+    }
+    if (!rep.leaseReview) {
+      var modLr = mod(rep, 'leaseReview');
+      if (modLr && typeof modLr === 'object' && (Array.isArray(modLr.redFlags) || modLr.financialTerms)) {
+        rep.leaseReview = modLr;
+      }
+    }
+    if (!rep.leaseReview && slug) {
+      try {
+        var cachedLr = typeof localStorage !== 'undefined' ? localStorage.getItem('openestate:lease:' + slug) : null;
+        if (cachedLr) rep.leaseReview = JSON.parse(cachedLr);
+      } catch (e) {}
+    }
+
+    mount.innerHTML =
+      '<div class="eyebrow">' + span3('AI Lease Agreement Review Studio', 'AI 租约协议智能审查工作台', 'Estudio de Revisión IA de Contrato de Alquiler') + '</div>' +
+      '<div class="stitle">' +
+        '<h2>' + span3('Audit Red-Flag Clauses, Statutory Caps & Public-Record Conflicts', '一键审查霸王条款、押金上限与公开档案冲突', 'Audite Cláusulas Abusivas, Topes Legales y Registros Públicos') + '</h2>' +
+      '</div>' +
+      '<div class="ri-banner info" style="margin:6px 0 10px">🔒 ' +
+        span3(
+          'Privacy first: Lease files are reviewed privately and discarded immediately. Names, SSNs, phones, emails & bank numbers are redacted automatically.',
+          '隐私保护：上传的租约文件仅作即时私密审阅并立即销毁；姓名、SSN、电话、邮箱与银行账号自动脱敏。',
+          'Privacidad primero: los archivos se revisan en privado y se descartan de inmediato; los datos personales se redactan automáticamente.'
+        ) +
+      '</div>' +
+      '<div class="studio-grid">' +
+        '<div class="studio-subcard">' +
+          '<h3>' + span3('Upload Lease PDF or .TXT', '上传租约 PDF 或 .TXT 文件', 'Subir Contrato PDF o .TXT') + '</h3>' +
+          '<div id="lrDropzone" class="lr-dropzone">' +
+            '<input id="lrFileInput" type="file" accept=".pdf,.txt,application/pdf,text/plain" multiple style="display:none">' +
+            '<div style="font-weight:800;font-size:13.5px;color:var(--ink)">📄 ' + span3('Drop Lease PDF / .TXT here or click to browse', '拖拽租约 PDF / .TXT 到此处或点击选择文件', 'Arrastre PDF / .TXT aquí o haga clic') + '</div>' +
+            '<div class="small" style="margin-top:4px">' + span3('Up to 4 files · Exact page & quote citations', '最多 4 个文件 · 精确标注出处页码与原文引用', 'Hasta 4 archivos · Citas exactas con página') + '</div>' +
+          '</div>' +
+          '<div id="lrFileList" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>' +
+        '</div>' +
+        '<div class="studio-subcard">' +
+          '<h3>' + span3('Or Paste Lease Text Directly', '或直接粘贴租约条款文本', 'O Pegar Texto del Contrato') + '</h3>' +
+          '<textarea id="lrTextarea" class="lr-textarea" placeholder="' + esc(L3('Paste lease clauses here (e.g., rent, security deposit, late fee, auto-renewal, AB 1482 exemption, entry notice)…', '在此粘贴租约条款文本（如月租、押金、滞纳金、自动续约、限租豁免声明、入户通知等）…', 'Pegue aquí las cláusulas del contrato (renta, depósito, mora, renovación automática, avisos)…')) + '">' + esc(_leaseState.pasted) + '</textarea>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ri-actions" style="margin-top:10px">' +
+        '<button type="button" id="lrRunBtn" class="copybtn pri-btn">' + span3('Analyze Lease Agreement', '开始 AI 租约审查', 'Analizar Contrato') + '</button>' +
+        '<span id="lrStatus" class="small">' + esc(_leaseState.status || '') + '</span>' +
+      '</div>' +
+      '<div id="lrResults">' + (rep.leaseReview ? _renderLeaseReviewResultsHtml(rep.leaseReview) : '') + '</div>';
+
+    var dz = byId('lrDropzone');
+    var fi = byId('lrFileInput');
+    var flEl = byId('lrFileList');
+    var ta = byId('lrTextarea');
+    var runBtn = byId('lrRunBtn');
+    var stEl = byId('lrStatus');
+    var resEl = byId('lrResults');
+
+    function syncLeaseFileChips() {
+      if (!flEl) return;
+      flEl.innerHTML = _leaseState.queued.map(function (q, i) {
+        return '<span class="upfile">' + esc(q.name) + ' <span class="small">(' + esc(q.label) + ')</span><button type="button" data-lr-rm="' + i + '">×</button></span>';
+      }).join('');
+      qAll('button[data-lr-rm]', flEl).forEach(function (b) {
+        b.addEventListener('click', function (ev) {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          var idx = parseInt(b.getAttribute('data-lr-rm'), 10);
+          if (!isNaN(idx)) _leaseState.queued.splice(idx, 1);
+          syncLeaseFileChips();
+        });
+      });
+    }
+
+    function bindCopyNegButton() {
+      var copyBtn = byId('lrCopyNegBtn');
+      var curLr = rep && rep.leaseReview;
+      if (copyBtn && curLr && Array.isArray(curLr.negotiationQuestions) && curLr.negotiationQuestions.length) {
+        copyBtn.addEventListener('click', function () {
+          var txt = curLr.negotiationQuestions.map(function (q, i) { return (i + 1) + '. ' + q; }).join('\n');
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(txt).catch(function () {});
+          }
+          copyBtn.textContent = L3('Copied ✓', '已复制 ✓', 'Copiado ✓');
+          setTimeout(function () {
+            copyBtn.textContent = L3('Copy Checklist', '一键复制清单', 'Copiar lista');
+          }, 1600);
+        });
+      }
+    }
+
+    async function queueLeaseFiles(fileList) {
+      var picked = Array.prototype.slice.call(fileList || []).slice(0, 4);
+      for (var i = 0; i < picked.length; i++) {
+        var file = picked[i];
+        if (stEl) stEl.textContent = L3('Reading ', '正在读取 ', 'Leyendo ') + file.name + '…';
+        if (/\.pdf$/i.test(file.name)) {
+          var extracted = '';
+          if (typeof window.extractPdfInBrowser === 'function') {
+            try { extracted = await window.extractPdfInBrowser(file); } catch (e) {}
+          }
+          if (extracted && extracted.length >= 40) {
+            _leaseState.queued.push({ name: file.name, text: extracted, label: (Math.round(extracted.length / 1000) || 1) + 'k chars' });
+          } else {
+            var b64 = await _readFileAsBase64(file);
+            _leaseState.queued.push({ name: file.name, base64: b64, label: Math.max(1, Math.round((file.size || 0) / 1024)) + ' KB PDF' });
+          }
+        } else {
+          var txt = await file.text();
+          _leaseState.queued.push({ name: file.name, text: txt, label: (Math.round(txt.length / 1000) || 1) + 'k chars' });
+        }
+      }
+      _leaseState.status = _leaseState.queued.length ? L3(_leaseState.queued.length + ' lease file(s) ready.', '已添加 ' + _leaseState.queued.length + ' 份租约文件。', _leaseState.queued.length + ' archivo(s) listos.') : '';
+      if (stEl) stEl.textContent = _leaseState.status;
+      syncLeaseFileChips();
+    }
+
+    if (!rep.leaseReview && slug && _leaseState.fetchedSlug !== slug && typeof fetch === 'function' && (typeof location === 'undefined' || location.protocol !== 'file:')) {
+      _leaseState.fetchedSlug = slug;
+      fetch('/api/lease-review?slug=' + encodeURIComponent(slug), {
+        headers: { 'X-OpenEstate-Client-Id': _getClientIdSafe() }
+      })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          var savedLr = j && (j.leaseReview || j.data);
+          if (savedLr && typeof savedLr === 'object' && (Array.isArray(savedLr.redFlags) || savedLr.financialTerms)) {
+            var curR = getRep();
+            if (curR && typeof curR === 'object') curR.leaseReview = savedLr;
+            var elR = byId('lrResults');
+            if (elR) elR.innerHTML = _renderLeaseReviewResultsHtml(savedLr);
+            bindCopyNegButton();
+            renderRoleFocusBrief();
+            renderQuestionCards();
+          }
+        })
+        .catch(function () {});
+    }
+
+    syncLeaseFileChips();
+    bindCopyNegButton();
+
+    if (ta && typeof ta.addEventListener === 'function') {
+      ta.addEventListener('input', function () { _leaseState.pasted = ta.value; });
+    }
+    if (dz && fi && typeof dz.addEventListener === 'function') {
+      dz.addEventListener('click', function () { fi.click(); });
+      dz.addEventListener('dragover', function (e) { if (e && e.preventDefault) e.preventDefault(); if (dz.classList) dz.classList.add('drag'); });
+      dz.addEventListener('dragleave', function () { if (dz.classList) dz.classList.remove('drag'); });
+      dz.addEventListener('drop', function (e) {
+        if (e && e.preventDefault) e.preventDefault();
+        if (dz.classList) dz.classList.remove('drag');
+        if (e && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          queueLeaseFiles(e.dataTransfer.files);
+        }
+      });
+      fi.addEventListener('change', function () {
+        if (fi.files && fi.files.length) queueLeaseFiles(fi.files);
+        fi.value = '';
+      });
+    }
+
+    if (runBtn && typeof runBtn.addEventListener === 'function') {
+      runBtn.addEventListener('click', async function () {
+        var pasted = ta ? String(ta.value || '').trim() : '';
+        _leaseState.pasted = pasted;
+        var docs = _leaseState.queued.map(function (d) { return { name: d.name, text: d.text, base64: d.base64 }; });
+        if (pasted) docs.push({ name: 'Pasted-Lease-Agreement.txt', text: pasted });
+        if (!docs.length) {
+          if (stEl) stEl.textContent = L3('Upload a lease PDF/.txt or paste lease text first.', '请先上传租约文件或粘贴租约条款文本。', 'Suba un contrato o pegue el texto primero.');
+          return;
+        }
+        runBtn.disabled = true;
+        if (stEl) stEl.textContent = L3('Redacting PII & auditing clauses against state law and public records…', '正在自动脱敏隐私并对照州法与公开档案审查租约条款…', 'Redactando PII y auditando cláusulas…');
+        try {
+          var curRep = getRep() || {};
+          var geo = curRep.geo || {};
+          var askN = _renterState.askingRent ? parseFloat(_renterState.askingRent) : NaN;
+          var payload = {
+            slug: (curRep.meta && curRep.meta.slug) || undefined,
+            documents: docs,
+            state: geo.state || undefined,
+            city: geo.city || undefined,
+            askingRent: isFinite(askN) && askN > 0 ? askN : undefined
+          };
+          var resp = await fetch('/api/lease-review', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-OpenEstate-Client-Id': _getClientIdSafe() },
+            body: JSON.stringify(payload)
+          });
+          var j = await resp.json().catch(function () { return {}; });
+          var pw = window.OpenEstatePaywall;
+          if (resp.status === 402 && pw && typeof pw.handle402 === 'function') {
+            pw.handle402(j);
+            if (stEl) stEl.textContent = j.error || '';
+            return;
+          }
+          if (!resp.ok || j.ok === false) {
+            throw new Error(j.error || ('Lease review failed (' + resp.status + ')'));
+          }
+          var lrData = j.data || j.leaseReview || j;
+          curRep.leaseReview = lrData;
+          if (curRep.meta && curRep.meta.slug && typeof localStorage !== 'undefined') {
+            try { localStorage.setItem('openestate:lease:' + curRep.meta.slug, JSON.stringify(lrData)); } catch (e2) {}
+          }
+          if (resEl) resEl.innerHTML = _renderLeaseReviewResultsHtml(lrData);
+          bindCopyNegButton();
+          _leaseState.status = L3('✓ Lease audit complete.', '✓ 租约条款审查完成。', '✓ Auditoría de contrato completa.');
+          if (stEl) stEl.textContent = _leaseState.status;
+          renderRoleFocusBrief();
+          renderQuestionCards();
+        } catch (err) {
+          if (stEl) stEl.textContent = L3('Error: ', '出错：', 'Error: ') + (err && err.message ? err.message : String(err));
+        } finally {
+          runBtn.disabled = false;
+        }
+      });
+    }
   }
 
   /* ------------------------------------------------------------------ 6. Global Keyboard Shortcuts, Language Refresh & Boot */
@@ -7289,6 +9048,8 @@
     syncFengShuiLanguageVisibility();
     renderInsuranceQuoteStudio();
     renderRentResearchPanel();
+    renderRenterIntelPanel();
+    renderLeaseReviewPanel();
     renderTitleLegalRadarPanel();
     renderBuyerLivingIntelPanel();
     renderSellerStrategyStudio();
@@ -7296,6 +9057,10 @@
     applyRoleHiddenSections();
     renderRoleSwitchers();
     renderVerdictHero();
+    renderClimateNaturalHazardChecks();
+    if (window.OpenEstateWaterOrigin && typeof window.OpenEstateWaterOrigin.mount === 'function') {
+      try { window.OpenEstateWaterOrigin.mount(); } catch (e) {}
+    }
     renderHeroMediaHub();
     renderRoleFocusBrief();
     renderChapterBar();
@@ -7328,14 +9093,20 @@
     }
     var potDrawer = byId('qDrawerPotential');
     var h3 = byId('house3d');
-    var sol = byId('solar');
     var hs = byId('house');
     if (potDrawer && hs && hs.parentNode === potDrawer && typeof potDrawer.insertBefore === 'function') {
       if (h3 && h3.parentNode === potDrawer) {
         try { potDrawer.insertBefore(h3, hs); } catch (e) {}
       }
-      if (sol && sol.parentNode === potDrawer) {
-        try { potDrawer.insertBefore(sol, hs); } catch (e) {}
+    }
+    var livDrawer = byId('qDrawerLiving');
+    var sol = byId('solar');
+    var bli = byId('buyerLivingIntelPanel');
+    if (livDrawer && sol && typeof livDrawer.insertBefore === 'function') {
+      if (bli && bli.parentNode === livDrawer) {
+        try { livDrawer.insertBefore(sol, bli); } catch (e) {}
+      } else if (sol.parentNode !== livDrawer) {
+        try { livDrawer.appendChild(sol); } catch (e) {}
       }
     }
   }
@@ -7407,11 +9178,16 @@
     closeWalkthrough: closeWalkthroughModal,
     openLightbox: openPhotoLightbox,
     renderVerdictHero: renderVerdictHero,
+    renderClimateNaturalHazardChecks: renderClimateNaturalHazardChecks,
+    extractNaturalHazardChecks: extractNaturalHazardChecks,
     renderQuestionCards: renderQuestionCards,
     renderBenchmarkStrips: renderBenchmarkStrips,
     renderWalkthroughBanner: renderWalkthroughOverviewBanner,
     renderInsuranceStudio: renderInsuranceQuoteStudio,
     renderRentResearchPanel: renderRentResearchPanel,
+    renderRenterIntelPanel: renderRenterIntelPanel,
+    renderLeaseReviewPanel: renderLeaseReviewPanel,
+    getRenterIntelData: getRenterIntelData,
     renderTitleLegalRadarPanel: renderTitleLegalRadarPanel,
     renderBuyerLivingIntelPanel: renderBuyerLivingIntelPanel,
     renderSellerStrategyStudio: renderSellerStrategyStudio,

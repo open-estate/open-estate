@@ -282,6 +282,10 @@ fn lidar_geo_cols(lat: f64, lon: f64, half_m: f64) -> GeoIndexColumns {
     }
 }
 
+/// Maximum compressed LiDAR patch size stored inline in `shared_blobs.inline_bytes` so
+/// stateless multi-node replicas sharing a database can read cached patches without a shared PVC.
+const MAX_INLINE_LIDAR_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
 /// Stores a decoded LiDAR window in content-addressed blob storage (`shared_blobs`), indexes
 /// its spatial metadata in `shared_data_records` (`imagery_lidar_tile`), and maintains the
 /// local disk cache under `data_dir/lidar/patches/` when `budget > 0`. Returns `content_hash`.
@@ -305,9 +309,16 @@ pub async fn write_and_index(
     }
 
     let geo = lidar_geo_cols(lat, lon, patch.half_m);
+    // Keep typical LiDAR windows (<= 16 MiB gzipped) inline in `shared_blobs` so stateless
+    // multi-node replicas without a shared filesystem can reuse them directly from the DB.
+    let blob_data_dir = if gz.len() <= MAX_INLINE_LIDAR_BLOB_BYTES {
+        None
+    } else {
+        data_dir
+    };
     let blob = put_shared_blob(
         db,
-        data_dir,
+        blob_data_dir,
         &PutSharedBlobInput {
             dataset_id: dataset_ids::IMAGERY_LIDAR_TILE.to_string(),
             media_type: LIDAR_BLOB_MEDIA_TYPE.to_string(),

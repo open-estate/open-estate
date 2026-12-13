@@ -22,8 +22,11 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
   <title>{{ page_title }}</title>
   {{ favicon_tags | safe }}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
   <style>
     :root,html[data-theme="light"]{
@@ -74,7 +77,14 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
       --sub-shadow:0 12px 30px -16px rgba(0,0,0,.62);
     }
     *{box-sizing:border-box}
-    body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,sans-serif}
+    html{scrollbar-gutter:stable}
+    body{margin:0;background:var(--bg);color:var(--ink);font:0.9375rem/1.55 Inter,system-ui,-apple-system,sans-serif}
+    h1,h2,h3,.card-title{text-wrap:balance}
+    p,li,.sub,.card-sub{text-wrap:pretty}
+    .visually-hidden:where(:not(:focus-within,:active)){position:absolute !important;clip-path:inset(50%) !important;overflow:hidden !important;width:1px !important;height:1px !important;margin:-1px !important;padding:0 !important;border:0 !important;white-space:nowrap !important}
+    .skip-link{position:fixed;top:8px;left:8px;z-index:10000;padding:10px 16px;border-radius:8px;background:var(--brand-solid);color:#fff;font-weight:700;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+    :where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+    search{display:block}
     .wrap{max-width:1060px;margin:0 auto;padding:22px 20px 64px}
     .topbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px;flex-wrap:wrap}
     .logo{display:inline-flex;align-items:center;gap:10px;font-weight:800;font-size:21px;color:var(--ink);text-decoration:none}
@@ -100,9 +110,11 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
     @media(max-width:760px){.row3{grid-template-columns:1fr 1fr}}
     @media(max-width:640px){.row2,.row3{grid-template-columns:1fr}.wrap{padding:16px 14px 48px}h1{font-size:23px}}
     .lbl{display:block;font-size:12.5px;font-weight:700;color:var(--ink2);margin-bottom:5px}
-    .tinput,.nlarea,.stsel{width:100%;border:1px solid var(--card-border);border-radius:10px;padding:9px 12px;font:14px Inter,system-ui,sans-serif;outline:none;background:var(--surface-ctrl);color:var(--ink)}
+    .tinput,.nlarea,.stsel{width:100%;border:1px solid var(--card-border);border-radius:10px;padding:9px 12px;font:14px Inter,system-ui,sans-serif;background:var(--surface-ctrl);color:var(--ink)}
     .nlarea{resize:vertical;min-height:74px;line-height:1.45}
-    .tinput:focus,.nlarea:focus,.stsel:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(20,184,166,.16)}
+    .tinput:focus-visible,.nlarea:focus-visible,.stsel:focus-visible{border-color:var(--brand);outline:2px solid var(--brand);outline-offset:2px;box-shadow:0 0 0 3px rgba(20,184,166,.16)}
+    :is(.tinput,.nlarea,.stsel):user-invalid{border-color:var(--err-fg);background:var(--err-bg)}
+    :is(.tinput,.nlarea,.stsel):user-valid{border-color:var(--ok-fg)}
     .chkrow{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 4px;font-size:13.5px;color:var(--ink2)}
     .chkrow label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
     .chkrow input{accent-color:var(--brand)}
@@ -155,27 +167,39 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
     .inline-form .tinput{flex:1 1 260px}
     footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--subtle)}
     footer a:hover{color:var(--brand-ink) !important}
+    .footer-ai-disclaimer{flex:1 0 100%;font-size:11.5px;line-height:1.45;color:var(--subtle);opacity:.92;margin-top:2px}
+    @media (prefers-reduced-motion: reduce){
+      .navlink,.hcard{transition:none}
+    }
+    @media (forced-colors: active){
+      .skip-link{background:Canvas;color:LinkText;border:2px solid ButtonText}
+      .card,.subcard,.bcard,.hcard,.banner{border:1px solid CanvasText}
+      .navlink.on,.btnpri,.langsw button.on{border:2px solid Highlight}
+      :where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid Highlight;outline-offset:2px}
+    }
   </style>
 </head>
 <body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
   <div class="wrap">
-    <div class="topbar">
+    <header class="topbar">
       <a class="logo" href="/">{{ logo_mark | safe }}<span>{{ brand_wordmark | safe }}</span></a>
-      <div class="navwrap">
+      <nav class="navwrap" aria-label="Primary">
         <a class="navlink" href="/" id="navSearch">{{ nav_search }}</a>
         <a class="navlink" href="/shop" id="navShop">{{ nav_shop }}</a>
         <a class="navlink" href="/?tab=alerts" id="navHomeAlerts">{{ nav_alerts_tab }}</a>
         <a class="navlink" href="/assistant" id="navAssistant">{{ nav_assistant }}</a>
         <a class="navlink" href="/deal-room" id="navDealRoom">{{ nav_deal_room }}</a>
-        <a class="navlink on" href="/alerts" id="navManageAlerts">{{ nav_manage_alerts }}</a>
-        <div class="langsw" id="langSwitch" title="Switch language (English / 简体中文 / Español)">
+        <a class="navlink on" href="/alerts" id="navManageAlerts" aria-current="page">{{ nav_manage_alerts }}</a>
+        <div class="langsw" id="langSwitch" role="group" aria-label="Language" title="Switch language (English / 简体中文 / Español)">
           <button type="button" data-lang="en" class="{% if not is_zh and not is_es %}on{% endif %}">EN</button>
           <button type="button" data-lang="zh-CN" class="{% if is_zh %}on{% endif %}">中文</button>
           <button type="button" data-lang="es" class="{% if is_es %}on{% endif %}">ES</button>
         </div>
-      </div>
-    </div>
+      </nav>
+    </header>
 
+    <main id="main-content" tabindex="-1">
     <div class="hero">
       <div>
         <h1 id="pageTitle">{{ hero_title }}</h1>
@@ -200,11 +224,14 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
       <div class="card" id="findAlertsCard">
         <h2 class="card-title" id="findCardTitle">{{ find_title }}</h2>
         <p class="card-sub" id="findCardSub">{{ find_sub }}</p>
-        <form id="manageLinkForm" class="inline-form">
-          <input id="manageLinkEmail" class="tinput" type="email" placeholder="buyer@example.com" required>
-          <button type="submit" id="manageLinkBtn" class="btnpri">{{ find_btn }}</button>
-        </form>
-        <div id="manageLinkMsg" class="statusmsg" style="margin-top:9px"></div>
+        <search aria-label="Find saved alerts">
+          <form id="manageLinkForm" class="inline-form" aria-labelledby="findCardTitle">
+            <label class="visually-hidden" for="manageLinkEmail">Email address</label>
+            <input id="manageLinkEmail" class="tinput" type="email" autocomplete="email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="buyer@example.com" required>
+            <button type="submit" id="manageLinkBtn" class="btnpri">{{ find_btn }}</button>
+          </form>
+        </search>
+        <div id="manageLinkMsg" class="statusmsg" role="status" aria-live="polite" style="margin-top:9px"></div>
       </div>
 
       <div class="card" id="browserSavedCard">
@@ -221,19 +248,19 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
       <div class="card" id="quickCreateCard">
         <h2 class="card-title" id="quickCreateTitle">{{ create_title }}</h2>
         <p class="card-sub" id="quickCreateSub">{{ create_sub }}</p>
-        <form id="quickAlertForm">
+        <form id="quickAlertForm" aria-labelledby="quickCreateTitle">
           <div class="row3">
             <div>
               <label class="lbl" for="qcEmail" id="qcEmailLbl">{{ lbl_email }}</label>
-              <input id="qcEmail" class="tinput" type="email" placeholder="buyer@example.com" required>
+              <input id="qcEmail" class="tinput" type="email" autocomplete="email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="buyer@example.com" required>
             </div>
             <div>
               <label class="lbl" for="qcName" id="qcNameLbl">{{ lbl_nickname }}</label>
-              <input id="qcName" class="tinput" type="text" placeholder="e.g. Primary Home Search" maxlength="100">
+              <input id="qcName" class="tinput" type="text" enterkeyhint="next" placeholder="e.g. Primary Home Search" maxlength="100">
             </div>
             <div>
               <label class="lbl" for="qcZips" id="qcZipsLbl">{{ lbl_zips }}</label>
-              <input id="qcZips" class="tinput" type="text" placeholder="5-digit US ZIP(s), comma-separated" required>
+              <input id="qcZips" class="tinput" type="text" autocomplete="postal-code" inputmode="numeric" enterkeyhint="next" placeholder="5-digit US ZIP(s), comma-separated" required>
             </div>
           </div>
           <div style="margin-bottom:10px">
@@ -250,17 +277,18 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
               </select>
             </div>
             <div class="chkrow" style="align-self:end;margin:0;padding-bottom:6px">
-              <label><input type="checkbox" id="qcNew" checked> <span id="qcNewLbl">{{ lbl_notify_new }}</span></label>
-              <label><input type="checkbox" id="qcSold"> <span id="qcSoldLbl">{{ lbl_notify_sold }}</span></label>
+              <label for="qcNew"><input type="checkbox" id="qcNew" checked> <span id="qcNewLbl">{{ lbl_notify_new }}</span></label>
+              <label for="qcSold"><input type="checkbox" id="qcSold"> <span id="qcSoldLbl">{{ lbl_notify_sold }}</span></label>
             </div>
           </div>
           <div class="barfoot">
-            <div id="qcStatusMsg" class="statusmsg"></div>
+            <div id="qcStatusMsg" class="statusmsg" role="status" aria-live="polite"></div>
             <button type="submit" id="qcSubmitBtn" class="btnpri">{{ btn_subscribe }}</button>
           </div>
         </form>
       </div>
     </div>
+    </main>
 
     <footer>
       <div><b>{{ brand_name }}</b> · {{ brand_domain }}</div>
@@ -269,6 +297,7 @@ const ALERTS_MANAGER_TEMPLATE: &str = r###"<!doctype html>
         <a href="/deal-room" id="footDealRoom" style="color:var(--subtle);text-decoration:none;font-weight:600">{{ nav_deal_room }}</a>
         <a href="/alerts" id="footManageAlerts" style="color:var(--subtle);text-decoration:none;font-weight:600">{{ nav_manage_alerts }}</a>
       </div>
+      <div class="footer-ai-disclaimer" id="footerAiDisclaimer">{{ footer_ai_disclaimer }}</div>
     </footer>
   </div>
 
@@ -433,24 +462,29 @@ const ALERTS_CLIENT_JS: &str = r###"
     setTxt('navSearch', L('Search', '首页搜索', 'Buscar'));
     setTxt('navShop', L('Shop', '条件选房', 'Comprar'));
     setTxt('navHomeAlerts', L('Alerts', '邮编订阅', 'Alertas'));
-    const assistBrandLabel = BRAND_NAME + ' AI';
+    const assistBrandLabel = (BOOT.brandAiName && String(BOOT.brandAiName).trim()) || BRAND_NAME;
     setTxt('navAssistant', assistBrandLabel);
     setTxt('navDealRoom', L('Deal Room', '比房对比室', 'Deal Room'));
     setTxt('alertsSmtpDisabledTitle', L(
-      'Outbound SMTP & background email monitoring are currently disabled by default',
+      'Automatic email alerts & background inbox monitoring are currently off by default',
       '自动邮件发送与后台邮箱监控当前默认已停用',
-      'El envío SMTP y el monitoreo automático por correo están desactivados por defecto'
+      'Las alertas automáticas y el monitoreo por correo están desactivados por defecto'
     ));
     setTxt('alertsSmtpDisabledBody', L(
-      'Use ' + assistBrandLabel + ' to draft prefilled mailto: disclosure/inspection requests from your mail app and run one-time private document analysis (original files discarded immediately).',
-      '请使用“' + assistBrandLabel + '”通过 mailto: 一键生成索取披露/验房邮件，并在收到后进行一次性私密文档解析（原始文件立即销毁）。',
-      'Use ' + assistBrandLabel + ' para redactar solicitudes vía mailto: desde su correo y realizar el análisis privado único (los archivos originales se descartan de inmediato).'
+      'Use ' + assistBrandLabel + ' to draft prefilled disclosure and inspection request emails directly in your mail app and run one-time private document analysis (original files discarded immediately).',
+      '请使用“' + assistBrandLabel + '”在您的邮件应用中一键生成索取披露/验房邮件，并在收到后进行一次性私密文档解析（原始文件立即销毁）。',
+      'Use ' + assistBrandLabel + ' para redactar solicitudes prellenadas directamente en su aplicación de correo y realizar el análisis privado único (los archivos originales se descartan de inmediato).'
     ));
     setTxt('alertsGoAssistantLink', L('Open ' + assistBrandLabel + ' →', '打开 ' + assistBrandLabel + ' →', 'Abrir ' + assistBrandLabel + ' →'));
     setTxt('navManageAlerts', L('Manage Alerts', '管理订阅', 'Mis Alertas'));
     setTxt('footSearch', L('Search', '首页搜索', 'Buscar'));
     setTxt('footDealRoom', L('Deal Room', '比房对比室', 'Deal Room'));
     setTxt('footManageAlerts', L('Manage Alerts', '管理订阅', 'Mis Alertas'));
+    setTxt('footerAiDisclaimer', L(
+      'AI-generated insights and public-record summaries are for informational purposes only and may contain errors. Not legal, financial, tax, or real estate advice — always verify critical details independently.',
+      'AI 生成的分析与公开记录摘要仅供参考，可能存在误差，不构成法律、财务、税务或房产经纪建议。请务必独立核实重要信息。',
+      'Los análisis generados por IA y resúmenes de registros públicos son solo informativos y pueden contener errores. No constituyen asesoría legal, financiera, fiscal ni inmobiliaria; verifica siempre los datos clave.'
+    ));
     setTxt('pageTitle', hasAuthToken
       ? L('Manage Your Home Alerts', '管理您的房源订阅提醒', 'Administre sus alertas de vivienda')
       : L('Home Alert Preferences', '房源订阅管理中心', 'Centro de alertas guardadas'));
@@ -548,7 +582,7 @@ const ALERTS_CLIENT_JS: &str = r###"
   function renderCompactHomeCards(matches) {
     if (!Array.isArray(matches) || !matches.length) {
       return '<div class="banner banner-warn" style="margin-top:8px">' +
-        '<span>' + escH(L('No active/matching listings in our synced ZIP cache right now — we will notify you as soon as matching homes appear.', '当前缓存房源中暂未匹配到完全符合条件的房源 — 一旦有新上市或降价房源匹配，系统将立即通知您。', 'No hay viviendas coincidentes en caché en este momento — le avisaremos en cuanto aparezcan.')) + '</span>' +
+        '<span>' + escH(L('No active matching listings found in your target ZIPs right now — we will notify you as soon as matching homes appear.', '当前暂未匹配到完全符合条件的房源 — 一旦有新上市或降价房源匹配，系统将立即通知您。', 'No hay viviendas coincidentes disponibles en este momento — le avisaremos en cuanto aparezcan.')) + '</span>' +
         '<a class="btnsec" href="/shop">' + escH(L('Browse Homes →', '前往条件选房 →', 'Explorar casas →')) + '</a>' +
       '</div>';
     }
@@ -564,8 +598,8 @@ const ALERTS_CLIENT_JS: &str = r###"
           : T('home.badgeSale', null, L('FOR SALE', '在售', 'EN VENTA'));
       const photo = safeHttpUrl(m.photoUrl);
       const photoHtml = photo
-        ? '<img src="' + escH(photo) + '" alt="' + escH(m.address || '') + '" loading="lazy">'
-        : '<svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9 20v-6h6v6"/></svg>';
+        ? '<img src="' + escH(photo) + '" alt="' + escH(m.address || '') + '" loading="lazy" decoding="async">'
+        : '<svg aria-hidden="true" width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9 20v-6h6v6"/></svg>';
       const priceVal = m.price || m.listPrice || m.soldPrice || m.estimatedValue || m.estValue;
       const priceStr = fmtCurrency(priceVal) || T('home.viewEstimate', null, L('View Price', '查看价格', 'Ver precio'));
       const oldVal = Number(m.oldPrice || m.previousPrice);
@@ -669,16 +703,16 @@ const ALERTS_CLIENT_JS: &str = r###"
         '<form class="sub-edit-form" data-sub-id="' + escH(id) + '">' +
           '<div class="row3">' +
             '<div>' +
-              '<label class="lbl">' + escH(L('Alert nickname', '订阅名称 / 备注', 'Nombre de alerta')) + '</label>' +
-              '<input name="name" class="tinput" type="text" maxlength="100" value="' + escH(nameStr) + '" placeholder="' + escH(L('e.g. Primary Search', '例如：重点关注学区房', 'ej. Búsqueda principal')) + '">' +
+              '<label class="lbl" for="sub-name-' + escH(id) + '">' + escH(L('Alert nickname', '订阅名称 / 备注', 'Nombre de alerta')) + '</label>' +
+              '<input id="sub-name-' + escH(id) + '" name="name" class="tinput" type="text" maxlength="100" enterkeyhint="next" value="' + escH(nameStr) + '" placeholder="' + escH(L('e.g. Primary Search', '例如：重点关注学区房', 'ej. Búsqueda principal')) + '">' +
             '</div>' +
             '<div>' +
-              '<label class="lbl">' + escH(T('home.alertsZips', null, L('Target ZIP(s)', '目标邮编', 'Códigos ZIP'))) + '</label>' +
-              '<input name="zips" class="tinput" type="text" value="' + escH(zipsStr) + '" required>' +
+              '<label class="lbl" for="sub-zips-' + escH(id) + '">' + escH(T('home.alertsZips', null, L('Target ZIP(s)', '目标邮编', 'Códigos ZIP'))) + '</label>' +
+              '<input id="sub-zips-' + escH(id) + '" name="zips" class="tinput" type="text" autocomplete="postal-code" inputmode="numeric" enterkeyhint="next" value="' + escH(zipsStr) + '" required>' +
             '</div>' +
             '<div>' +
-              '<label class="lbl">' + escH(T('home.alertsFreqLabel', null, L('Alert frequency', '邮件推送频率', 'Frecuencia'))) + '</label>' +
-              '<select name="frequency" class="stsel">' +
+              '<label class="lbl" for="sub-freq-' + escH(id) + '">' + escH(T('home.alertsFreqLabel', null, L('Alert frequency', '邮件推送频率', 'Frecuencia'))) + '</label>' +
+              '<select id="sub-freq-' + escH(id) + '" name="frequency" class="stsel">' +
                 '<option value="instant"' + (freq === 'instant' ? ' selected' : '') + '>' + escH(T('home.alertsFreqInstant', null, 'Instant')) + '</option>' +
                 '<option value="daily"' + (freq === 'daily' ? ' selected' : '') + '>' + escH(T('home.alertsFreqDaily', null, 'Daily digest')) + '</option>' +
                 '<option value="weekly"' + (freq === 'weekly' ? ' selected' : '') + '>' + escH(T('home.alertsFreqWeekly', null, 'Weekly digest')) + '</option>' +
@@ -686,12 +720,12 @@ const ALERTS_CLIENT_JS: &str = r###"
             '</div>' +
           '</div>' +
           '<div style="margin-bottom:8px">' +
-            '<label class="lbl">' + escH(T('home.alertsReq', null, L('Home requirements', '选房条件要求', 'Requisitos'))) + '</label>' +
-            '<textarea name="requirements" class="nlarea" required>' + escH(reqStr) + '</textarea>' +
+            '<label class="lbl" for="sub-req-' + escH(id) + '">' + escH(T('home.alertsReq', null, L('Home requirements', '选房条件要求', 'Requisitos'))) + '</label>' +
+            '<textarea id="sub-req-' + escH(id) + '" name="requirements" class="nlarea" required>' + escH(reqStr) + '</textarea>' +
           '</div>' +
           '<div class="chkrow">' +
-            '<label><input name="notifyOnNew" type="checkbox"' + (sub.notifyOnNew !== false ? ' checked' : '') + '> <span>' + escH(T('home.alertsNotifyNew', null, L('Notify on new / price-reduced listings', '新上市或降价通知', 'Nuevas o rebajadas'))) + '</span></label>' +
-            '<label><input name="notifyOnSold" type="checkbox"' + (sub.notifyOnSold ? ' checked' : '') + '> <span>' + escH(T('home.alertsNotifySold', null, L('Also notify when matching homes sell', '成交过户也通知', 'Notificar ventas'))) + '</span></label>' +
+            '<label for="sub-new-' + escH(id) + '"><input id="sub-new-' + escH(id) + '" name="notifyOnNew" type="checkbox"' + (sub.notifyOnNew !== false ? ' checked' : '') + '> <span>' + escH(T('home.alertsNotifyNew', null, L('Notify on new / price-reduced listings', '新上市或降价通知', 'Nuevas o rebajadas'))) + '</span></label>' +
+            '<label for="sub-sold-' + escH(id) + '"><input id="sub-sold-' + escH(id) + '" name="notifyOnSold" type="checkbox"' + (sub.notifyOnSold ? ' checked' : '') + '> <span>' + escH(T('home.alertsNotifySold', null, L('Also notify when matching homes sell', '成交过户也通知', 'Notificar ventas'))) + '</span></label>' +
           '</div>' +
           '<div class="subacts">' +
             '<div class="actgrp">' +
@@ -1084,6 +1118,7 @@ pub fn render_alerts_manager_html(lang: &str, brand_name: &str, brand_domain: &s
     } else {
         brand_domain.trim()
     };
+    let eff_brand_ai = crate::shared::brand_ai_name(eff_brand);
     let brand_wordmark = format_brand_wordmark_html(eff_brand);
     let lang = resolve_lang_str(lang);
     let zh = is_zh(&lang);
@@ -1104,6 +1139,7 @@ pub fn render_alerts_manager_html(lang: &str, brand_name: &str, brand_domain: &s
             "langCookie": LANG_COOKIE_NAME,
             "brandName": eff_brand,
             "brandDomain": eff_domain,
+            "brandAiName": eff_brand_ai,
         }))
         .unwrap_or_else(|_| "{}".into()),
     );
@@ -1128,26 +1164,26 @@ pub fn render_alerts_manager_html(lang: &str, brand_name: &str, brand_domain: &s
         nav_search => pick("Search", "首页搜索", "Buscar"),
         nav_shop => pick("Shop", "条件选房", "Comprar"),
         nav_alerts_tab => pick("Alerts", "邮编订阅", "Alertas"),
-        nav_assistant => format!("{eff_brand} AI"),
+        nav_assistant => eff_brand_ai.as_str(),
         nav_deal_room => deal_room_nav,
         alerts_smtp_disabled_title => pick(
-            "Outbound SMTP & background email monitoring are currently disabled by default",
+            "Automatic email alerts & background inbox monitoring are currently off by default",
             "自动邮件发送与后台邮箱监控当前默认已停用",
-            "El envío SMTP y el monitoreo automático por correo están desactivados por defecto",
+            "Las alertas automáticas y el monitoreo por correo están desactivados por defecto",
         ),
         alerts_smtp_disabled_body => if zh {
-            format!("请使用“{eff_brand} AI”通过 mailto: 一键生成索取披露/验房邮件，并在收到后进行一次性私密文档解析（原始文件立即销毁）。")
+            format!("请使用“{eff_brand_ai}”在您的邮件应用中一键生成索取披露/验房邮件，并在收到后进行一次性私密文档解析（原始文件立即销毁）。")
         } else if es {
-            format!("Use {eff_brand} AI para redactar solicitudes vía mailto: desde su correo y realizar el análisis privado único (los archivos originales se descartan de inmediato).")
+            format!("Use {eff_brand_ai} para redactar solicitudes prellenadas directamente en su aplicación de correo y realizar el análisis privado único (los archivos originales se descartan de inmediato).")
         } else {
-            format!("Use {eff_brand} AI to draft prefilled mailto: disclosure/inspection requests from your mail app and run one-time private document analysis (original files discarded immediately).")
+            format!("Use {eff_brand_ai} to draft prefilled disclosure and inspection request emails directly in your mail app and run one-time private document analysis (original files discarded immediately).")
         },
         alerts_go_assistant => if zh {
-            format!("打开 {eff_brand} AI →")
+            format!("打开 {eff_brand_ai} →")
         } else if es {
-            format!("Abrir {eff_brand} AI →")
+            format!("Abrir {eff_brand_ai} →")
         } else {
-            format!("Open {eff_brand} AI →")
+            format!("Open {eff_brand_ai} →")
         },
         nav_manage_alerts => pick("Manage Alerts", "管理订阅", "Mis Alertas"),
         hero_title => pick("Home Alert Preferences", "房源订阅管理中心", "Centro de alertas guardadas"),
@@ -1183,6 +1219,7 @@ pub fn render_alerts_manager_html(lang: &str, brand_name: &str, brand_domain: &s
         lbl_notify_new => t(&lang, "alerts-notify-new"),
         lbl_notify_sold => t(&lang, "alerts-notify-sold"),
         btn_subscribe => t(&lang, "alerts-submit-btn"),
+        footer_ai_disclaimer => t(&lang, "footer-ai-disclaimer"),
         i18next_js => safe_inline_js(I18NEXT_JS),
         boot_json => boot_json,
         i18n_en_json => safe_inline_json(&localize_i18n_json_for_brand(I18N_EN_JSON, eff_brand, eff_domain)),
