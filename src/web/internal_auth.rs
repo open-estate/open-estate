@@ -421,7 +421,9 @@ fn has_non_empty_query_param(raw_query: &str, keys: &[&str]) -> bool {
     false
 }
 
-fn is_exempt_from_internal_auth(method: &Method, path: &str, headers: &HeaderMap, raw_query: &str) -> bool {
+fn is_exempt_from_internal_auth(
+    method: &Method, path: &str, headers: &HeaderMap, raw_query: &str, extra_post: &[&str],
+) -> bool {
     if path == "/healthz" || path == "/readyz" {
         return true;
     }
@@ -440,6 +442,11 @@ fn is_exempt_from_internal_auth(method: &Method, path: &str, headers: &HeaderMap
     }
     if *method == Method::POST
         && (path == "/api/webhooks/inbound-email" || path == "/api/webhooks/gmail-push")
+    {
+        return true;
+    }
+    if *method == Method::POST
+        && extra_post.iter().any(|p| p.starts_with("/api/") && *p == path)
     {
         return true;
     }
@@ -625,7 +632,8 @@ pub async fn internal_auth_middleware(
     }
 
     let headers = req.headers();
-    if is_exempt_from_internal_auth(&method, &path, headers, &raw_query) {
+    let extra_exempt = state.hooks.extra_internal_auth_exempt_post_paths();
+    if is_exempt_from_internal_auth(&method, &path, headers, &raw_query, extra_exempt) {
         return next.run(req).await;
     }
 

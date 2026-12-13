@@ -236,6 +236,14 @@ pub trait ServerExtensionHooks: Send + Sync + 'static {
         (Router::new(), Router::new())
     }
 
+    /// Additional exact `POST` `/api/...` paths (such as self-authenticated webhook
+    /// endpoints mounted via `extra_routes`) exempted from the unified internal-auth
+    /// middleware. Implementations MUST enforce endpoint-level authentication (e.g.
+    /// constant-time HMAC signature verification) on every returned path.
+    fn extra_internal_auth_exempt_post_paths(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn extra_cors_allow_headers(&self) -> &'static str {
         ""
     }
