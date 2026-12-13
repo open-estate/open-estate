@@ -1018,3 +1018,106 @@ async fn test_verifier_audit_regressions_admin_csrf_auth_exemptions_and_acl() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+struct CustomWebhookExemptHooks;
+
+impl open_estate::web::hooks::ServerExtensionHooks for CustomWebhookExemptHooks {
+    fn extra_routes(&self) -> (axum::Router<AppState>, axum::Router<AppState>) {
+        let normal = axum::Router::new().route(
+            "/api/webhooks/custom-hook",
+            axum::routing::post(|| async { axum::Json(json!({ "ok": true, "hook": "reached" })) })
+                .get(|| async { axum::Json(json!({ "ok": true, "method": "get" })) }),
+        );
+        (normal, axum::Router::new())
+    }
+
+    fn extra_internal_auth_exempt_post_paths(&self) -> &'static [&'static str] {
+        &["/api/webhooks/custom-hook", "/r/ignored-non-api/report.json"]
+    }
+}
+
+#[tokio::test]
+async fn test_internal_auth_extra_exempt_post_paths_hook_is_exact_and_default_empty() {
+    let uid = Uuid::new_v4().simple().to_string();
+    let tmp_dir = std::env::temp_dir().join(format!("oe_hook_exempt_{uid}"));
+    let reports_dir = tmp_dir.join("reports");
+    let db_path = tmp_dir.join("hook_exempt.sqlite");
+    std::fs::create_dir_all(&reports_dir).unwrap();
+
+    let env = EnvConfig::from_map(HashMap::from([
+        ("OFFLINE_BLOCK_EXTERNAL".to_string(), "true".to_string()),
+        ("SQLITE_PATH".to_string(), db_path.to_string_lossy().into_owned()),
+        ("REPORTS_DIR".to_string(), reports_dir.to_string_lossy().into_owned()),
+        ("OPEN_ESTATE_REQUIRE_INTERNAL_AUTH".to_string(), "true".to_string()),
+        (
+            "OPEN_ESTATE_INTERNAL_API_KEY".to_string(),
+            "oe-internal-test-key-canary".to_string(),
+        ),
+    ]));
+    let db = DbStore::connect(&env).await.unwrap();
+    db.ensure_schema().await.unwrap();
+
+    let base_state = AppState::with_components(
+        env.clone(),
+        HttpClient::offline_loopback_only(None),
+        db.clone(),
+        HttpDefenseShield::new(&env),
+        reports_dir.clone(),
+        None,
+    );
+
+    // Default hooks exempt no extra webhook paths
+    let default_app = build_router(base_state.clone());
+    let default_resp = default_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/custom-hook")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(default_resp.status(), StatusCode::UNAUTHORIZED);
+    let default_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(default_resp.into_body(), 16 * 1024).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(default_json["code"], "INTERNAL_AUTH_REQUIRED");
+
+    // Host hooks exempt only the exact registered POST /api/... path
+    let hooked_app = build_router(base_state.with_extension_hooks(std::sync::Arc::new(CustomWebhookExemptHooks)));
+    let post_ok = hooked_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/custom-hook")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_ok.status(), StatusCode::OK);
+
+    for (method, uri) in [
+        ("GET", "/api/webhooks/custom-hook"),
+        ("POST", "/api/webhooks/custom-hook/extra"),
+        ("POST", "/api/webhooks/other-hook"),
+        ("POST", "/r/ignored-non-api/report.json"),
+    ] {
+        let denied = hooked_app
+            .clone()
+            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{method} {uri} must stay blocked");
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), 16 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["code"], "INTERNAL_AUTH_REQUIRED", "{method} {uri}");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
