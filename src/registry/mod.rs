@@ -8,6 +8,7 @@ pub mod endpoints;
 pub mod loan_limits;
 pub mod portals;
 pub mod rates_and_costs;
+pub mod tenant_laws;
 pub mod us_geo;
 pub mod utilities;
 

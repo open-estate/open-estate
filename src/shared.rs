@@ -151,6 +151,17 @@ pub fn effective_brand_name(raw: &str) -> &str {
     }
 }
 
+/// Returns the user-facing AI display name for a brand: `"Open Estate AI"` for the default
+/// open-source brand, or the exact white-label brand name otherwise.
+pub fn brand_ai_name(brand_name: &str) -> String {
+    let eff = effective_brand_name(brand_name);
+    if eff.eq_ignore_ascii_case("Open Estate") {
+        "Open Estate AI".to_string()
+    } else {
+        eff.to_string()
+    }
+}
+
 /// Normalizes a candidate brand domain, falling back to `"open-estate.local"` when blank.
 pub fn effective_brand_domain(raw: &str) -> &str {
     let t = raw.trim();
@@ -200,6 +211,9 @@ pub fn apply_brand_to_str(raw: &str, brand_name: &str, brand_domain: &str) -> St
             out = DEFAULT_BRAND_HTML_WORDMARK_RE
                 .replace_all(&out, wm.as_str())
                 .into_owned();
+        }
+        if out.contains("Open Estate AI") {
+            out = out.replace("Open Estate AI", eff_name);
         }
         if out.contains("Open Estate") {
             out = out.replace("Open Estate", eff_name);
@@ -1272,6 +1286,19 @@ pub struct EgressSlot {
     pub failovers: AtomicUsize,
 }
 
+impl EgressSlot {
+    pub(crate) fn record_host_cooldown(&self, host: String, until_secs: i64) {
+        let now = now_unix_secs();
+        if self.host_cooldown_until.len() > 256 {
+            self.host_cooldown_until.retain(|_, exp| *exp > now);
+            if self.host_cooldown_until.len() > 1_024 {
+                self.host_cooldown_until.clear();
+            }
+        }
+        self.host_cooldown_until.insert(host, until_secs);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum EgressTarget {
     Static(usize),
@@ -1338,8 +1365,7 @@ impl EgressHandle {
         if let Some((slots, idx)) = &self.static_slot {
             if matches!(status, 403 | 407 | 429 | 502 | 503) {
                 if let Some(slot) = slots.get(*idx) {
-                    slot.host_cooldown_until
-                        .insert(self.host.clone(), now_unix_secs() + 120);
+                    slot.record_host_cooldown(self.host.clone(), now_unix_secs() + 120);
                 }
             }
         }
@@ -1353,8 +1379,7 @@ impl EgressHandle {
             if matches!(status, 403 | 407 | 429 | 502 | 503) {
                 if let Some(slot) = slots.get(*idx) {
                     slot.failovers.fetch_add(1, Ordering::Relaxed);
-                    slot.host_cooldown_until
-                        .insert(self.host.clone(), now_unix_secs() + 120);
+                    slot.record_host_cooldown(self.host.clone(), now_unix_secs() + 120);
                 }
             }
         }
@@ -1399,7 +1424,7 @@ pub struct HttpClient {
     bypass_hosts: Arc<Vec<String>>,
     bypass_loopback: bool,
     l1_cache: Cache<String, (i64, String)>,
-    host_semaphores: Arc<DashMap<String, Arc<tokio::sync::Semaphore>>>,
+    host_semaphores: moka::sync::Cache<String, Arc<tokio::sync::Semaphore>>,
     per_host_limit: usize,
     disk_cache_dir: Option<PathBuf>,
     overpass_endpoints: Arc<Vec<String>>,
@@ -1688,9 +1713,30 @@ impl HttpClient {
             });
         }
 
+        let default_l1_max_bytes = crate::memory_guard::cache_budget_bytes(
+            "HTTP_L1_CACHE_MAX_BYTES",
+            32 * 1024 * 1024,
+            512 * 1024,
+            256 * 1024 * 1024,
+        );
+        let l1_max_bytes = if l1_capacity == 0 {
+            0
+        } else {
+            l1_capacity
+                .saturating_mul(4 * 1024)
+                .clamp(512 * 1024, default_l1_max_bytes)
+        };
         let l1_cache = Cache::builder()
-            .max_capacity(l1_capacity)
-            .time_to_live(Duration::from_secs(86400 * 7))
+            .weigher(|k: &String, v: &(i64, String)| {
+                crate::memory_guard::weigh_bytes(k.len() + v.1.len() + 64)
+            })
+            .max_capacity(l1_max_bytes)
+            .time_to_live(Duration::from_secs(86_400))
+            .time_to_idle(Duration::from_secs(3_600))
+            .build();
+        let host_semaphores = moka::sync::Cache::builder()
+            .max_capacity(512)
+            .time_to_idle(Duration::from_secs(1_800))
             .build();
         let env_overpass = std::env::var("OVERPASS_API_URLS").ok();
         let overpass_endpoints = Arc::new(parse_overpass_urls(env_overpass.as_deref()));
@@ -1711,7 +1757,7 @@ impl HttpClient {
             bypass_hosts: Arc::new(bypass_hosts),
             bypass_loopback,
             l1_cache,
-            host_semaphores: Arc::new(DashMap::new()),
+            host_semaphores,
             per_host_limit: per_host_limit.max(4),
             disk_cache_dir,
             overpass_endpoints,
@@ -1998,14 +2044,22 @@ impl HttpClient {
         }
         ;
         self.host_semaphores
-            .entry(host)
-            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(limit)))
-            .clone()
+            .get_with(host, || Arc::new(tokio::sync::Semaphore::new(limit)))
     }
 
     /// Always returns the unproxied direct client (used for OPENAI_BASE_URL, internal & API-keyed calls).
     pub fn raw(&self) -> &Client {
         &self.direct_client
+    }
+
+    /// Current byte-weighted occupancy of the in-process HTTP L1 cache.
+    pub fn l1_cache_weighted_size(&self) -> u64 {
+        self.l1_cache.weighted_size()
+    }
+
+    /// Flushes pending `moka` eviction/bookkeeping tasks on the HTTP L1 cache (useful for telemetry/tests).
+    pub async fn sync_l1_cache(&self) {
+        self.l1_cache.run_pending_tasks().await;
     }
 
     /// Acquires the unproxied direct `reqwest::Client` for API-keyed or self-hosted routing calls
@@ -2741,8 +2795,7 @@ impl HttpClient {
                     let code = r.status().as_u16();
                     if !is_direct && matches!(code, 403 | 407 | 429 | 502 | 503) {
                         if let Some(slot) = static_slot {
-                            slot.host_cooldown_until
-                                .insert(host.clone(), now_unix_secs() + 120);
+                            slot.record_host_cooldown(host.clone(), now_unix_secs() + 120);
                         }
                         if let (Some(pool), Some(wp)) = (&self.proxy_pool, dyn_wp) {
                             pool.report_host_failure(wp, &host, code);
@@ -2785,18 +2838,31 @@ impl HttpClient {
         Err(anyhow!(last_msg))
     }
 
+    fn prune_overpass_penalty(&self, now: i64) {
+        if self.overpass_penalty.len() > 128 {
+            self.overpass_penalty.retain(|_, (until, _)| *until > now);
+            if self.overpass_penalty.len() > 256 {
+                self.overpass_penalty.clear();
+            }
+        }
+    }
+
     /// Exponential per-endpoint cool-down: `base`, 2x, 4x … capped at `OVERPASS_MAX_PENALTY_SECS`.
     fn overpass_penalize(&self, ep: &str, base_secs: i64) {
+        let now = now_unix_secs();
+        self.prune_overpass_penalty(now);
         let mut entry = self.overpass_penalty.entry(ep.to_string()).or_insert((0, 0));
         let strikes = entry.1.saturating_add(1);
         let secs = (base_secs << (strikes - 1).min(4)).min(OVERPASS_MAX_PENALTY_SECS);
-        *entry = (now_unix_secs() + secs, strikes);
+        *entry = (now + secs, strikes);
     }
 
     /// Short cool-down for an endpoint that was out-raced by a hedged request. It is not counted
     /// as a failure (no strike): the endpoint may simply be slow for this query.
     fn overpass_step_aside(&self, ep: &str) {
-        let until = now_unix_secs() + OVERPASS_SLOW_PENALTY_SECS;
+        let now = now_unix_secs();
+        self.prune_overpass_penalty(now);
+        let until = now + OVERPASS_SLOW_PENALTY_SECS;
         let mut entry = self.overpass_penalty.entry(ep.to_string()).or_insert((0, 0));
         if entry.0 < until {
             entry.0 = until;
@@ -3339,41 +3405,371 @@ pub fn slugify(s: &str) -> String {
         .to_string()
 }
 
+/// Canonical ordered stages executed during a full property report build.
+/// Shared between the orchestrator, DB progress encoder/decoder, and UI so every replica
+/// reconstructs identical live stage states without requiring a DB schema migration.
+pub const REPORT_BUILD_STAGE_CATALOG: &[(&str, &str)] = &[
+    ("geocode", "Address & parcel verification"),
+    ("rooftop", "Building footprint & street geometry"),
+    ("market", "Market trends & local pricing"),
+    ("civic", "Schools & neighborhood safety"),
+    ("facts", "County parcel records & MLS comps"),
+    ("amenities", "Nearby amenities & transit"),
+    ("hazards", "FEMA flood, earthquake & wildfire"),
+    ("environment", "EPA environmental, air & noise"),
+    ("water_origin", "Water utility & quality origin"),
+    ("open_data_permits", "Municipal permits & code enforcement"),
+    ("permits_condition", "Zoning, permits & system CapEx"),
+    ("fengshui", "Site orientation & Feng Shui"),
+    ("drive_times", "Commute & drive times"),
+    ("rental_market", "Rental market & yield comps"),
+    ("insurance", "Insurance & fire protection"),
+    ("valuation", "Multi-factor valuation & PITI"),
+    ("diligence", "HOA filings & buyer diligence"),
+    ("deep_research", "Public records & disclosures"),
+    ("remodel", "Remodel & rebuild modeling"),
+    ("title_living", "Title radar, solar & living intel"),
+    ("assembly", "Scoring, media & report assembly"),
+    ("ai_analyst", "AI analyst insights"),
+];
+
+pub const BUILD_QUEUE_PROGRESS_MAX_CHARS: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JobStageStatus {
+    pub id: String,
+    pub label: String,
+    /// One of `"pending"`, `"running"`, `"done"`, `"error"`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedBuildProgress {
+    pub step: String,
+    pub progress_pct: u8,
+    pub completed_stages: u16,
+    pub total_stages: u16,
+    pub active_stages: Vec<String>,
+    pub stages: Vec<JobStageStatus>,
+    pub seq: u64,
+}
+
+static PROCESS_WORKER_ID: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
+    let pid = std::process::id();
+    let rnd = uuid::Uuid::new_v4().simple().to_string();
+    format!("w-{pid}-{}", &rnd[..12])
+});
+
+/// Stable per-process worker identifier (`<= 64` ASCII chars) recorded in
+/// `report_build_queue.worker_id` for cross-replica active-build coordination.
+pub fn process_worker_id() -> &'static str {
+    PROCESS_WORKER_ID.as_str()
+}
+
+/// Computes a strictly monotonic progress percentage (`0..=100`) from stage counts.
+/// Deterministic stages advance through `4..=96` (giving `+0.25` credit while running and `+1.0`
+/// once finished, so `running -> done` is always strictly increasing); `ready`/`done` reach `98`/`100`.
+pub fn compute_build_progress_pct(
+    completed_det: usize,
+    running_det: usize,
+    total_det: usize,
+    ready: bool,
+    done: bool,
+) -> u8 {
+    if done {
+        return 100;
+    }
+    if ready {
+        return 98;
+    }
+    if total_det == 0 {
+        return 0;
+    }
+    if completed_det == 0 && running_det == 0 {
+        return 2;
+    }
+    let effective = (completed_det as f64) + 0.25 * (running_det as f64);
+    let pct = ((effective / (total_det as f64)) * 96.0).round() as i64;
+    pct.clamp(4, 96) as u8
+}
+
+/// Encodes live structured build progress into a compact string that always fits inside
+/// `report_build_queue.progress_msg` (`VARCHAR(200)` on MySQL, `TEXT` on SQLite/Postgres).
+///
+/// Format: `@p:{completed}/{total}#{seq}:{stage_codes}|{step}`
+/// where each char in `stage_codes` corresponds positionally to `REPORT_BUILD_STAGE_CATALOG`:
+/// `s` = skipped, `.` = pending, `r` = running, `d` = done, `e` = error.
+pub fn encode_build_queue_progress_msg(
+    completed_stages: u16,
+    total_stages: u16,
+    seq: u64,
+    stage_codes: &str,
+    step: &str,
+) -> String {
+    let prefix = format!("@p:{completed_stages}/{total_stages}#{seq}:{stage_codes}|");
+    let clean_step = step.trim().replace(['\r', '\n'], " ");
+    let prefix_chars = prefix.chars().count();
+    let max_step_chars = BUILD_QUEUE_PROGRESS_MAX_CHARS.saturating_sub(prefix_chars);
+    if clean_step.chars().count() <= max_step_chars {
+        return format!("{prefix}{clean_step}");
+    }
+    if max_step_chars <= 1 {
+        return prefix.chars().take(BUILD_QUEUE_PROGRESS_MAX_CHARS).collect();
+    }
+    let mut truncated: String = clean_step.chars().take(max_step_chars - 1).collect();
+    truncated.push('…');
+    format!("{prefix}{truncated}")
+}
+
+/// Decodes a `report_build_queue.progress_msg` value (either structured `@p:...` or legacy plain text).
+pub fn decode_build_queue_progress_msg(raw: &str) -> DecodedBuildProgress {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("@p:") {
+        if let Some((meta, step_part)) = rest.split_once('|') {
+            if let Some((counts_and_seq, codes)) = meta.split_once(':') {
+                let (counts_str, seq_str) = counts_and_seq
+                    .split_once('#')
+                    .unwrap_or((counts_and_seq, "0"));
+                let (done_str, total_str) = counts_str.split_once('/').unwrap_or(("0", "0"));
+                let parsed_done = done_str.parse::<u16>().unwrap_or(0);
+                let parsed_total = total_str.parse::<u16>().unwrap_or(0);
+                let seq = seq_str.parse::<u64>().unwrap_or(0);
+
+                let mut stages = Vec::new();
+                let mut active_stages = Vec::new();
+                let mut det_total = 0usize;
+                let mut det_done = 0usize;
+                let mut det_running = 0usize;
+
+                for ((id, label), ch) in REPORT_BUILD_STAGE_CATALOG.iter().zip(codes.chars()) {
+                    let state = match ch {
+                        's' => continue,
+                        '.' => "pending",
+                        'r' => "running",
+                        'd' => "done",
+                        'e' => "error",
+                        _ => "pending",
+                    };
+                    if *id != "ai_analyst" {
+                        det_total += 1;
+                        if state == "done" || state == "error" {
+                            det_done += 1;
+                        } else if state == "running" {
+                            det_running += 1;
+                        }
+                    }
+                    if state == "running" {
+                        active_stages.push((*label).to_string());
+                    }
+                    stages.push(JobStageStatus {
+                        id: (*id).to_string(),
+                        label: (*label).to_string(),
+                        state: state.to_string(),
+                        duration_ms: None,
+                    });
+                }
+
+                let total_stages = if parsed_total > 0 {
+                    parsed_total
+                } else {
+                    stages.len() as u16
+                };
+                let completed_stages = if parsed_done > 0 || det_done == 0 {
+                    parsed_done
+                } else {
+                    det_done as u16
+                };
+                let progress_pct = compute_build_progress_pct(
+                    if det_total > 0 {
+                        det_done
+                    } else {
+                        completed_stages as usize
+                    },
+                    det_running,
+                    if det_total > 0 {
+                        det_total
+                    } else {
+                        total_stages as usize
+                    },
+                    false,
+                    false,
+                );
+                let step = if step_part.trim().is_empty() {
+                    "Preparing property analysis…".to_string()
+                } else {
+                    step_part.trim().to_string()
+                };
+                return DecodedBuildProgress {
+                    step,
+                    progress_pct,
+                    completed_stages,
+                    total_stages,
+                    active_stages,
+                    stages,
+                    seq,
+                };
+            }
+        }
+    }
+
+    DecodedBuildProgress {
+        step: humanize_progress_step(trimmed),
+        ..Default::default()
+    }
+}
+
+/// Maps short legacy machine progress tokens (`"queued"`, `"geocoding"`, `"complete"`, etc.)
+/// into user-friendly strings while preserving real descriptive progress messages intact.
 pub fn humanize_progress_step(raw: &str) -> String {
     let s = raw.trim();
     if s.is_empty() {
         return "Preparing property analysis…".to_string();
     }
-    let low = s.to_lowercase();
-    if low == "starting" || low == "queued" {
-        return "Preparing property analysis…".to_string();
+    if s.starts_with("@p:") {
+        return decode_build_queue_progress_msg(s).step;
     }
-    if low == "geocode" || low.contains("geocod") {
-        return "Verifying street address & parcel location…".to_string();
+    let low = s.to_ascii_lowercase();
+    match low.as_str() {
+        "starting" | "queued" | "pending" | "building" | "running" | "in_progress" => {
+            "Preparing property analysis…".to_string()
+        }
+        "geocode" | "geocoding" => "Verifying street address & parcel location…".to_string(),
+        "facts" | "records" | "market" => {
+            "Querying county parcel records, comps & local market trends…".to_string()
+        }
+        "civic" | "school" | "schools" => {
+            "Checking school ratings & FBI neighborhood safety…".to_string()
+        }
+        "amenities" | "drive" | "drive_times" | "access" => {
+            "Querying supermarkets, parks, transit & commute times…".to_string()
+        }
+        "hazard" | "hazards" => {
+            "Checking FEMA flood, USGS earthquake & wildfire zones…".to_string()
+        }
+        "environment" | "environmental" => {
+            "Screening EPA environmental, air, water & noise data…".to_string()
+        }
+        "feng" | "fengshui" | "valuation" => {
+            "Calculating multi-factor valuation & Feng Shui orientation…".to_string()
+        }
+        "ai" | "ai_pending" | "ai_analyst" | "analyst" => {
+            "Synthesizing AI analyst insights…".to_string()
+        }
+        "done" | "complete" | "completed" | "ready" => "Opening your property report…".to_string(),
+        _ => s.to_string(),
     }
-    if low.contains("facts") || low.contains("records") || low.contains("market") {
-        return "Querying county parcel records, comps & local market trends…".to_string();
+}
+
+#[cfg(test)]
+mod progress_status_tests {
+    use super::*;
+
+    #[test]
+    fn humanize_progress_step_maps_legacy_tokens_without_clobbering_real_messages() {
+        assert_eq!(
+            humanize_progress_step(""),
+            "Preparing property analysis…"
+        );
+        assert_eq!(
+            humanize_progress_step("queued"),
+            "Preparing property analysis…"
+        );
+        assert_eq!(
+            humanize_progress_step("geocoding"),
+            "Verifying street address & parcel location…"
+        );
+        assert_eq!(
+            humanize_progress_step("hazards"),
+            "Checking FEMA flood, USGS earthquake & wildfire zones…"
+        );
+        assert_eq!(
+            humanize_progress_step("complete"),
+            "Opening your property report…"
+        );
+
+        // Real descriptive messages containing words like "ai", "amenities", "records", "feng",
+        // "hazard", "market" must NEVER be rewritten by greedy substring matches.
+        for real_msg in [
+            "Checking FEMA flood, USGS earthquake, EPA environment & nearby amenities…",
+            "County parcel records & MLS comps, FEMA flood, earthquake & wildfire…",
+            "Calculating drainage, rainfall & air quality metrics…",
+            "Zoning, permits & system CapEx & Site orientation & Feng Shui…",
+            "Public records & disclosures…",
+        ] {
+            assert_eq!(
+                humanize_progress_step(real_msg),
+                real_msg,
+                "humanize_progress_step must preserve real status message verbatim"
+            );
+        }
     }
-    if low.contains("civic") || low.contains("school") {
-        return "Checking school ratings & FBI neighborhood safety…".to_string();
+
+    #[test]
+    fn build_queue_progress_encode_decode_round_trip_fits_varchar_200_and_supports_legacy() {
+        let mut codes = String::new();
+        for (i, _) in REPORT_BUILD_STAGE_CATALOG.iter().enumerate() {
+            codes.push(match i {
+                0..=4 => 'd',
+                5 | 6 => 'r',
+                7 => 'e',
+                8 | 21 => 's',
+                _ => '.',
+            });
+        }
+        let very_long_step = format!(
+            "{} {}",
+            "County parcel records & MLS comps, FEMA flood, earthquake & wildfire",
+            "x".repeat(260)
+        );
+        let encoded = encode_build_queue_progress_msg(6, 20, 14, &codes, &very_long_step);
+        assert!(
+            encoded.chars().count() <= BUILD_QUEUE_PROGRESS_MAX_CHARS,
+            "encoded progress must fit in VARCHAR(200), got {} chars",
+            encoded.chars().count()
+        );
+        assert!(encoded.starts_with("@p:6/20#14:"));
+
+        let decoded = decode_build_queue_progress_msg(&encoded);
+        assert_eq!(decoded.completed_stages, 6);
+        assert_eq!(decoded.total_stages, 20);
+        assert_eq!(decoded.seq, 14);
+        assert_eq!(decoded.stages.len(), REPORT_BUILD_STAGE_CATALOG.len() - 2);
+        assert_eq!(decoded.active_stages.len(), 2);
+        assert!(decoded.progress_pct > 20 && decoded.progress_pct < 96);
+        assert!(!decoded.step.starts_with("@p:"));
+        assert_eq!(humanize_progress_step(&encoded), decoded.step);
+
+        // Legacy plain-text DB row decodes cleanly
+        let legacy = decode_build_queue_progress_msg("hazards");
+        assert!(legacy.step.contains("FEMA"));
+        assert!(legacy.stages.is_empty());
+        assert_eq!(legacy.seq, 0);
     }
-    if low.contains("amenit") || low.contains("drive") {
-        return "Querying supermarkets, parks, transit & commute times…".to_string();
+
+    #[test]
+    fn compute_build_progress_pct_is_strictly_monotonic_across_transitions() {
+        let total = 15;
+        let mut prev = compute_build_progress_pct(0, 0, total, false, false);
+        for completed in 0..total {
+            let while_running = compute_build_progress_pct(completed, 1, total, false, false);
+            assert!(
+                while_running >= prev,
+                "pct regressed on start: {while_running} < {prev}"
+            );
+            let after_done = compute_build_progress_pct(completed + 1, 0, total, false, false);
+            assert!(
+                after_done >= while_running,
+                "pct regressed on finish: {after_done} < {while_running}"
+            );
+            prev = after_done;
+        }
+        let ready = compute_build_progress_pct(total, 0, total, true, false);
+        let done = compute_build_progress_pct(total, 0, total, true, true);
+        assert!(ready >= prev && ready == 98);
+        assert_eq!(done, 100);
     }
-    if low.contains("hazard") {
-        return "Checking FEMA flood, USGS earthquake & wildfire zones…".to_string();
-    }
-    if low.contains("environ") {
-        return "Screening EPA environmental, air, water & noise data…".to_string();
-    }
-    if low.contains("feng") || low.contains("valuat") {
-        return "Calculating multi-factor valuation & Feng Shui orientation…".to_string();
-    }
-    if low.contains("ai") || low.contains("analyst") {
-        return "Synthesizing AI analyst insights…".to_string();
-    }
-    if low == "done" || low == "complete" {
-        return "Opening your property report…".to_string();
-    }
-    s.to_string()
 }

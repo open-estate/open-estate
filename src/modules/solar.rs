@@ -95,6 +95,7 @@ static CLIMATE_CACHE: Lazy<Cache<String, SolarClimatology>> = Lazy::new(|| {
     Cache::builder()
         .max_capacity(1024)
         .time_to_live(Duration::from_secs(30 * 86_400))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build()
 });
 
@@ -102,6 +103,7 @@ static HORIZON_CACHE: Lazy<Cache<String, TerrainHorizon>> = Lazy::new(|| {
     Cache::builder()
         .max_capacity(1024)
         .time_to_live(Duration::from_secs(30 * 86_400))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build()
 });
 
@@ -486,6 +488,37 @@ fn parse_nasa_monthly_array(param: &Value, key: &str, min_ok: f64, max_ok: f64) 
     Some(out)
 }
 
+fn derive_erbs_dhi_dni_from_ghi(lat: f64, ghi: &[f64; 12]) -> ([f64; 12], [f64; 12]) {
+    let phi = lat.clamp(-65.0, 65.0) * DEG_TO_RAD;
+    let mut dhi = [0.0; 12];
+    let mut dni = [0.0; 12];
+    for m in 0..12 {
+        let doy = REP_DOY[m];
+        let b = 2.0 * PI * (doy - 1.0) / 365.0;
+        let decl = 0.006918 - 0.399912 * b.cos() + 0.070257 * b.sin()
+            - 0.006758 * (2.0 * b).cos()
+            + 0.000907 * (2.0 * b).sin();
+        let e0 = 1.00011 + 0.034221 * b.cos() + 0.00128 * b.sin();
+        let cos_ws = (-phi.tan() * decl.tan()).clamp(-0.98, 0.98);
+        let ws = cos_ws.acos();
+        let h0 = ((24.0 / PI)
+            * 1.367
+            * e0
+            * (ws * phi.sin() * decl.sin() + phi.cos() * decl.cos() * ws.sin()))
+        .max(0.2);
+        let g = ghi[m].max(0.05);
+        let kt = (g / h0).clamp(0.15, 0.85);
+        let kd = (1.0 - 0.249 * kt).clamp(0.18, 0.78);
+        let d = (g * kd).min(g);
+        let mean_cosz = (phi.sin() * decl.sin() + phi.cos() * decl.cos() * (ws * 0.5).cos())
+            .max(0.22);
+        let dn = ((g - d) / mean_cosz).clamp(0.0, 14.0);
+        dhi[m] = round_n(d, 4);
+        dni[m] = round_n(dn, 4);
+    }
+    (dhi, dni)
+}
+
 pub async fn fetch_nasa_power_climatology(
     http: &HttpClient,
     lat: f64,
@@ -506,10 +539,16 @@ pub async fn fetch_nasa_power_climatology(
         Ok(j) => (|| -> Option<SolarClimatology> {
             let p = j.pointer("/properties/parameter")?;
             let ghi = parse_nasa_monthly_array(p, "ALLSKY_SFC_SW_DWN", 0.05, 13.0)?;
-            let dni = parse_nasa_monthly_array(p, "ALLSKY_SFC_SW_DNI", 0.0, 16.0)?;
-            let dhi = parse_nasa_monthly_array(p, "ALLSKY_SFC_SW_DIFF", 0.0, 8.0)?;
-            let temp_c = parse_nasa_monthly_array(p, "T2M", -55.0, 55.0)?;
-            let wind_ms = parse_nasa_monthly_array(p, "WS10M", 0.0, 35.0)?;
+            let (erbs_dhi, erbs_dni) = derive_erbs_dhi_dni_from_ghi(lat, &ghi);
+            let dni = parse_nasa_monthly_array(p, "ALLSKY_SFC_SW_DNI", 0.0, 16.0)
+                .unwrap_or(erbs_dni);
+            let dhi = parse_nasa_monthly_array(p, "ALLSKY_SFC_SW_DIFF", 0.0, 8.0)
+                .unwrap_or(erbs_dhi);
+            let aux_fallback = clear_sky_fallback_climatology(lat);
+            let temp_c = parse_nasa_monthly_array(p, "T2M", -55.0, 55.0)
+                .unwrap_or(aux_fallback.temp_c);
+            let wind_ms = parse_nasa_monthly_array(p, "WS10M", 0.0, 35.0)
+                .unwrap_or(aux_fallback.wind_ms);
             let cloud_pct = parse_nasa_monthly_array(p, "CLOUD_AMT", 0.0, 100.0)
                 .unwrap_or([35.0; 12]);
             let ann_ghi = p
@@ -2109,6 +2148,63 @@ pub fn compute_environmental_impact(
 // Main Pure Engine: Scene + Climate + Horizon + Context -> SolarPotentialOutput
 // =========================================================================
 
+fn build_provenance_label(
+    provenance: &str,
+    climate: &SolarClimatology,
+    horizon: &TerrainHorizon,
+) -> String {
+    let clim = if climate.is_live_verified {
+        "NASA POWER"
+    } else {
+        "Clear-Sky Fallback"
+    };
+    let hor = if horizon.is_live_verified {
+        " + PVGIS"
+    } else {
+        ""
+    };
+    match provenance {
+        "lidar_3dep_measured" => format!("USGS 3DEP LiDAR + {clim}{hor}"),
+        "estimated_footprint" => format!("Building Footprint Estimate + {clim}{hor}"),
+        _ => format!("{clim}{hor} Irradiance (No Roof Footprint)"),
+    }
+}
+
+fn push_tariff_source_item(sources: &mut Vec<SourceItem>, ctx: &SolarPropertyContext) {
+    let Some(carrier) = ctx
+        .electric_carrier_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(tsrc) = ctx
+        .tariff_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "state_fallback" && *s != "unknown")
+    else {
+        return;
+    };
+    let sched = ctx
+        .rate_schedule
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    let url = if tsrc.to_ascii_lowercase().contains("eia") {
+        "https://www.eia.gov/electricity/data/eia861/"
+    } else {
+        "https://openei.org/wiki/Utility_Rate_Database"
+    };
+    sources.push(SourceItem::new(
+        format!("Electric Utility Tariff: {carrier}{sched} [{tsrc}]"),
+        url,
+    ));
+}
+
 pub fn compute_solar_from_scene_and_climate(
     scene: Option<&Value>,
     climate: &SolarClimatology,
@@ -2135,6 +2231,7 @@ pub fn compute_solar_from_scene_and_climate(
         "U.S. EPA eGRID 2023 Grid Carbon Intensity",
         EPA_EGRID_URL,
     ));
+    push_tariff_source_item(&mut sources, ctx);
 
     let frame = LocalTangentFrame::new(ctx.lat, ctx.lon);
     let base_mask = AzimuthMask::from_terrain_horizon(horizon);
@@ -2188,19 +2285,29 @@ pub fn compute_solar_from_scene_and_climate(
         let env_impact = compute_environmental_impact(
             (!ctx.zip.trim().is_empty()).then_some(ctx.zip.as_str()),
             (!ctx.state.trim().is_empty()).then_some(ctx.state.as_str()),
-            opt_yield,
+            0.0,
         );
         let financials = compute_financials(ctx, 0.0, 0.0);
+        let provenance = "irradiance_only_no_footprint".to_string();
+        let provenance_label = build_provenance_label(&provenance, climate, horizon);
+        let tariff_source = ctx
+            .tariff_source
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if financials.rate_per_kwh_usd.is_some() {
+                    "state_fallback".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            });
         return SolarPotentialOutput {
             version: SOLAR_VERSION,
-            provenance: "irradiance_only_no_footprint".to_string(),
-            provenance_label: "NASA POWER + PVGIS Irradiance (No Roof Footprint)".to_string(),
+            provenance,
+            provenance_label,
             irradiance_source: climate.source.clone(),
             horizon_source: horizon.source.clone(),
-            tariff_source: ctx
-                .tariff_source
-                .clone()
-                .unwrap_or_else(|| "state_fallback".to_string()),
+            tariff_source,
             lidar_measured: false,
             is_estimated_geometry: true,
             hoa_roof_caution: ctx.is_condo_or_attached,
@@ -2647,27 +2754,23 @@ pub fn compute_solar_from_scene_and_climate(
     }
     .to_string();
 
-    let (provenance, provenance_label) = if lattice.lidar_measured {
-        (
-            "lidar_3dep_measured".to_string(),
-            if climate.is_live_verified {
-                "USGS 3DEP LiDAR + NASA POWER + PVGIS"
-            } else {
-                "USGS 3DEP LiDAR + Clear-Sky Fallback"
-            }
-            .to_string(),
-        )
+    let provenance = if lattice.lidar_measured {
+        "lidar_3dep_measured".to_string()
     } else {
-        (
-            "estimated_footprint".to_string(),
-            if climate.is_live_verified {
-                "Building Footprint Estimate + NASA POWER + PVGIS"
-            } else {
-                "Building Footprint Estimate + Clear-Sky Fallback"
-            }
-            .to_string(),
-        )
+        "estimated_footprint".to_string()
     };
+    let provenance_label = build_provenance_label(&provenance, climate, horizon);
+    let tariff_source = ctx
+        .tariff_source
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if financials.rate_per_kwh_usd.is_some() {
+                "state_fallback".to_string()
+            } else {
+                "unknown".to_string()
+            }
+        });
 
     SolarPotentialOutput {
         version: SOLAR_VERSION,
@@ -2675,10 +2778,7 @@ pub fn compute_solar_from_scene_and_climate(
         provenance_label,
         irradiance_source: climate.source.clone(),
         horizon_source: horizon.source.clone(),
-        tariff_source: ctx
-            .tariff_source
-            .clone()
-            .unwrap_or_else(|| "state_fallback".to_string()),
+        tariff_source,
         lidar_measured: lattice.lidar_measured,
         is_estimated_geometry: !lattice.lidar_measured,
         hoa_roof_caution: ctx.is_condo_or_attached,
@@ -2758,6 +2858,69 @@ fn val_str(v: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
+fn normalize_us_state_abbr(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 2 && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+        return trimmed.to_ascii_uppercase();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "alabama" => "AL",
+        "alaska" => "AK",
+        "arizona" => "AZ",
+        "arkansas" => "AR",
+        "california" => "CA",
+        "colorado" => "CO",
+        "connecticut" => "CT",
+        "delaware" => "DE",
+        "district of columbia" => "DC",
+        "florida" => "FL",
+        "georgia" => "GA",
+        "hawaii" => "HI",
+        "idaho" => "ID",
+        "illinois" => "IL",
+        "indiana" => "IN",
+        "iowa" => "IA",
+        "kansas" => "KS",
+        "kentucky" => "KY",
+        "louisiana" => "LA",
+        "maine" => "ME",
+        "maryland" => "MD",
+        "massachusetts" => "MA",
+        "michigan" => "MI",
+        "minnesota" => "MN",
+        "mississippi" => "MS",
+        "missouri" => "MO",
+        "montana" => "MT",
+        "nebraska" => "NE",
+        "nevada" => "NV",
+        "new hampshire" => "NH",
+        "new jersey" => "NJ",
+        "new mexico" => "NM",
+        "new york" => "NY",
+        "north carolina" => "NC",
+        "north dakota" => "ND",
+        "ohio" => "OH",
+        "oklahoma" => "OK",
+        "oregon" => "OR",
+        "pennsylvania" => "PA",
+        "puerto rico" => "PR",
+        "rhode island" => "RI",
+        "south carolina" => "SC",
+        "south dakota" => "SD",
+        "tennessee" => "TN",
+        "texas" => "TX",
+        "utah" => "UT",
+        "vermont" => "VT",
+        "virginia" => "VA",
+        "washington" => "WA",
+        "west virginia" => "WV",
+        "wisconsin" => "WI",
+        "wyoming" => "WY",
+        _ => return trimmed.to_string(),
+    }
+    .to_string()
+}
+
 pub fn solar_context_from_report(report: &Value) -> Option<SolarPropertyContext> {
     let geo = report.get("geo");
     let facts = report.get("facts");
@@ -2780,10 +2943,11 @@ pub fn solar_context_from_report(report: &Value) -> Option<SolarPropertyContext>
     let city = val_str(geo.and_then(|g| g.get("city")))
         .or_else(|| val_str(facts.and_then(|f| f.get("city"))))
         .unwrap_or_default();
-    let state = val_str(geo.and_then(|g| g.get("stateAbbr")))
+    let state_raw = val_str(geo.and_then(|g| g.get("stateAbbr")))
         .or_else(|| val_str(geo.and_then(|g| g.get("state"))))
         .or_else(|| val_str(facts.and_then(|f| f.get("state"))))
         .unwrap_or_default();
+    let state = normalize_us_state_abbr(&state_raw);
     let zip = val_str(geo.and_then(|g| g.get("zip")))
         .or_else(|| val_str(facts.and_then(|f| f.get("zip"))))
         .unwrap_or_default();
@@ -2817,16 +2981,23 @@ pub fn solar_context_from_report(report: &Value) -> Option<SolarPropertyContext>
         .pointer("/buyerDiligence/ongoingCosts/monthlyUtilities")
         .or_else(|| report.pointer("/diligence/ongoingCosts/monthlyUtilities"));
     let ec = util_mu.and_then(|m| m.get("electricCarrier"));
+    let existing_solar_kw = val_f64(util_mu.and_then(|m| m.get("solarKwDetected")))
+        .or_else(|| val_f64(report.pointer("/facts/solarPvKw")))
+        .or_else(|| val_f64(report.pointer("/facts/solarPv/totalKw")))
+        .filter(|&kw| kw > 0.0);
     let has_existing_solar = util_mu
         .and_then(|m| m.get("hasSolarSignal"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
         || report
-            .pointer("/facts/solarPv")
-            .and_then(Value::as_object)
-            .is_some();
-    let existing_solar_kw = val_f64(util_mu.and_then(|m| m.get("solarKwDetected")))
-        .or_else(|| val_f64(report.pointer("/facts/solarPvKw")));
+            .pointer("/facts/solarPv/hasSolar")
+            .and_then(Value::as_bool)
+            == Some(true)
+        || report
+            .pointer("/condition/solar/hasSolar")
+            .and_then(Value::as_bool)
+            == Some(true)
+        || existing_solar_kw.is_some();
 
     let mut rate_per_kwh_usd = val_f64(ec.and_then(|c| c.get("ratePerKwhUsd")))
         .or_else(|| val_f64(util_mu.and_then(|m| m.get("electricityRateKwh"))));
@@ -2881,16 +3052,19 @@ pub fn solar_context_from_report(report: &Value) -> Option<SolarPropertyContext>
         }
     }
 
-    let footprint_ring_m = parse_ring_array(fs_diag.and_then(|d| d.get("subject"))).or_else(|| {
+    let parse_lat_lon_ring = |arr_opt: Option<&Value>| -> Option<Vec<(f64, f64)>> {
+        let arr = arr_opt?.as_array()?;
         let frame = LocalTangentFrame::new(lat, lon);
-        let arr = fs_house.and_then(|h| h.get("footprint"))?.as_array()?;
         let pts: Vec<(f64, f64)> = arr
             .iter()
             .filter_map(|p| Some(frame.fwd(p.get(0)?.as_f64()?, p.get(1)?.as_f64()?)))
             .collect();
         let norm = normalize_ring(&pts);
         (norm.len() >= 3).then_some(norm)
-    });
+    };
+    let footprint_ring_m = parse_ring_array(fs_diag.and_then(|d| d.get("subject")))
+        .or_else(|| parse_lat_lon_ring(fs_house.and_then(|h| h.get("footprint"))))
+        .or_else(|| parse_lat_lon_ring(geo.and_then(|g| g.get("buildingFootprint"))));
 
     Some(SolarPropertyContext {
         lat,
@@ -3031,7 +3205,7 @@ impl DataExtensionAdapter for SolarPotentialAdapter {
                 return Ok(Vec::new());
             }
 
-            let mut scene_val: Option<Value> = query
+            let scene_val: Option<Value> = query
                 .extra_params
                 .get("scene_json")
                 .and_then(|s| serde_json::from_str::<Value>(s).ok());
@@ -3048,7 +3222,7 @@ impl DataExtensionAdapter for SolarPotentialAdapter {
                     lon,
                     address: query.address.clone(),
                     city: query.city.clone(),
-                    state: query.state.clone(),
+                    state: normalize_us_state_abbr(&query.state),
                     zip: query.zip.clone(),
                     county_name: query.county_name.clone().unwrap_or_default(),
                     is_condo_or_attached: query.is_condo_or_attached.unwrap_or(false),
@@ -3094,7 +3268,13 @@ impl DataExtensionAdapter for SolarPotentialAdapter {
                 }
             }
 
-            if scene_val.is_none() && !http.is_offline_external_blocked() && lidar_enabled(env) {
+            let scene_fut = async {
+                if let Some(existing) = scene_val {
+                    return Some(existing);
+                }
+                if http.is_offline_external_blocked() || !lidar_enabled(env) {
+                    return None;
+                }
                 let scene_input = report_val
                     .as_ref()
                     .and_then(scene_input_from_report)
@@ -3108,7 +3288,7 @@ impl DataExtensionAdapter for SolarPotentialAdapter {
                     .get("DATA_DIR")
                     .map(|s| Path::new(s).to_path_buf())
                     .filter(|p| p.is_dir());
-                if let Ok(h3d_out) = build_house3d_with_budget(
+                build_house3d_with_budget(
                     http,
                     env,
                     data_dir.as_deref(),
@@ -3116,17 +3296,17 @@ impl DataExtensionAdapter for SolarPotentialAdapter {
                     LIDAR_BUDGET_DETACHED,
                 )
                 .await
-                {
-                    scene_val = Some(h3d_out.scene);
-                }
-            }
+                .ok()
+                .map(|h3d_out| h3d_out.scene)
+            };
 
-            let (climate, horizon) = tokio::join!(
+            let (scene_resolved, climate, horizon) = tokio::join!(
+                scene_fut,
                 fetch_nasa_power_climatology(http, lat, lon),
                 fetch_pvgis_horizon(http, lat, lon),
             );
             let output = compute_solar_from_scene_and_climate(
-                scene_val.as_ref(),
+                scene_resolved.as_ref(),
                 &climate,
                 &horizon,
                 &ctx,
@@ -3520,5 +3700,41 @@ pub mod egrid {
             return &EGRID_SUBREGIONS[idx as usize];
         }
         &EGRID_SUBREGIONS[NATIONAL_IDX as usize]
+    }
+}
+
+#[cfg(test)]
+mod solar_context_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn solar_context_does_not_false_positive_when_facts_solar_pv_has_solar_false() {
+        let rep = json!({
+            "geo": { "lat": 37.2918, "lon": -121.9118, "city": "San Jose", "state": "CA", "zip": "95125" },
+            "facts": {
+                "solarPv": { "hasSolar": false, "permits": [], "totalKw": 0.0 },
+                "solarPvKw": 0.0
+            },
+            "condition": {
+                "solar": { "hasSolar": false, "permits": [] }
+            }
+        });
+        let ctx = solar_context_from_report(&rep).expect("solar context");
+        assert!(
+            !ctx.has_existing_solar,
+            "hasSolar: false object in facts.solarPv must not trigger Permitted PV Detected"
+        );
+        assert_eq!(ctx.existing_solar_kw, None);
+
+        let rep_pos = json!({
+            "geo": { "lat": 37.2918, "lon": -121.9118, "city": "San Jose", "state": "CA", "zip": "95125" },
+            "facts": {
+                "solarPv": { "hasSolar": true, "permits": [{ "permitNumber": "SOL-1" }], "totalKw": 6.4 }
+            }
+        });
+        let ctx_pos = solar_context_from_report(&rep_pos).expect("solar context positive");
+        assert!(ctx_pos.has_existing_solar);
+        assert_eq!(ctx_pos.existing_solar_kw, Some(6.4));
     }
 }

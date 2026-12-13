@@ -165,8 +165,15 @@ pub(crate) fn apply_visitor_cookie_if_needed(resp: &mut Response, new_vid: Optio
     let Some(vid) = new_vid.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
+    let is_secure = std::env::var("SESSION_COOKIE_SECURE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        || std::env::var("PUBLIC_BASE_URL")
+            .ok()
+            .is_some_and(|u| u.trim().to_ascii_lowercase().starts_with("https://"));
+    let secure_attr = if is_secure { "; Secure" } else { "" };
     let cookie_str = format!(
-        "{VISITOR_COOKIE_NAME}={vid}; Path=/; Max-Age={VISITOR_COOKIE_TTL_SECS}; HttpOnly; SameSite=Lax"
+        "{VISITOR_COOKIE_NAME}={vid}; Path=/; Max-Age={VISITOR_COOKIE_TTL_SECS}; HttpOnly; SameSite=Lax{secure_attr}"
     );
     if let Ok(hv) = HeaderValue::from_str(&cookie_str) {
         resp.headers_mut().append(header::SET_COOKIE, hv);
@@ -778,13 +785,7 @@ async fn execute_extension_summary(
                         )
                         .await;
                     }
-                    return Ok(building_summary_response(
-                        &snap.id,
-                        &snap.slug,
-                        &snap.address,
-                        &snap.step,
-                        &base_origin,
-                    ));
+                    return Ok(building_summary_response(&snap, &snap.step, &base_origin));
                 }
             }
         } else if raw_addr_param.is_none() {
@@ -886,13 +887,7 @@ async fn execute_extension_summary(
         if let Some(existing) = state.job_mgr.jobs_by_slug.get(&raw_slug) {
             let snap = existing.snapshot();
             if !snap.done && snap.error.is_none() {
-                return Ok(building_summary_response(
-                    &snap.id,
-                    &snap.slug,
-                    &snap.address,
-                    &snap.step,
-                    &base_origin,
-                ));
+                return Ok(building_summary_response(&snap, &snap.step, &base_origin));
             }
         }
         return Ok(json_response_with_cache(
@@ -937,13 +932,15 @@ async fn execute_extension_summary(
                 build_extension_summary_payload(&rec.slug, &rec.report, &hints, &base_origin);
             Ok(json_response_with_cache(StatusCode::OK, payload, true))
         }
-        res @ (ReportResolution::InFlight(_) | ReportResolution::Spawned(_)) => {
+        res @ (ReportResolution::InFlight(_)
+        | ReportResolution::Spawned(_)
+        | ReportResolution::RemoteInFlight(_)) => {
             let is_spawned = matches!(res, ReportResolution::Spawned(_));
-            let handle = match res {
-                ReportResolution::InFlight(h) | ReportResolution::Spawned(h) => h,
+            let snap = match res {
+                ReportResolution::InFlight(h) | ReportResolution::Spawned(h) => h.snapshot(),
+                ReportResolution::RemoteInFlight(s) => *s,
                 _ => unreachable!(),
             };
-            let snap = handle.snapshot();
             // Only surface synchronous 422 when joining an already-errored in-flight handle;
             // a freshly spawned build returns `202 Accepted` so callers poll `/api/job/:id`
             // deterministically without racing fast cache-hit geocode misses.
@@ -989,17 +986,11 @@ async fn execute_extension_summary(
                 }
             }
             let step = if snap.error.is_some() {
-                "Verifying street address & parcel location…"
+                "Preparing property analysis…"
             } else {
                 snap.step.as_str()
             };
-            Ok(building_summary_response(
-                &snap.id,
-                &snap.slug,
-                &snap.address,
-                step,
-                &base_origin,
-            ))
+            Ok(building_summary_response(&snap, step, &base_origin))
         }
         ReportResolution::RefreshLimited(st) => {
             Ok(crate::web::server::daily_refresh_limit_response(
@@ -1011,25 +1002,29 @@ async fn execute_extension_summary(
 }
 
 fn building_summary_response(
-    job_id: &str,
-    slug: &str,
-    address: &str,
+    snap: &crate::web::orchestrator::JobSnapshot,
     step: &str,
     base_origin: &str,
 ) -> Response {
-    let enc_job = urlencoding::encode(job_id);
-    let enc_slug = urlencoding::encode(slug);
-    let enc_addr = urlencoding::encode(address);
-    json_response_with_cache(
+    let enc_job = urlencoding::encode(&snap.id);
+    let enc_slug = urlencoding::encode(&snap.slug);
+    let enc_addr = urlencoding::encode(&snap.address);
+    let mut resp = json_response_with_cache(
         StatusCode::ACCEPTED,
         json!({
             "ok": true,
             "status": "building",
             "cached": false,
-            "slug": slug,
-            "address": address,
+            "slug": snap.slug,
+            "address": snap.address,
             "step": step,
-            "jobId": job_id,
+            "progressPct": snap.progress_pct,
+            "completedStages": snap.completed_stages,
+            "totalStages": snap.total_stages,
+            "activeStages": snap.active_stages,
+            "stages": snap.stages,
+            "seq": snap.seq,
+            "jobId": snap.id,
             "pollUrl": format!("{base_origin}/api/job/{enc_job}"),
             "summaryPollUrl": format!("{base_origin}/api/extension/summary?slug={enc_slug}"),
             "urls": {
@@ -1049,7 +1044,12 @@ fn building_summary_response(
             }
         }),
         false,
-    )
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, max-age=0"),
+    );
+    resp
 }
 
 pub fn build_extension_summary_payload(
@@ -2521,7 +2521,7 @@ async fn execute_deal_room_compare(
             json!({
                 "ok": false,
                 "code": "DEAL_ROOM_REPORTS_MISSING",
-                "error": "At least 2 cached property reports are required for Deal Room comparison.",
+                "error": "At least 2 analyzed property reports are required for Deal Room comparison.",
                 "missingSlugs": missing,
             }),
         ));
@@ -2768,7 +2768,7 @@ pub fn render_deal_room_html_with_brand(
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            r#"<div class="notice">Note: Uncached report slug(s) skipped: <b>{joined}</b>. Analyze those addresses first to include them in the matrix.</div>"#
+            r#"<div class="notice">Note: Some selected properties do not have full reports yet: <b>{joined}</b>. Analyze those addresses first to include them in the comparison.</div>"#
         )
     };
 
@@ -2832,10 +2832,10 @@ pub fn render_deal_room_html_with_brand(
             .join(" · ");
 
             thead_cols.push_str(&format!(
-                r#"<th class="prop-col {wcls}">
+                r#"<th scope="col" class="prop-col {wcls}">
                     <div class="prop-top">
                       <span class="ptype">{ptype}</span>
-                      <a class="rm-link" href="{rem_href}" title="Remove from Deal Room">×</a>
+                      <a class="rm-link" href="{rem_href}" aria-label="Remove {street} from Deal Room" title="Remove from Deal Room">×</a>
                     </div>
                     <a class="prop-link" href="/r/{slug_attr}/">{street}</a>
                     <div class="prop-sub">{csz}</div>
@@ -2881,7 +2881,7 @@ pub fn render_deal_room_html_with_brand(
                 en_lbl
             };
             format!(
-                r#"<tr><th class="row-lbl"><span data-en="{en_a}" data-zh="{zh_a}" data-es="{es_a}">{init_t}</span></th>{tds}</tr>"#,
+                r#"<tr><th scope="row" class="row-lbl"><span data-en="{en_a}" data-zh="{zh_a}" data-es="{es_a}">{init_t}</span></th>{tds}</tr>"#,
                 en_a = encode_double_quoted_attribute(en_lbl),
                 zh_a = encode_double_quoted_attribute(zh_lbl),
                 es_a = encode_double_quoted_attribute(es_lbl),
@@ -3178,9 +3178,9 @@ pub fn render_deal_room_html_with_brand(
         let dim_es = t(&LANG_ES, "deal-room-dimension");
         let dim_init = if init_lang == "zh" { &dim_zh } else if init_lang == "es" { &dim_es } else { &dim_en };
         format!(
-            r#"<div class="matrix-wrap">
+            r#"<div class="matrix-wrap" role="region" aria-label="Property comparison matrix" tabindex="0">
                 <table class="matrix" id="dealRoomTable">
-                  <thead><tr><th class="corner"><span data-en="{dim_en}" data-zh="{dim_zh}" data-es="{dim_es}">{dim_init}</span></th>{thead_cols}</tr></thead>
+                  <thead><tr><th scope="col" class="corner"><span data-en="{dim_en}" data-zh="{dim_zh}" data-es="{dim_es}">{dim_init}</span></th>{thead_cols}</tr></thead>
                   <tbody>{rows_html}</tbody>
                 </table>
               </div>"#,
@@ -3209,6 +3209,9 @@ pub fn render_deal_room_html_with_brand(
     let quick_en = t(&LANG_EN, "deal-room-quick-add");
     let quick_zh = t(&LANG_ZH, "deal-room-quick-add");
     let quick_es = t(&LANG_ES, "deal-room-quick-add");
+    let disc_en = t(&LANG_EN, "footer-ai-disclaimer");
+    let disc_zh = t(&LANG_ZH, "footer-ai-disclaimer");
+    let disc_es = t(&LANG_ES, "footer-ai-disclaimer");
     let brand_slug = slugify(eff_brand);
     let default_csv_name = if brand_slug.is_empty() {
         "deal-room-comparison.csv".to_string()
@@ -3245,15 +3248,36 @@ pub fn render_deal_room_html_with_brand(
         .replace('\u{2029}', "\\u2029");
 
     format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="{html_lang}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
   <title>{page_title}</title>
   {fav}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap" rel="stylesheet">
+  <script type="speculationrules">
+  {{
+    "prefetch": [{{
+      "where": {{
+        "and": [
+          {{ "href_matches": "/*" }},
+          {{ "not": {{ "href_matches": "/api/*" }} }},
+          {{ "not": {{ "href_matches": "/admin*" }} }},
+          {{ "not": {{ "href_matches": "/ops*" }} }},
+          {{ "not": {{ "href_matches": "/logout*" }} }},
+          {{ "not": {{ "href_matches": "/report*" }} }},
+          {{ "not": {{ "selector_matches": "[rel~=nofollow], .no-speculate" }} }}
+        ]
+      }},
+      "eagerness": "conservative"
+    }}]
+  }}
+  </script>
   <style>
     :root, html[data-theme="light"] {{
       color-scheme: light;
@@ -3354,11 +3378,42 @@ pub fn render_deal_room_html_with_brand(
       --shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65);
     }}
     * {{ box-sizing: border-box; }}
+    html {{ scrollbar-gutter: stable; }}
     body {{
       margin: 0;
       background: var(--bg);
       color: var(--ink);
       font: 14px/1.5 Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    }}
+    h1, h2, h3 {{ text-wrap: balance; }}
+    p, li, .muted {{ text-wrap: pretty; }}
+    .visually-hidden:where(:not(:focus-within, :active)) {{
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }}
+    .skip-link {{
+      position: fixed;
+      top: 8px;
+      left: 8px;
+      z-index: 10000;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--brand-solid);
+      color: #fff;
+      font-weight: 700;
+      text-decoration: none;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }}
+    :where(a, button, [tabindex]):focus-visible {{
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
     }}
     .topbar {{
       position: sticky;
@@ -3536,27 +3591,66 @@ pub fn render_deal_room_html_with_brand(
       .matrix-wrap {{ box-shadow: none; border: 1px solid #cbd5e1; overflow: visible; }}
       table.matrix th.corner, table.matrix th.row-lbl {{ position: static; }}
       table.matrix tr {{ break-inside: avoid; page-break-inside: avoid; }}
+      .dr-footer {{ display: none !important; }}
+    }}
+    .dr-footer {{
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 14px 22px 28px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .dr-footer nav {{ display: flex; gap: 14px; flex-wrap: wrap; }}
+    .dr-footer a {{ color: var(--muted); text-decoration: none; font-weight: 600; }}
+    .dr-footer a:hover {{ color: var(--brand-ink); text-decoration: underline; }}
+    .dr-footer-disclaimer {{ flex: 1 0 100%; font-size: 11.5px; line-height: 1.45; color: var(--muted); opacity: .92; margin-top: 2px; }}
+    @media (prefers-reduced-motion: reduce) {{
+      .tbtn, .add-chip, .prop-link, .rm-link {{ transition: none; }}
+    }}
+    @media (forced-colors: active) {{
+      .skip-link {{ background: Canvas; color: LinkText; border: 2px solid ButtonText; }}
+      .tbtn.pri, .wbadge {{ border: 2px solid Highlight; }}
+      .matrix-wrap, .picker-bar, .empty-box, .notice {{ border: 1px solid CanvasText; }}
+      :where(a, button, [tabindex]):focus-visible {{ outline: 2px solid Highlight; outline-offset: 2px; }}
     }}
   </style>
 </head>
 <body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
   <header class="topbar">
     <div style="display:flex;align-items:center;gap:12px">
       <a class="logo" href="/">{mark}<span>{brand_wordmark} <span data-en="Deal Room" data-zh="比房对比室" data-es="Comparador">Deal Room</span></span></a>
       <span style="font-size:12.5px;color:var(--muted);font-weight:600" data-en="{sub_en}" data-zh="{sub_zh}" data-es="{sub_es}">{sub_init}</span>
     </div>
-    <div class="toolbar">
+    <nav class="toolbar" aria-label="Deal Room controls">
       <button type="button" class="tbtn" id="langBtn">{lang_btn_txt}</button>
       <button type="button" class="tbtn" id="csvBtn"{export_disabled_attr}><span data-en="{csv_en}" data-zh="{csv_zh}" data-es="{csv_es}">{csv_init}</span></button>
       <button type="button" class="tbtn pri" id="printBtn"{export_disabled_attr}><span data-en="{print_en}" data-zh="{print_zh}" data-es="{print_es}">{print_init}</span></button>
-    </div>
+    </nav>
   </header>
 
-  <div class="container">
+  <main id="main-content" class="container" tabindex="-1">
+    <h1 class="visually-hidden">{page_title}</h1>
     {picker_section}
     {missing_banner}
     {matrix_html}
-  </div>
+  </main>
+
+  <footer class="dr-footer">
+    <span>{brand_wordmark}</span>
+    <nav aria-label="Footer">
+      <a href="/">Home</a>
+      <a href="/shop">Shop Homes</a>
+      <a href="/alerts">Alerts</a>
+    </nav>
+    <div class="dr-footer-disclaimer" id="footerAiDisclaimer" data-en="{disc_en}" data-zh="{disc_zh}" data-es="{disc_es}">{disc_init}</div>
+  </footer>
 
   <script id="deal-room-data" type="application/json">{safe_script_json}</script>
   <script>{safe_i18next}</script>
@@ -3726,7 +3820,7 @@ pub fn render_deal_room_html_with_brand(
   </script>
   <script>{safe_core_js}</script>
 </body>
-</html>"#,
+</html>"##,
         html_lang = if init_lang == "zh" { "zh-CN" } else if init_lang == "es" { "es" } else { "en" },
         page_title = encode_text(&page_title),
         brand_wordmark = brand_wordmark,
@@ -3751,6 +3845,10 @@ pub fn render_deal_room_html_with_brand(
         print_zh = encode_double_quoted_attribute(&print_zh),
         print_es = encode_double_quoted_attribute(&print_es),
         print_init = encode_text(if init_lang == "zh" { &print_zh } else if init_lang == "es" { &print_es } else { &print_en }),
+        disc_en = encode_double_quoted_attribute(&disc_en),
+        disc_zh = encode_double_quoted_attribute(&disc_zh),
+        disc_es = encode_double_quoted_attribute(&disc_es),
+        disc_init = encode_text(if init_lang == "zh" { &disc_zh } else if init_lang == "es" { &disc_es } else { &disc_en }),
         lang_btn_txt = if init_lang == "zh" { "🌐 中文" } else if init_lang == "es" { "🌐 ES" } else { "🌐 EN" },
         safe_core_js = safe_open_estate_core_js(),
         picker_section = if items.len() < 10 && (allow_local_recent || !add_chips_html.is_empty()) {
@@ -3761,7 +3859,7 @@ pub fn render_deal_room_html_with_brand(
                 ""
             };
             format!(
-                r#"<div class="picker-bar" id="dealRoomPicker"{style_attr}><b style="font-size:12px;color:var(--muted)" data-en="{q_en}" data-zh="{q_zh}" data-es="{q_es}">{q_init}</b>{add_chips_html}</div>"#,
+                r#"<nav class="picker-bar" id="dealRoomPicker" aria-label="Quick add properties"{style_attr}><b style="font-size:12px;color:var(--muted)" data-en="{q_en}" data-zh="{q_zh}" data-es="{q_es}">{q_init}</b>{add_chips_html}</nav>"#,
                 style_attr = style_attr,
                 q_en = encode_double_quoted_attribute(&quick_en),
                 q_zh = encode_double_quoted_attribute(&quick_zh),

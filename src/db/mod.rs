@@ -59,7 +59,7 @@ pub use schema::{
 
 use crate::scoring::factors::HomeFactors;
 use crate::shared::{
-    humanize_progress_step, normalize_retired_brand, now_iso, now_unix_ms, now_unix_secs, round_n,
+    normalize_retired_brand, now_iso, now_unix_ms, now_unix_secs, round_n,
     scrub_competitor_brands, sha256_hex, EnvConfig,
 };
 use anyhow::{anyhow, bail, Context, Result};
@@ -85,7 +85,8 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::pin::Pin;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
@@ -396,6 +397,10 @@ pub struct UserSearchHistoryEntry {
     pub updated_at: String,
 }
 
+static NEXT_DB_STORE_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+type ExtensionSchemaCellMap = Arc<RwLock<HashMap<&'static str, Arc<OnceCell<()>>>>>;
+
 #[derive(Clone)]
 pub struct DbStore {
     pub backend: DbBackend,
@@ -404,7 +409,9 @@ pub struct DbStore {
     pub l1_llm: Cache<String, (i64, Value)>,
     pub l1_market_snapshots: Cache<String, Value>,
     l1_report_slugs: Cache<i64, String>,
+    instance_id: u64,
     schema_ready: Arc<OnceCell<()>>,
+    extension_schema_cells: ExtensionSchemaCellMap,
 }
 
 impl std::fmt::Debug for DbStore {
@@ -621,27 +628,74 @@ pub(crate) fn default_sqlite_path() -> String {
     }
 }
 
+fn estimate_cached_report_record_bytes(k: &str, v: &CachedReportRecord) -> u32 {
+    let bytes = k.len()
+        + v.slug.len()
+        + v.display_address.len()
+        + v.zip.as_deref().map_or(0, str::len)
+        + v.rendered_html.as_deref().map_or(0, str::len)
+        + v.updated_at.len()
+        + crate::memory_guard::estimate_json_value_bytes(&v.report)
+        + 128;
+    crate::memory_guard::weigh_bytes(bytes)
+}
+
 fn build_l1_caches() -> (
     Cache<String, CachedReportRecord>,
     Cache<String, (i64, Value)>,
     Cache<String, Value>,
     Cache<i64, String>,
 ) {
+    let l1_reports_max_bytes = crate::memory_guard::cache_budget_bytes(
+        "DB_L1_REPORTS_MAX_BYTES",
+        64 * 1024 * 1024,
+        1024 * 1024,
+        512 * 1024 * 1024,
+    );
+    let l1_llm_max_bytes = crate::memory_guard::cache_budget_bytes(
+        "DB_L1_LLM_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
+    let l1_market_max_bytes = crate::memory_guard::cache_budget_bytes(
+        "DB_L1_MARKET_SNAPSHOTS_MAX_BYTES",
+        32 * 1024 * 1024,
+        512 * 1024,
+        256 * 1024 * 1024,
+    );
+
     let l1_reports = Cache::builder()
-        .max_capacity(512)
-        .time_to_live(Duration::from_secs(86400 * 7))
+        .weigher(|k: &String, v: &CachedReportRecord| estimate_cached_report_record_bytes(k, v))
+        .max_capacity(l1_reports_max_bytes)
+        .time_to_live(Duration::from_secs(86_400))
+        .time_to_idle(Duration::from_secs(2 * 3_600))
         .build();
     let l1_llm = Cache::builder()
-        .max_capacity(2_048)
-        .time_to_live(Duration::from_secs(86400 * 30))
+        .weigher(|k: &String, v: &(i64, Value)| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(&v.1) + 64,
+            )
+        })
+        .max_capacity(l1_llm_max_bytes)
+        .time_to_live(Duration::from_secs(7 * 86_400))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build();
     let l1_market_snapshots = Cache::builder()
-        .max_capacity(2_048)
-        .time_to_live(Duration::from_secs(86400 * 7))
+        .weigher(|k: &String, v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(l1_market_max_bytes)
+        .time_to_live(Duration::from_secs(86_400))
+        .time_to_idle(Duration::from_secs(2 * 3_600))
         .build();
     let l1_report_slugs = Cache::builder()
-        .max_capacity(512)
-        .time_to_live(Duration::from_secs(86400 * 7))
+        .weigher(|_k: &i64, v: &String| crate::memory_guard::weigh_bytes(v.len() + 64))
+        .max_capacity(256 * 1024)
+        .time_to_live(Duration::from_secs(86_400))
+        .time_to_idle(Duration::from_secs(2 * 3_600))
         .build();
     (l1_reports, l1_llm, l1_market_snapshots, l1_report_slugs)
 }
@@ -1137,6 +1191,7 @@ impl DbStore {
         } else {
             SqlitePoolOptions::new()
                 .max_connections(16)
+                .acquire_timeout(Duration::from_secs(15))
                 .idle_timeout(Duration::from_secs(300))
                 .connect_with(opts)
                 .await
@@ -1151,7 +1206,9 @@ impl DbStore {
             l1_llm,
             l1_market_snapshots,
             l1_report_slugs,
+            instance_id: NEXT_DB_STORE_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             schema_ready: Arc::new(OnceCell::new()),
+            extension_schema_cells: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -1170,9 +1227,10 @@ impl DbStore {
         let pool = MySqlPoolOptions::new()
             .max_connections(max_conns)
             .min_connections(2)
+            .acquire_timeout(Duration::from_secs(15))
             .idle_timeout(Duration::from_secs(300))
             .max_lifetime(Duration::from_secs(1800))
-            .test_before_acquire(true)
+            .test_before_acquire(false)
             .connect_with(opts)
             .await
             .context("Failed to connect MySQL pool")?;
@@ -1185,8 +1243,14 @@ impl DbStore {
             l1_llm,
             l1_market_snapshots,
             l1_report_slugs,
+            instance_id: NEXT_DB_STORE_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             schema_ready: Arc::new(OnceCell::new()),
+            extension_schema_cells: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn mysql_pool(&self) -> Option<&sqlx::MySqlPool> {
@@ -1276,6 +1340,98 @@ impl DbStore {
             })
             .await?;
         Ok(())
+    }
+
+    fn extension_schema_cell(&self, key: &'static str) -> Arc<OnceCell<()>> {
+        let existing = self
+            .extension_schema_cells
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned();
+        match existing {
+            Some(c) => c,
+            None => {
+                let mut map = self
+                    .extension_schema_cells
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                Arc::clone(
+                    map.entry(key)
+                        .or_insert_with(|| Arc::new(OnceCell::new())),
+                )
+            }
+        }
+    }
+
+    /// Returns `true` if the memoized extension schema key is already initialized on this `DbStore`.
+    pub fn is_extension_schema_ready(&self, key: &'static str) -> bool {
+        self.extension_schema_cells
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .is_some_and(|cell| cell.initialized())
+    }
+
+    /// Clears a memoized extension schema entry on this `DbStore` so subsequent callers re-run init
+    /// (e.g. after `SECONDARY_UNLOAD` of HeatWave Rapid tables).
+    pub fn invalidate_extension_schema(&self, key: &'static str) {
+        self.extension_schema_cells
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    /// Memoizes an external/extension schema initializer once per `DbStore` pool instance
+    /// (shared across clones of the same `DbStore`, isolated across distinct `DbStore` instances).
+    /// Concurrent callers serialize cleanly via `tokio::sync::OnceCell`; failed attempts are not
+    /// cached so subsequent callers can retry.
+    pub async fn ensure_extension_schema<F, Fut>(&self, key: &'static str, init: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let cell = self.extension_schema_cell(key);
+        cell.get_or_try_init(|| async {
+            init().await?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Like [`Self::ensure_extension_schema`], but only permanently seals the memoization cell when
+    /// `init` returns `Ok(true)`. Returning `Ok(false)` leaves the cell unsealed so a later caller
+    /// can retry (e.g. HeatWave Rapid temporarily offline at server startup), while still
+    /// serializing concurrent callers cleanly via `tokio::sync::OnceCell`.
+    pub async fn ensure_extension_schema_conditional<F, Fut>(
+        &self,
+        key: &'static str,
+        init: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<bool>>,
+    {
+        enum ConditionalErr {
+            NotReady,
+            Fatal(anyhow::Error),
+        }
+        let cell = self.extension_schema_cell(key);
+        match cell
+            .get_or_try_init(|| async {
+                match init().await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(ConditionalErr::NotReady),
+                    Err(e) => Err(ConditionalErr::Fatal(e)),
+                }
+            })
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(ConditionalErr::NotReady) => Ok(false),
+            Err(ConditionalErr::Fatal(e)) => Err(e),
+        }
     }
 
     /// Runs `ANALYZE TABLE` on core listing tables after bulk MySQL migration/seeding.
@@ -1789,6 +1945,10 @@ fn build_typed_section_summary(
                 fema_nri_composite_score: None,
                 overall_safety_score: h.pointer("/scores/overall").and_then(Value::as_f64),
                 highlights: Vec::new(),
+                recent_earthquakes: Vec::new(),
+                recent_earthquakes_radius_km: h
+                    .pointer("/earthquake/recentRadiusKm")
+                    .and_then(Value::as_f64),
             }))
         }
         _ => None,
@@ -2421,7 +2581,39 @@ impl DbStore {
         Ok(())
     }
 
+    /// Reads and reassembles ONLY the requested `ReportSectionKind`s for `slug`, bypassing
+    /// `l1_reports` and skipping `zip_market_snapshots` rehydration unless
+    /// `ReportSectionKind::ReportSectionMarket` is requested.
+    ///
+    /// Designed for streaming batch readers (such as watched-ZIP listing harvest) so peak heap
+    /// remains O(1) per report and L1 caches are never polluted by background scans.
+    pub async fn get_cached_report_sections_value(
+        &self,
+        slug: &str,
+        kinds: &[ReportSectionKind],
+    ) -> Result<Option<Value>> {
+        self.ensure_schema().await?;
+        let sections = self.get_report_sections(slug, kinds).await?;
+        if sections.is_empty() {
+            return Ok(None);
+        }
+        let mut report = reassemble_report_from_sections(&sections)?;
+        if kinds.contains(&ReportSectionKind::ReportSectionMarket) {
+            self.rehydrate_market_snapshots_batch(std::slice::from_mut(&mut report))
+                .await?;
+        }
+        Ok(Some(report))
+    }
+
     pub async fn get_cached_report(&self, slug: &str) -> Result<Option<CachedReportRecord>> {
+        self.get_cached_report_inner(slug, true).await
+    }
+
+    async fn get_cached_report_inner(
+        &self,
+        slug: &str,
+        populate_l1: bool,
+    ) -> Result<Option<CachedReportRecord>> {
         let clean_slug = slug.trim();
         if clean_slug.is_empty() {
             return Ok(None);
@@ -2498,12 +2690,14 @@ impl DbStore {
             osrm_degraded,
             updated_at: proto::unix_ts_to_iso(hdr.updated_ts),
         };
-        self.l1_report_slugs
-            .insert(hdr_report_id, clean_slug.to_string())
-            .await;
-        self.l1_reports
-            .insert(clean_slug.to_string(), rec.clone())
-            .await;
+        if populate_l1 {
+            self.l1_report_slugs
+                .insert(hdr_report_id, clean_slug.to_string())
+                .await;
+            self.l1_reports
+                .insert(clean_slug.to_string(), rec.clone())
+                .await;
+        }
         Ok(Some(rec))
     }
 
@@ -2812,7 +3006,7 @@ impl DbStore {
         let headers = self.list_osrm_degraded_report_headers(limit).await?;
         let mut out = Vec::with_capacity(headers.len());
         for h in headers {
-            if let Some(rec) = self.get_cached_report(&h.slug).await? {
+            if let Some(rec) = self.get_cached_report_inner(&h.slug, false).await? {
                 out.push(rec);
             }
         }
@@ -2842,21 +3036,42 @@ impl DbStore {
         Ok(rows.into_iter().flatten().collect())
     }
 
-    pub async fn list_cached_reports_by_zip(&self, zip: &str) -> Result<Vec<Value>> {
+    /// Returns slugs of cached reports in `zip` ordered newest-first, without loading or
+    /// decompressing any section blobs. Pass `Some(limit)` to bound batch scans.
+    pub async fn list_cached_report_slugs_by_zip(
+        &self,
+        zip: &str,
+        limit: Option<i64>,
+    ) -> Result<Vec<String>> {
         self.ensure_schema().await?;
-        let slugs: Vec<String> = self
-            .fetch_all_mapped_raw(
+        let rows = if let Some(lim) = limit {
+            let safe_limit = lim.clamp(1, 5_000);
+            self.fetch_all_mapped_raw(
+                "SELECT slug FROM cached_reports WHERE zip = ? ORDER BY updated_ts DESC LIMIT ?",
+                &[SqlParam::from(zip.trim()), SqlParam::I64(safe_limit)],
+                |r| r.opt_str("slug"),
+            )
+            .await?
+        } else {
+            self.fetch_all_mapped_raw(
                 "SELECT slug FROM cached_reports WHERE zip = ? ORDER BY updated_ts DESC",
                 &[SqlParam::from(zip.trim())],
                 |r| r.opt_str("slug"),
             )
             .await?
-            .into_iter()
-            .flatten()
-            .collect();
+        };
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    /// Full-report batch reader by ZIP (bounded to 100 most recent reports and bypassing
+    /// `l1_reports` insertion to prevent OOM). Streaming callers such as ZIP listing sync
+    /// should use [`Self::list_cached_report_slugs_by_zip`] +
+    /// [`Self::get_cached_report_sections_value`] instead.
+    pub async fn list_cached_reports_by_zip(&self, zip: &str) -> Result<Vec<Value>> {
+        let slugs = self.list_cached_report_slugs_by_zip(zip, Some(100)).await?;
         let mut out = Vec::with_capacity(slugs.len());
         for sl in slugs {
-            if let Some(rec) = self.get_cached_report(&sl).await? {
+            if let Some(rec) = self.get_cached_report_inner(&sl, false).await? {
                 out.push(rec.report);
             }
         }
@@ -3288,6 +3503,14 @@ impl DbStore {
 
     // ---------------------------------------------------------------- Report Build Queue CRUD
     pub async fn upsert_build_queue_job(&self, input: &BuildQueueJobInput) -> Result<()> {
+        self.upsert_build_queue_job_with_worker(input, None).await
+    }
+
+    pub async fn upsert_build_queue_job_with_worker(
+        &self,
+        input: &BuildQueueJobInput,
+        worker_id: Option<&str>,
+    ) -> Result<()> {
         let clean_slug: String = input.slug.trim().chars().take(180).collect();
         let clean_addr: String = input.address.trim().chars().take(255).collect();
         if clean_slug.is_empty() || clean_addr.is_empty() {
@@ -3305,6 +3528,11 @@ impl DbStore {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(64).collect::<String>())
             .or_else(|| existing.as_ref().and_then(|e| e.id.clone()));
+        let effective_worker_id = worker_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>())
+            .or_else(|| existing.as_ref().and_then(|e| e.worker_id.clone()));
         let created_ts = existing
             .as_ref()
             .and_then(|e| proto::iso_to_unix_ts(&e.created_at))
@@ -3349,6 +3577,7 @@ impl DbStore {
                 ("status", SqlParam::I64(status_code as i64)),
                 ("run_ai", SqlParam::I64(i64::from(input.ai_requested))),
                 ("attempts", SqlParam::I64(attempts)),
+                ("worker_id", SqlParam::from(effective_worker_id.as_deref())),
                 ("progress_msg", SqlParam::from(progress_msg.as_deref())),
                 ("last_error", SqlParam::from(last_error.as_deref())),
                 ("created_ts", SqlParam::I64(created_ts)),
@@ -3362,10 +3591,133 @@ impl DbStore {
         Ok(())
     }
 
+    /// Persists live in-flight progress (`progress_msg`, `heartbeat_ts`, `updated_ts`) for an
+    /// active build without ever overwriting terminal `complete` (`3`) or `failed` (`4`) rows.
+    pub async fn update_build_queue_progress(
+        &self,
+        slug: &str,
+        job_id: Option<&str>,
+        worker_id: Option<&str>,
+        progress_msg: &str,
+    ) -> Result<()> {
+        let clean_slug: String = slug.trim().chars().take(180).collect();
+        let clean_jid: Option<String> = job_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect());
+        if clean_slug.is_empty() && clean_jid.is_none() {
+            return Ok(());
+        }
+        let clean_msg: String = progress_msg.trim().chars().take(200).collect();
+        if clean_msg.is_empty() {
+            return Ok(());
+        }
+        let clean_worker: Option<String> = worker_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect());
+        self.ensure_schema().await?;
+        let now_ts = now_unix_secs();
+
+        match (clean_jid.as_deref(), clean_worker.as_deref()) {
+            (Some(jid), Some(wid)) if !clean_slug.is_empty() => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, worker_id = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE (job_id = ? OR slug = ?) AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::from(wid),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(jid),
+                        SqlParam::from(clean_slug.as_str()),
+                    ],
+                )
+                .await?;
+            }
+            (Some(jid), None) if !clean_slug.is_empty() => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE (job_id = ? OR slug = ?) AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(jid),
+                        SqlParam::from(clean_slug.as_str()),
+                    ],
+                )
+                .await?;
+            }
+            (Some(jid), Some(wid)) => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, worker_id = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE job_id = ? AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::from(wid),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(jid),
+                    ],
+                )
+                .await?;
+            }
+            (Some(jid), None) => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE job_id = ? AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(jid),
+                    ],
+                )
+                .await?;
+            }
+            (None, Some(wid)) => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, worker_id = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE slug = ? AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::from(wid),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(clean_slug.as_str()),
+                    ],
+                )
+                .await?;
+            }
+            (None, None) => {
+                self.execute_params_raw(
+                    "UPDATE report_build_queue
+                     SET progress_msg = ?, heartbeat_ts = ?, updated_ts = ?
+                     WHERE slug = ? AND status IN (1, 2, 5)",
+                    &[
+                        SqlParam::from(clean_msg.as_str()),
+                        SqlParam::I64(now_ts),
+                        SqlParam::I64(now_ts),
+                        SqlParam::from(clean_slug.as_str()),
+                    ],
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
     fn decode_build_queue_job(r: &dyn DbRowExt) -> BuildQueueJobView {
         let slug = r.opt_str("slug").unwrap_or_default();
         let address = r.opt_str("address").unwrap_or_default();
         let job_id = r.opt_str("job_id").filter(|s| !s.is_empty());
+        let worker_id = r.opt_str("worker_id").filter(|s| !s.is_empty());
         let status_code = r.opt_i64("status").unwrap_or(2) as i32;
         let status = proto::build_job_status_from_code(status_code).to_string();
         let step = r.opt_str("progress_msg");
@@ -3385,11 +3737,19 @@ impl DbStore {
         let step_txt = step
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| status.clone());
+        let decoded = crate::shared::decode_build_queue_progress_msg(&step_txt);
+        let progress_pct = if done {
+            100
+        } else if ready {
+            std::cmp::Ord::max(decoded.progress_pct, 98)
+        } else {
+            decoded.progress_pct
+        };
         BuildQueueJobView {
             id: job_id,
             slug,
             address,
-            step: humanize_progress_step(&step_txt),
+            step: decoded.step,
             ready,
             done,
             error,
@@ -3398,11 +3758,18 @@ impl DbStore {
             attempts,
             created_at: proto::unix_ts_to_iso(created_ts),
             updated_at: proto::unix_ts_to_iso(updated_ts),
+            worker_id,
+            progress_pct,
+            completed_stages: decoded.completed_stages,
+            total_stages: decoded.total_stages,
+            active_stages: decoded.active_stages,
+            stages: decoded.stages,
+            seq: decoded.seq,
         }
     }
 
     async fn fetch_build_queue_raw_by_slug(&self, slug: &str) -> Result<Option<BuildQueueJobView>> {
-        let sql = "SELECT slug, address, job_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
+        let sql = "SELECT slug, address, job_id, worker_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
                    FROM report_build_queue WHERE slug = ?";
         self.fetch_optional_mapped(sql, &[SqlParam::from(slug)], Self::decode_build_queue_job)
             .await
@@ -3425,7 +3792,7 @@ impl DbStore {
         if clean_id.is_empty() {
             return Ok(None);
         }
-        let sql = "SELECT slug, address, job_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
+        let sql = "SELECT slug, address, job_id, worker_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
                    FROM report_build_queue
                    WHERE job_id = ?
                    ORDER BY CASE status WHEN 3 THEN 0 WHEN 5 THEN 1 WHEN 4 THEN 2 ELSE 3 END,
@@ -3445,7 +3812,7 @@ impl DbStore {
     ) -> Result<Vec<BuildQueueJobView>> {
         let cutoff_ts = now_unix_secs() - 86_400;
         let safe_limit = (limit.clamp(1, 200)) as i64;
-        let sql = "SELECT slug, address, job_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
+        let sql = "SELECT slug, address, job_id, worker_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
                    FROM report_build_queue
                    WHERE status IN (1, 2, 5)
                      AND attempts < 6
@@ -3498,7 +3865,7 @@ impl DbStore {
         let stale_secs = std::cmp::Ord::max(stale_ms, 0) / 1_000;
         let cutoff_ts = now_unix_secs() - stale_secs;
         let safe_limit = limit.clamp(1, 50);
-        let sql = "SELECT slug, address, job_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
+        let sql = "SELECT slug, address, job_id, worker_id, status, progress_msg, run_ai, attempts, last_error, created_ts, updated_ts
                    FROM report_build_queue
                    WHERE status IN (2, 5)
                      AND attempts < ?
@@ -3530,6 +3897,7 @@ impl DbStore {
                     Alias::new("slug"),
                     Alias::new("address"),
                     Alias::new("job_id"),
+                    Alias::new("worker_id"),
                     Alias::new("status"),
                     Alias::new("progress_msg"),
                     Alias::new("run_ai"),
@@ -3619,6 +3987,20 @@ impl DbStore {
         slug: &str,
         cached_hint: Option<&CachedReportRecord>,
     ) -> Result<ReportRefreshStatus> {
+        let gen_iso = cached_hint
+            .and_then(|rec| rec.report.pointer("/meta/generatedAt"))
+            .and_then(Value::as_str);
+        let upd_iso = cached_hint.map(|rec| rec.updated_at.as_str());
+        self.get_report_refresh_status_with_timestamps(slug, gen_iso, upd_iso)
+            .await
+    }
+
+    pub async fn get_report_refresh_status_with_timestamps(
+        &self,
+        slug: &str,
+        generated_at_hint: Option<&str>,
+        updated_at_hint: Option<&str>,
+    ) -> Result<ReportRefreshStatus> {
         let clean_slug: String = slug.trim().chars().take(180).collect();
         if clean_slug.is_empty() {
             return Ok(ReportRefreshStatus {
@@ -3633,19 +4015,20 @@ impl DbStore {
         let log_entry = self.get_report_refresh_entry(&clean_slug).await?;
         let (last_iso, last_unix) = if let Some((iso, unix, _)) = log_entry {
             (Some(iso), Some(unix))
-        } else if let Some(rec) = cached_hint {
-            let gen_iso = rec
-                .report
-                .pointer("/meta/generatedAt")
-                .and_then(Value::as_str)
+        } else if generated_at_hint.is_some() || updated_at_hint.is_some() {
+            let gen_iso = generated_at_hint
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
             let parsed_gen = gen_iso.as_deref().and_then(proto::iso_to_unix_ts);
             if let (Some(iso), Some(ts)) = (gen_iso, parsed_gen) {
                 (Some(iso), Some(ts))
-            } else if let Some(ts) = proto::iso_to_unix_ts(&rec.updated_at) {
-                (Some(rec.updated_at.clone()), Some(ts))
+            } else if let Some(upd) = updated_at_hint.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ts) = proto::iso_to_unix_ts(upd) {
+                    (Some(upd.to_string()), Some(ts))
+                } else {
+                    (None, None)
+                }
             } else {
                 (None, None)
             }
@@ -4579,18 +4962,27 @@ impl DbStore {
             return Ok(HashMap::new());
         }
         let cols = LISTING_FACTORS_COLS.join(", ");
-        let futs = valid.chunks(500).map(|chunk| {
-            let placeholders = vec!["?"; chunk.len()].join(", ");
-            let sql = format!(
-                "SELECT {cols} FROM listing_factors WHERE listing_sk IN ({placeholders})"
-            );
-            let params: Vec<SqlParam> = chunk.iter().map(|&k| SqlParam::I64(k)).collect();
-            async move {
-                self.fetch_all_mapped_raw(&sql, &params, decode_home_factors_proto_row)
-                    .await
-            }
-        });
-        let batches = futures::future::try_join_all(futs).await?;
+        let futs: Vec<_> = valid
+            .chunks(500)
+            .map(|chunk| {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!(
+                    "SELECT {cols} FROM listing_factors WHERE listing_sk IN ({placeholders})"
+                );
+                let params: Vec<SqlParam> = chunk.iter().map(|&k| SqlParam::I64(k)).collect();
+                async move {
+                    self.fetch_all_mapped_raw(&sql, &params, decode_home_factors_proto_row)
+                        .await
+                }
+            })
+            .collect();
+        let batches: Vec<Vec<HomeFactorsRowProto>> = {
+            use futures::stream::{self, StreamExt, TryStreamExt};
+            stream::iter(futs)
+                .buffer_unordered(4)
+                .try_collect()
+                .await?
+        };
         let mut out = HashMap::with_capacity(valid.len());
         for rows in batches {
             for row in rows {

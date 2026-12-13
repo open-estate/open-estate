@@ -18,13 +18,16 @@ use crate::web::render::{
 use minijinja::{context, AutoEscape, Environment};
 use once_cell::sync::Lazy;
 
-const HOME_TEMPLATE: &str = r###"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+const HOME_TEMPLATE: &str = r###"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="text-scale" content="scale">
 <script>(function(){try{var d=document,s=location&&location.search||'',m=s.match(/[?&]display_link=([^&#]*)/i),q=m?decodeURIComponent(m[1]).trim().toLowerCase():'';if(q==='1'||q==='true'){d.cookie='display_link=1; path=/; max-age=2592000; SameSite=Lax';}else if(q==='0'||q==='false'){d.cookie='display_link=0; path=/; max-age=0; SameSite=Lax';}var cm=(d.cookie||'').match(/(?:^|;\s*)display_link=([^;]*)/);var on=q==='1'||q==='true'?true:(q==='0'||q==='false'?false:Boolean(cm&&decodeURIComponent(cm[1].trim())==='1'));if(d.documentElement)d.documentElement.dataset.displayLinks=on?'1':'0';}catch(e){} })();</script>
 <title>{{ t_home_title }}</title>
 {{ favicon_tags | safe }}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<link rel="preload" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" as="style" crossorigin="" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""></noscript>
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <style>
 :root,html[data-theme="light"]{
   color-scheme:light;
@@ -97,7 +100,13 @@ html[data-theme="dark"]{
   --shadow-sm:0 2px 8px -4px rgba(0,0,0,.45);--shadow-md:0 10px 28px -18px rgba(0,0,0,.65);--shadow-lg:0 18px 40px -12px rgba(0,0,0,.72);
   --brand-hover-shadow:0 10px 26px -14px rgba(20,184,166,.38);
 }
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif}
+*{box-sizing:border-box}html{scrollbar-gutter:stable}body{margin:0;background:var(--bg);color:var(--ink);font:0.9375rem/1.55 Inter,system-ui,sans-serif}
+h1,h2,h3,.bq-head,.qtitle{text-wrap:balance}
+p,li,.sub,.bq-a,.qsub{text-wrap:pretty}
+.visually-hidden:where(:not(:focus-within,:active)){position:absolute !important;clip-path:inset(50%) !important;overflow:hidden !important;width:1px !important;height:1px !important;margin:-1px !important;padding:0 !important;border:0 !important;white-space:nowrap !important}
+.skip-link{position:fixed;top:8px;left:8px;z-index:10000;padding:10px 16px;border-radius:8px;background:var(--brand);color:#fff;font-weight:700;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+:where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid var(--brand-2);outline-offset:2px}
+search{display:block}
 input::placeholder,textarea::placeholder{color:var(--muted)}
 input[type="checkbox"],input[type="radio"],input[type="range"]{accent-color:var(--brand-2)}
 option{background:var(--surface);color:var(--ink)}
@@ -116,7 +125,7 @@ h1{font-size:32px;line-height:1.18;letter-spacing:-.75px;margin:0 0 7px;color:va
 #homeForm.invalid{border-color:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.18)}
 .home-pop{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:2000;display:flex;flex-direction:column;gap:6px;pointer-events:none}
 .addr-err{display:none;pointer-events:auto;padding:9px 13px;border-radius:11px;background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err-fg);font-size:13.5px;font-weight:600;line-height:1.45;box-shadow:var(--shadow-lg)}.addr-err.on{display:block}
-.sico{color:var(--muted);display:grid;place-items:center}#homeInput{flex:1;border:0;padding:11px 6px;font:inherit;font-size:16px;color:var(--ink);background:transparent;outline:none;min-width:0}
+.sico{color:var(--muted);display:grid;place-items:center}#homeInput{flex:1;border:0;padding:11px 6px;font:inherit;font-size:16px;color:var(--ink);background:transparent;min-width:0}#homeInput:focus-visible{outline:2px solid var(--brand-2);outline-offset:1px;border-radius:6px}
 .clr{border:0;background:var(--surface-3);color:var(--muted);width:26px;height:26px;border-radius:50%;font:700 15px/1 Inter,sans-serif;cursor:pointer;display:none;place-items:center;padding:0}.clr.on{display:grid}
 button.go{border:0;background:var(--brand);color:#fff;font:700 15px Inter,sans-serif;padding:12px 22px;border-radius:11px;cursor:pointer;white-space:nowrap}
 button.go:hover{background:var(--brand-hover)}
@@ -129,9 +138,17 @@ button.go:hover{background:var(--brand-hover)}
 .acfoot{padding:6px 14px;background:var(--surface-2);border-top:1px solid var(--line-faint);font-size:11px;color:var(--faint);display:flex;justify-content:space-between}
 .rhead{display:flex;justify-content:space-between;align-items:center;margin:22px 0 0;gap:12px}
 .clrhist{border:1px solid var(--line);background:var(--surface);color:var(--ink3);font:600 12px Inter,sans-serif;padding:5px 11px;border-radius:8px;cursor:pointer}.clrhist:hover{border-color:var(--border);color:var(--ink)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin-top:12px}.cardwrap{position:relative}.card{display:block;height:100%;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 32px 16px 16px;text-decoration:none;color:var(--ink);transition:border-color .15s,box-shadow .15s}.card:hover{border-color:var(--brand-2);box-shadow:var(--brand-hover-shadow)}.card.live{border-color:var(--warn-bd-2);background:var(--card-live-bg)}.card .a{font-weight:700;color:var(--ink)}.card .v{font-size:22px;font-weight:800;color:var(--brand-fg);margin:6px 0 2px}.card.live .v{font-size:15.5px;color:var(--warn-fg)}.card .s{font-size:12.5px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin-top:12px}.cardwrap{position:relative}.card{display:block;height:100%;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:38px 16px 16px 16px;text-decoration:none;color:var(--ink);transition:border-color .15s,box-shadow .15s}.card:hover{border-color:var(--brand-2);box-shadow:var(--brand-hover-shadow)}.card.live{border-color:var(--warn-bd-2);background:var(--card-live-bg)}.card .a{font-weight:700;color:var(--ink)}.card .v{font-size:22px;font-weight:800;color:var(--brand-fg);margin:6px 0 2px}.card.live .v{font-size:15.5px;color:var(--warn-fg)}.card .s{font-size:12.5px;color:var(--muted)}
+.card-corner-bar{position:absolute;top:10px;right:10px;display:inline-flex;align-items:center;gap:6px;z-index:2;pointer-events:none}
+.rc-status{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;line-height:1.2;padding:2.5px 8px;border-radius:999px;letter-spacing:.01em;white-space:nowrap}
+.rc-status::before{content:'';width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+.rc-status.is-generating{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd)}
+.rc-status.is-generating::before{background:var(--warn-accent);animation:rcPulse 1.4s ease-in-out infinite}
+.rc-status.is-ready{background:var(--ok-bg);color:var(--ok-fg);border:1px solid var(--ok-bd)}
+.rc-status.is-ready::before{background:var(--ok-fg)}
+@keyframes rcPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.82)}}
 .bgbadge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;margin-bottom:6px}.bg-done{background:var(--ok-bg);color:var(--ok-fg);border:1px solid var(--ok-bd)}.bg-live{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd)}
-.cardrm{position:absolute;top:10px;right:10px;width:22px;height:22px;border-radius:50%;border:0;background:transparent;color:var(--faint);font:700 15px/1 Inter,sans-serif;cursor:pointer;display:grid;place-items:center;padding:0}.cardrm:hover{background:var(--surface-3);color:var(--ink2)}
+.cardrm{width:22px;height:22px;border-radius:50%;border:0;background:transparent;color:var(--faint);font:700 15px/1 Inter,sans-serif;cursor:pointer;display:grid;place-items:center;padding:0;pointer-events:auto}.cardrm:hover{background:var(--surface-3);color:var(--ink2)}
 .tabs{display:inline-flex;gap:6px;background:var(--tabs-bg);border:1px solid var(--tabs-bd);padding:5px;border-radius:14px;margin:0 0 14px;flex-wrap:wrap}
 .tabbtn{border:0;background:transparent;color:var(--ink2);font:700 13.5px Inter,system-ui,sans-serif;padding:9px 16px;border-radius:10px;cursor:pointer;transition:background .15s,color .15s}
 .tabbtn.act{background:var(--tab-act-bg);color:var(--tab-act-fg);box-shadow:0 2px 8px rgba(17,24,39,.08)}
@@ -143,7 +160,7 @@ button.go:hover{background:var(--brand-hover)}
 .area-onsale-ctrls{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .area-zip-form{display:inline-flex;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:2px 3px 2px 9px;gap:4px;box-shadow:var(--shadow-sm)}
 .area-zip-form:focus-within{border-color:var(--brand-2);box-shadow:0 0 0 2.5px rgba(20,184,166,.18)}
-.area-zip-input{border:0;outline:none;width:136px;font:600 12.5px Inter,sans-serif;color:var(--ink);background:transparent}
+.area-zip-input{border:0;width:136px;font:600 12.5px Inter,sans-serif;color:var(--ink);background:transparent}.area-zip-input:focus-visible{outline:2px solid var(--brand-2);outline-offset:1px;border-radius:6px}
 .area-zip-btn,.area-geo-btn{border:0;border-radius:8px;padding:6px 11px;font:700 12px Inter,sans-serif;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .area-zip-btn{background:var(--brand);color:#fff}
 .area-zip-btn:hover:not(:disabled){background:var(--brand-hover)}
@@ -200,9 +217,11 @@ button.go:hover{background:var(--brand-hover)}
 }
 .panelcard{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:var(--shadow-md);color:var(--ink)}
 .panelcard.banner-warn-card{margin-bottom:14px;background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn-fg)}
-.nlarea{width:100%;border:1px solid var(--border);border-radius:12px;padding:12px 14px;font:15px/1.5 Inter,system-ui,sans-serif;color:var(--ink);background:var(--inp-bg);resize:vertical;min-height:78px;outline:none}
-.nlarea:focus,.tinput:focus,.stsel:focus{border-color:var(--brand-2);box-shadow:0 0 0 3px rgba(20,184,166,.18)}
-.tinput{width:100%;border:1px solid var(--border);border-radius:10px;padding:9px 12px;font:14px Inter,system-ui,sans-serif;color:var(--ink);outline:none;background:var(--inp-bg)}
+.nlarea{width:100%;border:1px solid var(--border);border-radius:12px;padding:12px 14px;font:15px/1.5 Inter,system-ui,sans-serif;color:var(--ink);background:var(--inp-bg);resize:vertical;min-height:78px}
+.nlarea:focus-visible,.tinput:focus-visible,.stsel:focus-visible{border-color:var(--brand-2);outline:2px solid var(--brand-2);outline-offset:2px;box-shadow:0 0 0 3px rgba(20,184,166,.18)}
+:is(.nlarea,.tinput,.stsel,.fmini-sel):user-invalid{border-color:var(--err-fg);background:var(--err-bg)}
+:is(.nlarea,.tinput,.stsel,.fmini-sel):user-valid{border-color:var(--ok-fg)}
+.tinput{width:100%;border:1px solid var(--border);border-radius:10px;padding:9px 12px;font:14px Inter,system-ui,sans-serif;color:var(--ink);background:var(--inp-bg)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
 .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
 .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
@@ -214,7 +233,7 @@ button.go:hover{background:var(--brand-hover)}
 .chip{border:1px solid var(--line);background:var(--surface-2);color:var(--ink2);font:600 12px Inter,sans-serif;padding:5px 10px;border-radius:999px;cursor:pointer}
 .chip:hover{border-color:var(--brand-2);background:var(--brand-soft);color:var(--brand-fg)}
 .barfoot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
-.stsel{border:1px solid var(--border);border-radius:9px;padding:8px 10px;font:600 13px Inter,sans-serif;background:var(--inp-bg);color:var(--ink2);outline:none}
+.stsel{border:1px solid var(--border);border-radius:9px;padding:8px 10px;font:600 13px Inter,sans-serif;background:var(--inp-bg);color:var(--ink2)}
 .btnpri{border:0;background:var(--brand);color:#fff;font:700 14.5px Inter,sans-serif;padding:11px 20px;border-radius:11px;cursor:pointer}
 .btnpri:hover{background:var(--brand-hover)}.btnpri:disabled{opacity:.6;cursor:wait}
 .btnsec{border:1px solid var(--btnsec-bd);background:var(--btnsec-bg);color:var(--btnsec-fg);font:700 12.5px Inter,sans-serif;padding:7px 12px;border-radius:9px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:5px}
@@ -330,7 +349,7 @@ button.go:hover{background:var(--brand-hover)}
 .pinrank{display:inline-flex;align-items:center;gap:4px;color:#fff;font:800 11.5px Inter,sans-serif;padding:3px 8px;border-radius:999px;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.28);white-space:nowrap}
 /* Faceted Home Shopping (/shop & #tab-shop) */
 .shop-shell{display:grid;grid-template-columns:270px minmax(0,1fr);gap:18px;align-items:start}
-.shop-sidebar{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:15px 16px;box-shadow:var(--shadow-md);color:var(--ink)}
+.shop-sidebar{position:sticky;top:14px;max-height:calc(100vh - 28px);max-height:calc(100dvh - 28px);overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:15px 16px;box-shadow:var(--shadow-md);color:var(--ink)}
 .shop-side-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line-soft)}
 .shop-side-title{font-size:13.5px;font-weight:800;color:var(--ink);display:inline-flex;align-items:center;gap:6px}
 .shop-reset-link{border:0;background:none;color:var(--brand-fg);font:700 12px Inter,sans-serif;cursor:pointer;padding:2px 4px;border-radius:6px}
@@ -349,8 +368,8 @@ button.go:hover{background:var(--brand-hover)}
 .fdyn-list{display:flex;flex-direction:column;gap:1px;max-height:184px;overflow-y:auto}
 .fdyn-empty{font-size:11.5px;color:var(--faint);padding:3px 4px}
 .fgrid2{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:6px}
-.fmini-sel{width:100%;border:1px solid var(--border);border-radius:8px;padding:5px 7px;font:600 12px Inter,sans-serif;background:var(--inp-bg);color:var(--ink2);outline:none}
-.fmini-sel:focus{border-color:var(--brand-2)}
+.fmini-sel{width:100%;border:1px solid var(--border);border-radius:8px;padding:5px 7px;font:600 12px Inter,sans-serif;background:var(--inp-bg);color:var(--ink2)}
+.fmini-sel:focus-visible{border-color:var(--brand-2);outline:2px solid var(--brand-2);outline-offset:2px}
 .shop-sync-mini{display:flex;gap:6px;margin-top:8px}
 .shop-sync-mini .tinput{padding:6px 9px;font-size:12.5px}
 .shop-sync-mini .btnsec{padding:6px 10px;font-size:12px;white-space:nowrap}
@@ -414,15 +433,14 @@ button.go:hover{background:var(--brand-hover)}
 .geo-act.on{border-color:var(--brand-2);background:var(--ok-bg);color:var(--ok-fg)}
 .geo-act.mut{color:var(--muted)}
 .geo-act.mut:hover{color:var(--err-fg);border-color:var(--err-bd);background:var(--err-bg)}
-.geo-zip-inline{width:76px;padding:2.5px 6px;border:1px solid var(--brand-2);border-radius:6px;font:700 11.5px Inter,sans-serif;background:var(--inp-bg);color:var(--ink);outline:none}
+.geo-zip-inline{width:76px;padding:2.5px 6px;border:1px solid var(--brand-2);border-radius:6px;font:700 11.5px Inter,sans-serif;background:var(--inp-bg);color:var(--ink)}
+.geo-zip-inline:focus-visible{outline:2px solid var(--brand-2);outline-offset:1px}
 .shop-geo-callout{background:var(--brand-soft);border:1px solid var(--brand-bd);border-radius:13px;padding:11px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.8px;color:var(--ok-fg)}
 .shop-geo-callout:empty{display:none}
 .site-footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
 .site-footer a{color:var(--muted);text-decoration:none;font-weight:600}
 .site-footer a:hover{color:var(--brand-fg);text-decoration:underline}
-.oe-debug-links-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);color:var(--muted);font-size:11px;font-weight:600;line-height:1.3;font-family:inherit;cursor:pointer;transition:border-color .15s,color .15s,background .15s}
-.oe-debug-links-btn:hover{border-color:var(--brand-fg);color:var(--ink)}
-html[data-display-links="1"] .oe-debug-links-btn{border-color:var(--brand-bd);background:var(--brand-soft);color:var(--brand-fg)}
+.site-footer-disclaimer{flex:1 0 100%;font-size:11.5px;line-height:1.45;color:var(--muted);opacity:.92;margin-top:2px}
 @media(max-width:920px){
   .shop-shell{grid-template-columns:1fr}
   .shop-mob-toggle{display:inline-flex}
@@ -443,37 +461,50 @@ html[data-theme="dark"] .expmap .leaflet-control-zoom a:hover{background:#1e293b
 html[data-theme="dark"] .expmap .leaflet-control-attribution{background:rgba(17,24,39,.88);color:#94a3b8}
 html[data-theme="dark"] .expmap .leaflet-control-attribution a,html[data-theme="dark"] .expmap .leaflet-popup-content a{color:#5eead4}
 html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="dark"] .expmap .leaflet-popup-tip{background:#111827;color:#f1f5f9;border:1px solid #334155}
-</style></head><body><div class="wrap">
-<div class="topbar">
+@media (prefers-reduced-motion: reduce){
+  .rc-status.is-generating::before{animation:none}
+  .area-home-card,.card,.mcard,.shop-card,.tabbtn,.presetbtn,.stylecard,.shop-qpill,.area-zip-btn,.area-geo-btn{transition:none}
+  .area-home-card:hover{transform:none}
+}
+@media (forced-colors: active){
+  .skip-link{background:Canvas;color:LinkText;border:2px solid ButtonText}
+  .card,.panelcard,.bq-card,.anat-card,.shop-card,.shop-sidebar,.shop-topbar,.area-home-card,#homeForm,.area-zip-form{border:1px solid CanvasText}
+  .tabbtn.act,.btnpri,button.go,.stepbtn.act,.viewbtn.act,.langsw button.on,.shop-qpill.on{border:2px solid Highlight}
+  :where(a,button,input,select,textarea,[tabindex]):focus-visible{outline:2px solid Highlight;outline-offset:2px}
+}
+</style></head><body><a href="#main-content" class="skip-link visually-hidden">Skip to main content</a><div class="wrap">
+<header class="topbar">
   <div class="logo">{{ logo_mark | safe }}<span>{{ brand_wordmark | safe }}</span></div>
-  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+  <nav aria-label="Primary" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <a class="btnsec" href="/deal-room" data-i18n="common.dealRoom">{{ t_deal_room }}</a>
-    <div class="langsw" id="langSwitch" title="Switch language (English / 简体中文 / Español)">
+    <div class="langsw" id="langSwitch" role="group" aria-label="Language" title="Switch language (English / 简体中文 / Español)">
       <button type="button" data-lang="en" class="{% if not is_zh and not is_es %}on{% endif %}">EN</button>
       <button type="button" data-lang="zh-CN" class="{% if is_zh %}on{% endif %}">中文</button>
       <button type="button" data-lang="es" class="{% if is_es %}on{% endif %}">ES</button>
     </div>
-  </div>
-</div>
+  </nav>
+</header>
+<main id="main-content" tabindex="-1">
 <h1 id="heroTitle" data-i18n="home.heroHeading">{{ t_hero_heading }}</h1>
 <p class="sub" id="heroSub">{{ hero_subtitle }}</p>
-<div class="tabs" role="tablist">
-  <button type="button" class="tabbtn act" data-tab-target="report" id="tabBtnReport" data-i18n="home.tabReport">{{ t_tab_report }}</button>
-  <button type="button" class="tabbtn" data-tab-target="shop" id="tabBtnShop">{{ t_tab_shop }}</button>
-  <button type="button" class="tabbtn" data-tab-target="match" id="tabBtnMatch" data-i18n="home.tabMatch">{{ t_tab_match }}</button>
-  <button type="button" class="tabbtn" data-tab-target="alerts" id="tabBtnAlerts" data-i18n="home.tabAlerts"{% if not smtp_active %} hidden{% endif %}>{{ t_tab_alerts }}</button>
-  <button type="button" class="tabbtn" data-tab-target="assistant" id="tabBtnAssistant">{{ t_tab_assistant }}</button>
+<div class="tabs" role="tablist" aria-label="Workspace modes">
+  <button type="button" role="tab" aria-selected="true" aria-controls="tab-report" class="tabbtn act" data-tab-target="report" id="tabBtnReport" data-i18n="home.tabReport">{{ t_tab_report }}</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-shop" class="tabbtn" data-tab-target="shop" id="tabBtnShop">{{ t_tab_shop }}</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-match" class="tabbtn" data-tab-target="match" id="tabBtnMatch" data-i18n="home.tabMatch">{{ t_tab_match }}</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-alerts" class="tabbtn" data-tab-target="alerts" id="tabBtnAlerts" data-i18n="home.tabAlerts"{% if not smtp_active %} hidden{% endif %}>{{ t_tab_alerts }}</button>
+  <button type="button" role="tab" aria-selected="false" aria-controls="tab-assistant" class="tabbtn" data-tab-target="assistant" id="tabBtnAssistant">{{ t_tab_assistant }}</button>
 </div>
-<div id="tab-report" class="tabpanel act">
-  <div class="sbox"><form id="homeForm" action="/report" method="get" novalidate><span class="sico">🔍</span><input id="homeInput" name="address" placeholder="{{ t_search_placeholder }}" data-i18n-placeholder="home.searchPlaceholder" autocomplete="off" required><button type="button" class="clr" id="homeClr">×</button><button type="submit" class="go" id="homeGoBtn" data-i18n="home.generateBtn">{{ t_generate_btn }}</button></form><div class="home-pop"><div class="addr-err" id="homeAddrErr" role="alert"></div><div class="ac" id="homeAc" role="listbox"></div></div></div>
+<div id="tab-report" class="tabpanel act" role="tabpanel" aria-labelledby="tabBtnReport">
+  <search class="sbox" aria-label="Property address search"><form id="homeForm" action="/report" method="get" novalidate><label class="visually-hidden" for="homeInput">{{ t_search_placeholder }}</label><span class="sico" aria-hidden="true">🔍</span><input id="homeInput" type="search" name="address" placeholder="{{ t_search_placeholder }}" data-i18n-placeholder="home.searchPlaceholder" autocomplete="street-address" enterkeyhint="search" required><button type="button" class="clr" id="homeClr" aria-label="Clear address">×</button><button type="submit" class="go" id="homeGoBtn" data-i18n="home.generateBtn">{{ t_generate_btn }}</button></form><div class="home-pop"><div class="addr-err" id="homeAddrErr" role="alert"></div><div class="ac" id="homeAc" role="listbox"></div></div></search>
   <section class="area-onsale" id="areaOnsaleSection" aria-labelledby="areaOnsaleLabel">
     <div class="area-onsale-bar" id="areaOnsaleBar">
       <span class="area-onsale-lbl" id="areaOnsaleLabel">{{ area_onsale_label }}</span>
       <div class="area-onsale-ctrls">
-        <form class="area-zip-form" id="areaZipForm" novalidate>
-          <input type="text" class="area-zip-input" id="areaZipInput" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="postal-code" placeholder="{{ area_zip_placeholder }}" aria-label="{{ area_zip_placeholder }}">
+        <search aria-label="ZIP code search"><form class="area-zip-form" id="areaZipForm" novalidate>
+          <label class="visually-hidden" for="areaZipInput">{{ area_zip_placeholder }}</label>
+          <input type="text" class="area-zip-input" id="areaZipInput" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="postal-code" enterkeyhint="search" placeholder="{{ area_zip_placeholder }}" aria-label="{{ area_zip_placeholder }}">
           <button type="submit" class="area-zip-btn" id="areaZipBtn">{{ area_zip_btn }}</button>
-        </form>
+        </form></search>
         <button type="button" class="area-geo-btn" id="areaGeoBtn">{{ area_geo_btn }}</button>
       </div>
     </div>
@@ -541,7 +572,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
   </section>
 </div>
 
-<div id="tab-shop" class="tabpanel">
+<div id="tab-shop" class="tabpanel" role="tabpanel" aria-labelledby="tabBtnShop">
   <div class="shop-shell">
     <aside class="shop-sidebar" id="shopSidebar" aria-label="Faceted home filters">
       <div class="shop-side-head">
@@ -648,19 +679,22 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
         <div class="fdyn-list" id="shopFacetLocList"></div>
         <div class="fg-sub" id="fgSubSyncZip">Sync Real ZIP into Catalog</div>
         <div class="shop-sync-mini">
-          <input id="shopSideZipInput" class="tinput" type="text" maxlength="5" inputmode="numeric" placeholder="5-digit US ZIP">
+          <label class="visually-hidden" for="shopSideZipInput">Sync 5-digit US ZIP</label>
+          <input id="shopSideZipInput" class="tinput" type="text" maxlength="5" inputmode="numeric" autocomplete="postal-code" enterkeyhint="go" placeholder="5-digit US ZIP">
           <button type="button" class="btnsec" id="shopSideSyncBtn">Sync ZIP</button>
         </div>
-        <div class="shop-sync-msg" id="shopSideSyncMsg"></div>
+        <div class="shop-sync-msg" id="shopSideSyncMsg" role="status" aria-live="polite"></div>
       </div>
     </aside>
 
     <div class="shop-main">
       <div class="shop-topbar">
-        <div class="shop-toprow">
+        <search aria-label="Shop homes search"><div class="shop-toprow">
           <button type="button" class="btnmut shop-mob-toggle" id="shopMobileFilterBtn" aria-expanded="false">☰ <span id="lblShopMobFilters">Filters</span> <span id="shopMobActiveCnt"></span></button>
-          <input id="shopSearchInput" class="tinput shop-q-inp" type="search" placeholder="Filter by specs or keyword (fiber, municipal power, solar, ADU, single-story)…" autocomplete="off">
-          <input id="shopLocQuickInput" class="tinput shop-loc-inp" type="text" placeholder="5-digit US ZIP or City" autocomplete="off">
+          <label class="visually-hidden" for="shopSearchInput">Filter homes by specs or keyword</label>
+          <input id="shopSearchInput" class="tinput shop-q-inp" type="search" enterkeyhint="search" placeholder="Filter by specs or keyword (fiber, municipal power, solar, ADU, single-story)…" autocomplete="off">
+          <label class="visually-hidden" for="shopLocQuickInput">5-digit US ZIP or City</label>
+          <input id="shopLocQuickInput" class="tinput shop-loc-inp" type="text" autocomplete="postal-code" enterkeyhint="search" placeholder="5-digit US ZIP or City">
           <select id="shopStatusSelect" class="stsel" aria-label="Shop listing status">
             <option value="all">All Indexed Homes</option>
             <option value="for_sale,pending">Active &amp; Pending</option>
@@ -679,7 +713,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
             <option value="best_match">Featured / Best Fit</option>
           </select>
           <button type="button" class="btnpri" id="shopApplyBtn" style="padding:9px 16px;font-size:13.5px">Search</button>
-        </div>
+        </div></search>
         <div class="geo-loc-host" id="shopGeoLocBar"></div>
         <div class="shop-quick-bar" id="shopQuickBar">
           <button type="button" class="shop-qpill" data-qpreset="fiber">🌐 <span id="qpFiber">Symmetrical Fiber</span></button>
@@ -699,13 +733,13 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
   </div>
 </div>
 
-<div id="tab-match" class="tabpanel">
+<div id="tab-match" class="tabpanel" role="tabpanel" aria-labelledby="tabBtnMatch">
   <div class="geo-loc-host" id="matchGeoLocBar"></div>
   <div class="panelcard studio" id="matchQuizStudio">
     <div class="sthead">
       <div>
         <h2 style="font-size:19px;margin:0 0 3px" id="studioHeading">✦ Your Match — 60-Second Quiz &amp; Preference Studio</h2>
-        <div class="subline" id="studioSub">Deterministic personalized scoring across 11 buyer dimensions — stored privately in your browser.</div>
+        <div class="subline" id="studioSub">Consistent, personalized scoring across 11 buyer dimensions — saved privately in your browser.</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <span class="mbadge mb-score" id="studioSummaryPill">Balanced · 0/10 ZIPs · 0/6 Cities · 0/3 Places</span>
@@ -731,7 +765,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
         <div>
           <label class="lbl" for="areaSearchInput" id="lblAreaPicker">Search active/recent ZIPs or Cities</label>
           <div class="areabox">
-            <input id="areaSearchInput" class="tinput" placeholder="Type 5-digit US ZIP or city…" autocomplete="off">
+            <input id="areaSearchInput" class="tinput" enterkeyhint="done" placeholder="Type 5-digit US ZIP or city…" autocomplete="off">
             <div class="areadrop" id="areaDropdown"></div>
           </div>
           <div class="hintline" id="areaHint">Click a suggestion or type a 5-digit ZIP and press Enter.</div>
@@ -749,15 +783,15 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
       <div class="row4">
         <div>
           <label class="lbl" for="qMonthlyBudget" id="lblMonthlyBudget">Max Monthly Budget ($/mo)</label>
-          <input id="qMonthlyBudget" class="tinput" type="number" min="500" max="500000" step="100" placeholder="e.g. 16000">
+          <input id="qMonthlyBudget" class="tinput" type="number" inputmode="numeric" min="500" max="500000" step="100" placeholder="e.g. 16000">
         </div>
         <div>
           <label class="lbl" for="qMaxPrice" id="lblMaxPrice">Max Purchase Price ($)</label>
-          <input id="qMaxPrice" class="tinput" type="number" min="50000" max="100000000" step="10000" placeholder="e.g. 2200000">
+          <input id="qMaxPrice" class="tinput" type="number" inputmode="numeric" min="50000" max="100000000" step="10000" placeholder="e.g. 2200000">
         </div>
         <div>
           <label class="lbl" for="qDownPct" id="lblDownPct">Down Payment (%)</label>
-          <input id="qDownPct" class="tinput" type="number" min="0" max="100" step="1" value="20">
+          <input id="qDownPct" class="tinput" type="number" inputmode="numeric" min="0" max="100" step="1" value="20">
         </div>
         <div>
           <label class="lbl" for="qLoanProgram" id="lblLoanProgram">Loan Type</label>
@@ -786,11 +820,11 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
         </div>
         <div>
           <label class="lbl" for="qMinSqft" id="lblMinSqft">Target Living Sq Ft</label>
-          <input id="qMinSqft" class="tinput" type="number" min="300" max="30000" step="50" placeholder="e.g. 1900">
+          <input id="qMinSqft" class="tinput" type="number" inputmode="numeric" min="300" max="30000" step="50" placeholder="e.g. 1900">
         </div>
         <div>
           <label class="lbl" for="qMinLotSqft" id="lblMinLotSqft">Target Lot Sq Ft</label>
-          <input id="qMinLotSqft" class="tinput" type="number" min="500" max="5000000" step="250" placeholder="e.g. 6000">
+          <input id="qMinLotSqft" class="tinput" type="number" inputmode="numeric" min="500" max="5000000" step="250" placeholder="e.g. 6000">
         </div>
       </div>
       <div class="lbl" id="lblPropTypes">Property Types (leave empty for any)</div>
@@ -802,7 +836,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
     </div>
 
     <div class="qstep" id="quizStep3" data-step="3">
-      <h3 class="qtitle" id="s3Title">3. House Style &amp; Character (16 RESO Style Families)</h3>
+      <h3 class="qtitle" id="s3Title">3. House Style &amp; Character (16 Architectural Styles)</h3>
       <p class="qsub" id="s3Sub">Choose Love, Like, Neutral, or Avoid for any architectural styles, check desired character features, and tune style weight.</p>
       <div class="row2 stylectrlbox">
         <div>
@@ -848,19 +882,19 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
       <div class="row4">
         <div>
           <label class="lbl" for="placeMaxMinInput" id="lblPlaceMaxMin">Max Commute (min)</label>
-          <input id="placeMaxMinInput" class="tinput" type="number" min="5" max="240" value="30">
+          <input id="placeMaxMinInput" class="tinput" type="number" inputmode="numeric" min="5" max="240" value="30">
         </div>
         <div>
           <label class="lbl" for="placeTripsInput" id="lblPlaceTrips">Trips / Week</label>
-          <input id="placeTripsInput" class="tinput" type="number" min="1" max="50" value="5">
+          <input id="placeTripsInput" class="tinput" type="number" inputmode="numeric" min="1" max="50" value="5">
         </div>
         <div>
           <label class="lbl" for="placeLatInput">Lat (auto-filled)</label>
-          <input id="placeLatInput" class="tinput" type="number" step="0.0001" placeholder="Latitude">
+          <input id="placeLatInput" class="tinput" type="number" inputmode="decimal" step="0.0001" placeholder="Latitude">
         </div>
         <div>
           <label class="lbl" for="placeLonInput">Lon (auto-filled)</label>
-          <input id="placeLonInput" class="tinput" type="number" step="0.0001" placeholder="Longitude">
+          <input id="placeLonInput" class="tinput" type="number" inputmode="decimal" step="0.0001" placeholder="Longitude">
         </div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -879,7 +913,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
     <div class="qstep" id="quizStep5" data-step="5">
       <h3 class="qtitle" id="s5Title">5. Priorities — Quick Trade-offs &amp; 11 Live Sliders</h3>
       <p class="qsub" id="s5Sub">Pick quick Most/Least trade-offs to shape priorities fast, then fine-tune any of the 11 dimensions. Weights normalize to 100% automatically.</p>
-      <div class="lbl" id="lblMaxDiff">Quick Priority Trade-offs (MaxDiff Boosters)</div>
+      <div class="lbl" id="lblMaxDiff">Quick Priority Trade-offs</div>
       <div class="maxdiffgrid" id="maxDiffBox"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
         <div class="lbl" style="margin:0"><span id="lblAllSliders">All 11 Dimension Weights</span> · <span id="sliderSumBadge" class="mbadge mb-score">Raw sum: 100 · Share: 100.0%</span></div>
@@ -903,7 +937,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
         <button type="button" class="btnmut" id="prevStepBtn">← Back</button>
         <button type="button" class="btnmut" id="nextStepBtn">Next →</button>
         <button type="button" class="btnmut" id="resetProfileBtn">Reset</button>
-        <button type="button" class="btnmut" id="toggleExportBtn">Export / Import JSON</button>
+        <button type="button" class="btnmut" id="toggleExportBtn">Backup / Restore Preferences</button>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <span id="profileSaveStatus" style="font-size:12.5px;font-weight:700;color:var(--brand-fg)"></span>
@@ -914,8 +948,8 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
     <div id="profileExportBox" style="display:none;margin-top:12px;padding-top:12px;border-top:1px dashed var(--border)">
       <textarea id="profileJsonArea" class="nlarea" style="font-family:ui-monospace,monospace;font-size:12px;min-height:90px"></textarea>
       <div style="display:flex;gap:8px;margin-top:8px">
-        <button type="button" class="btnsec" id="importProfileJsonBtn">Import JSON</button>
-        <button type="button" class="btnmut" id="copyProfileJsonBtn">Copy JSON</button>
+        <button type="button" class="btnsec" id="importProfileJsonBtn">Restore Preferences</button>
+        <button type="button" class="btnmut" id="copyProfileJsonBtn">Copy Preferences</button>
       </div>
     </div>
   </div>
@@ -924,7 +958,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
     <div class="exphead">
       <div>
         <h2 style="font-size:18px;margin:0 0 3px" id="explorerHeading">✦ Ranked Home Explorer — List, Map &amp; Compare</h2>
-        <div class="subline" id="explorerSub">Deterministically rank active or sold homes across your selected ZIPs &amp; cities, then compare 2–4 homes side-by-side or adjust weights for instant preview.</div>
+        <div class="subline" id="explorerSub">Rank active or sold homes across your selected ZIPs &amp; cities, then compare 2–4 homes side-by-side or adjust weights for instant preview.</div>
       </div>
       <div class="viewtabs" id="explorerViewTabs">
         <button type="button" class="viewbtn act" data-exp-view="list" id="expViewListBtn">☰ List</button>
@@ -941,7 +975,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
       </select>
       <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="expAutoSync"> <span id="lblExpAutoSync">Auto-sync ZIPs</span></label>
       <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="expIncludeFlagged"> <span id="lblExpIncludeFlagged">Show deal-breaker flagged &amp; near-misses</span></label>
-      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="expTriggerDeep"> <span id="lblExpDeepScan">Deep-scan top uncached homes</span></label>
+      <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="expTriggerDeep"> <span id="lblExpDeepScan">Deep-scan top homes without a full report yet</span></label>
       <button type="button" class="btnpri" id="rankAreaBtn">✦ Rank Homes in My Areas</button>
     </div>
     <div id="explorerRefineBanner"></div>
@@ -978,7 +1012,7 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
   <div id="nlResults"></div>
 </div>
 
-<div id="tab-alerts" class="tabpanel">
+<div id="tab-alerts" class="tabpanel" role="tabpanel" aria-labelledby="tabBtnAlerts">
   {% if not smtp_active %}
   <div id="alertsSmtpDisabledBanner" class="panelcard banner-warn-card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -997,15 +1031,15 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
     </div>
     <p style="margin:0 0 14px;font-size:13.5px;color:var(--ink3)" data-i18n="home.alertsSubtitle">{{ t_alerts_subtitle }}</p>
     <div class="geo-loc-host" id="alertsGeoLocBar"></div>
-    <form id="subForm">
+    <form id="subForm" aria-label="Email alert subscription">
       <div class="row2">
         <div>
           <label class="lbl" for="subEmail" data-i18n="home.alertsEmail">{{ t_alerts_email }}</label>
-          <input id="subEmail" class="tinput" type="email" placeholder="buyer@example.com" required>
+          <input id="subEmail" class="tinput" type="email" autocomplete="email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="buyer@example.com" required>
         </div>
         <div>
           <label class="lbl" for="subZips" data-i18n="home.alertsZips">{{ t_alerts_zips }}</label>
-          <input id="subZips" class="tinput" type="text" placeholder="5-digit US ZIP(s), comma-separated" required>
+          <input id="subZips" class="tinput" type="text" autocomplete="postal-code" inputmode="numeric" enterkeyhint="next" placeholder="5-digit US ZIP(s), comma-separated" required>
         </div>
       </div>
       <div style="margin-bottom:10px">
@@ -1021,11 +1055,11 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
         </select>
       </div>
       <div class="chkrow">
-        <label><input type="checkbox" id="subNew" checked> <span data-i18n="home.alertsNotifyNew">{{ t_alerts_notify_new }}</span></label>
-        <label><input type="checkbox" id="subSold"> <span data-i18n="home.alertsNotifySold">{{ t_alerts_notify_sold }}</span></label>
+        <label for="subNew"><input type="checkbox" id="subNew" checked> <span data-i18n="home.alertsNotifyNew">{{ t_alerts_notify_new }}</span></label>
+        <label for="subSold"><input type="checkbox" id="subSold"> <span data-i18n="home.alertsNotifySold">{{ t_alerts_notify_sold }}</span></label>
       </div>
       <div class="barfoot">
-        <span id="subStatusMsg" style="font-size:13px;color:var(--brand-fg);font-weight:600"></span>
+        <span id="subStatusMsg" role="status" aria-live="polite" style="font-size:13px;color:var(--brand-fg);font-weight:600"></span>
         <button type="submit" id="subSubmitBtn" class="btnpri" data-i18n="home.alertsSubmitBtn">{{ t_alerts_submit_btn }}</button>
       </div>
     </form>
@@ -1042,20 +1076,21 @@ html[data-theme="dark"] .expmap .leaflet-popup-content-wrapper,html[data-theme="
   </div>
 </div>
 
-<div id="tab-assistant" class="tabpanel">
+<div id="tab-assistant" class="tabpanel" role="tabpanel" aria-labelledby="tabBtnAssistant">
   <div id="buyerCopilotHomeMount"></div>
 </div>
+</main>
 <footer class="site-footer">
   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
     <span><b>{{ brand_name }}</b> · {{ brand_domain }}</span>
     <span>·</span>
     <span id="footerNote">{{ footer_note }}</span>
-    <button type="button" class="oe-debug-links-btn" id="homeDebugLinksBtn" data-oe-debug-links-toggle="1" aria-pressed="false">Debug: Reference Links Off</button>
   </div>
   <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
     <a href="/deal-room" data-i18n="common.dealRoom">{{ t_deal_room }}</a>
     <a href="/admin">Admin Console</a>
   </div>
+  <div class="site-footer-disclaimer" id="footerAiDisclaimer">{{ footer_ai_disclaimer }}</div>
 </footer>
 </div>
 <script>{{ i18next_js | safe }}</script>
@@ -1073,6 +1108,29 @@ window.__OPEN_ESTATE_I18N_RESOURCES__ = {
 
 const HOME_CLIENT_JS: &str = r###"
 (function(){
+  if (typeof HTMLScriptElement !== 'undefined' && typeof HTMLScriptElement.supports === 'function' && HTMLScriptElement.supports('speculationrules')) {
+    try {
+      const spec = document.createElement('script');
+      spec.type = 'speculationrules';
+      spec.textContent = JSON.stringify({
+        prefetch: [{
+          where: {
+            and: [
+              { href_matches: '/*' },
+              { not: { href_matches: '/api/*' } },
+              { not: { href_matches: '/admin*' } },
+              { not: { href_matches: '/ops*' } },
+              { not: { href_matches: '/logout*' } },
+              { not: { href_matches: '/report*' } },
+              { not: { selector_matches: '[rel~=nofollow], .no-speculate' } }
+            ]
+          },
+          eagerness: 'conservative'
+        }]
+      });
+      document.head.appendChild(spec);
+    } catch {}
+  }
   const LANG_COOKIE = window.__OPEN_ESTATE_LANG_COOKIE__ || 'open_estate_lang';
   const i18nRes = window.__OPEN_ESTATE_I18N_RESOURCES__ || { en: { translation: {} }, 'zh-CN': { translation: {} }, es: { translation: {} } };
   const BRAND_INFO = window.__OPEN_ESTATE_BRAND__ || {};
@@ -1238,7 +1296,7 @@ const HOME_CLIENT_JS: &str = r###"
       b.classList.toggle('on', b.getAttribute('data-lang') === CUR_LANG);
     });
     const assistTabBtn = document.getElementById('tabBtnAssistant');
-    const assistBrandLabel = BRAND_NAME + ' AI';
+    const assistBrandLabel = (BRAND_INFO.aiName && String(BRAND_INFO.aiName).trim()) || BRAND_NAME;
     if (assistTabBtn) {
       assistTabBtn.textContent = assistBrandLabel;
     }
@@ -1247,16 +1305,16 @@ const HOME_CLIENT_JS: &str = r###"
       smtpBannerTitle.textContent = CUR_LANG === 'zh-CN'
         ? '自动邮件通知与后台邮箱监控默认已停用'
         : CUR_LANG === 'es'
-          ? 'El envío SMTP y el monitoreo automático por correo están desactivados'
-          : 'Outbound SMTP & background email monitoring are disabled by default';
+          ? 'Las alertas automáticas y el monitoreo por correo están desactivados'
+          : 'Automatic email alerts & background inbox monitoring are off by default';
     }
     const smtpBannerBody = document.getElementById('alertsSmtpDisabledBody');
     if (smtpBannerBody) {
       smtpBannerBody.textContent = CUR_LANG === 'zh-CN'
-        ? ('请使用“' + assistBrandLabel + '”通过 mailto: 一键起草索取披露/验房邮件，并在收到后使用一次性私密文件解析（原文件立即销毁）。')
+        ? ('请使用“' + assistBrandLabel + '”在您的邮件应用中一键起草索取披露/验房邮件，并在收到后使用一次性私密文件解析（原文件立即销毁）。')
         : CUR_LANG === 'es'
-          ? ('Use ' + assistBrandLabel + ' para redactar solicitudes vía mailto: en su propio correo y realizar el análisis privado único (los archivos originales se descartan al instante).')
-          : ('Use ' + assistBrandLabel + ' to draft prefilled mailto: disclosure/inspection requests directly from your mail app and run one-time private document analysis (original files discarded immediately).');
+          ? ('Use ' + assistBrandLabel + ' para redactar solicitudes prellenadas directamente en su aplicación de correo y realizar el análisis privado único (los archivos originales se descartan al instante).')
+          : ('Use ' + assistBrandLabel + ' to draft prefilled disclosure and inspection request emails directly in your mail app and run one-time private document analysis (original files discarded immediately).');
     }
     const smtpGoBtn = document.getElementById('alertsGoAssistantBtn');
     if (smtpGoBtn) {
@@ -1454,13 +1512,20 @@ const HOME_CLIENT_JS: &str = r###"
               hadNetworkDrop = true;
             }
           }
+          const prevSeq = Number(p.seq) || 0;
+          const nextSeq = Number(jobData.seq) || 0;
+          const acceptProgress = nextSeq === 0 || nextSeq >= prevSeq || jobData.ready || jobData.done;
+          const nextStep = acceptProgress && jobData.step ? jobData.step : p.step;
+          const nextPct = acceptProgress && typeof jobData.progressPct === 'number' ? jobData.progressPct : (Number(p.progressPct) || 0);
           const updated = Object.assign({}, p, {
             jobId: jobData.id || p.jobId,
             slug: jobData.slug || p.slug,
             address: jobData.address || p.address,
-            step: jobData.step || p.step,
+            step: nextStep,
+            progressPct: nextPct,
+            seq: Math.max(prevSeq, nextSeq),
           });
-          if (updated.step !== p.step || updated.slug !== p.slug || updated.jobId !== p.jobId) changed = true;
+          if (updated.step !== p.step || updated.progressPct !== p.progressPct || updated.slug !== p.slug || updated.jobId !== p.jobId) changed = true;
           nextPending.push(updated);
           stillBuilding = true;
           continue;
@@ -1567,84 +1632,145 @@ const HOME_CLIENT_JS: &str = r###"
     const activePending = readPending().filter((p) => !readySlugs.has(p.slug) && !readySlugs.has(p.rawSlug));
     const pendingRawSet = new Set(activePending.flatMap((p) => [p.slug, p.rawSlug]).filter(Boolean));
     const visibleRecent = recentList.filter((r) => !(r.value == null && pendingRawSet.has(r.slug)));
-    if (!activePending.length && !visibleRecent.length) { wrap.innerHTML = ''; return; }
-
-    const liveCardsHtml = activePending.map((p) => {
-      const rmKey = p.rawSlug || p.slug || slugifyLocal(p.address);
-      return '<div class="cardwrap"><a class="card live" href="/report?address=' + encodeURIComponent(p.address) + '">' +
-        '<div class="bgbadge bg-live">' + escH(T('home.recentBuilding')) + '</div>' +
-        '<div class="a">' + escH(p.address) + '</div>' +
-        '<div class="v">' + escH(p.step || T('home.recentBgServer')) + '</div>' +
-        '<div class="s">' + escH(T('home.recentAutoUpdates')) + '</div>' +
-      '</a><button type="button" class="cardrm" data-rm-pending="' + escH(rmKey) + '" title="Dismiss" aria-label="Remove">×</button></div>';
-    }).join('');
-
-    const recentCardsHtml = visibleRecent.map((r) =>
-      '<div class="cardwrap"><a class="card" href="/r/' + encodeURIComponent(r.slug) + '/" data-open-slug="' + escH(r.slug) + '">' +
-        (r.completedInBackground ? '<div class="bgbadge bg-done">' + escH(T('home.recentCompletedBg')) + '</div>' : '') +
-        '<div class="a">' + escH(r.address) + '</div>' +
-        '<div class="v">' + (r.value ? escH(fmtCurrency(r.value)) : (r.pending ? escH(T('home.recentGenerating')) : escH(T('home.recentViewReport')))) + '</div>' +
-        '<div class="s">' + (r.overall != null ? escH(T('home.recentScorePrefix', { score: r.overall })) : '') + escH(r.verdict || '') + '</div>' +
-      '</a><button type="button" class="cardrm" data-rm-slug="' + escH(r.slug) + '" title="Remove" aria-label="Remove">×</button></div>'
-    ).join('');
-
-    wrap.innerHTML =
-      '<div class="rhead"><h2 style="font-size:16px;margin:0">' + escH(T('home.recentTitle')) + '</h2><button type="button" class="clrhist" id="clearRecentBtn">' + escH(T('home.recentClear')) + '</button></div>' +
-      '<div class="grid">' + liveCardsHtml + recentCardsHtml + '</div>';
-
-    const clrBtn = document.getElementById('clearRecentBtn');
-    if (clrBtn) {
-      clrBtn.addEventListener('click', () => {
-        try {
-          localStorage.removeItem(RECENT_KEY);
-          localStorage.removeItem(PENDING_KEY);
-        } catch {}
-        try {
-          fetch('/api/deal-room/history/clear', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: '{}',
-            keepalive: true,
-          }).catch(() => {});
-        } catch {}
-        renderRecent(false);
-      });
+    if (!activePending.length && !visibleRecent.length) {
+      wrap.replaceChildren();
+      return;
     }
-    wrap.querySelectorAll('[data-rm-pending]').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
+
+    const rhead = document.createElement('div');
+    rhead.className = 'rhead';
+    const h2 = document.createElement('h2');
+    h2.setAttribute('style', 'font-size:16px;margin:0');
+    h2.textContent = T('home.recentTitle');
+    const clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'clrhist';
+    clrBtn.id = 'clearRecentBtn';
+    clrBtn.textContent = T('home.recentClear');
+    clrBtn.addEventListener('click', () => {
+      try {
+        localStorage.removeItem(RECENT_KEY);
+        localStorage.removeItem(PENDING_KEY);
+      } catch {}
+      try {
+        fetch('/api/deal-room/history/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
+      renderRecent(false);
+    });
+    rhead.appendChild(h2);
+    rhead.appendChild(clrBtn);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+
+    const buildCard = ({ href, isGenerating, addressText, valueText, subText, rmTitle, onOpen, onRemove }) => {
+      const cw = document.createElement('div');
+      cw.className = 'cardwrap';
+
+      const a = document.createElement('a');
+      a.className = isGenerating ? 'card live' : 'card';
+      a.href = href;
+      if (onOpen) a.addEventListener('click', onOpen);
+
+      const addrEl = document.createElement('div');
+      addrEl.className = 'a';
+      addrEl.textContent = addressText;
+      const valEl = document.createElement('div');
+      valEl.className = 'v';
+      valEl.textContent = valueText;
+      const subEl = document.createElement('div');
+      subEl.className = 's';
+      subEl.textContent = subText;
+      a.appendChild(addrEl);
+      a.appendChild(valEl);
+      a.appendChild(subEl);
+
+      const cornerBar = document.createElement('div');
+      cornerBar.className = 'card-corner-bar';
+
+      const statusLbl = document.createElement('span');
+      statusLbl.className = isGenerating ? 'rc-status is-generating' : 'rc-status is-ready';
+      statusLbl.setAttribute('data-report-status', isGenerating ? 'generating' : 'ready');
+      statusLbl.textContent = isGenerating ? T('home.recentStatusGenerating') : T('home.recentStatusReady');
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'cardrm';
+      rmBtn.title = rmTitle;
+      rmBtn.setAttribute('aria-label', 'Remove');
+      rmBtn.textContent = '×';
+      rmBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        const rk = btn.getAttribute('data-rm-pending');
-        writePending(readPending().filter((x) => !matchPendingItem(x, { slug: rk, rawSlug: rk })));
-        renderRecent(false);
+        onRemove();
       });
-    });
-    wrap.querySelectorAll('[data-rm-slug]').forEach((btn) => {
-      btn.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const slug = btn.getAttribute('data-rm-slug');
-        writeRecent(readRecent().filter((x) => x.slug !== slug));
-        if (slug) {
-          try {
-            fetch('/api/deal-room/history/remove', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ slug }),
-              keepalive: true,
-            }).catch(() => {});
-          } catch {}
-        }
-        renderRecent(false);
-      });
-    });
-    wrap.querySelectorAll('[data-open-slug]').forEach((a) => {
-      a.addEventListener('click', () => {
-        const sl = a.getAttribute('data-open-slug');
-        const next = readRecent().map((x) => x.slug === sl ? Object.assign({}, x, { completedInBackground: false }) : x);
-        writeRecent(next);
-      });
-    });
+
+      cornerBar.appendChild(statusLbl);
+      cornerBar.appendChild(rmBtn);
+      cw.appendChild(a);
+      cw.appendChild(cornerBar);
+      return cw;
+    };
+
+    for (const p of activePending) {
+      const rmKey = p.rawSlug || p.slug || slugifyLocal(p.address);
+      const pctNum = Number(p.progressPct) || 0;
+      const stepStr = String(p.step || T('home.recentBgServer'));
+      const valLabel = (pctNum > 0 && pctNum < 100 && p.step) ? (pctNum + '% · ' + stepStr) : stepStr;
+      grid.appendChild(buildCard({
+        href: '/report?address=' + encodeURIComponent(p.address),
+        isGenerating: true,
+        addressText: String(p.address || ''),
+        valueText: valLabel,
+        subText: String(T('home.recentAutoUpdates')),
+        rmTitle: 'Dismiss',
+        onRemove: () => {
+          writePending(readPending().filter((x) => !matchPendingItem(x, { slug: rmKey, rawSlug: rmKey })));
+          renderRecent(false);
+        },
+      }));
+    }
+
+    for (const r of visibleRecent) {
+      const isGen = Boolean(r.pending);
+      const valTxt = r.value
+        ? fmtCurrency(r.value)
+        : (isGen ? T('home.recentGenerating') : T('home.recentViewReport'));
+      const subTxt = (r.overall != null ? T('home.recentScorePrefix', { score: r.overall }) : '') + (r.verdict || '');
+      grid.appendChild(buildCard({
+        href: '/r/' + encodeURIComponent(r.slug) + '/',
+        isGenerating: isGen,
+        addressText: String(r.address || ''),
+        valueText: String(valTxt),
+        subText: String(subTxt),
+        rmTitle: 'Remove',
+        onOpen: () => {
+          const next = readRecent().map((x) => x.slug === r.slug ? Object.assign({}, x, { completedInBackground: false }) : x);
+          writeRecent(next);
+        },
+        onRemove: () => {
+          writeRecent(readRecent().filter((x) => x.slug !== r.slug));
+          if (r.slug) {
+            try {
+              fetch('/api/deal-room/history/remove', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slug: r.slug }),
+                keepalive: true,
+              }).catch(() => {});
+            } catch {}
+          }
+          renderRecent(false);
+        },
+      }));
+    }
+
+    wrap.replaceChildren(rhead, grid);
     if (checkPending) {
       hydratePendingCards();
       reconcilePendingReports();
@@ -1673,7 +1799,15 @@ const HOME_CLIENT_JS: &str = r###"
         return r.ok ? r.json() : null;
       }).then((j) => {
         if (j && (j.jobId || j.slug)) {
-          upsertPending({ address: clean, rawSlug: rawSl, jobId: j.jobId || null, slug: j.slug || null, step: j.step || null });
+          upsertPending({
+            address: clean,
+            rawSlug: rawSl,
+            jobId: j.jobId || null,
+            slug: j.slug || null,
+            step: j.step || null,
+            progressPct: typeof j.progressPct === 'number' ? j.progressPct : 0,
+            seq: Number(j.seq) || 0,
+          });
         }
       }).catch(() => {});
     } catch {}
@@ -1824,7 +1958,7 @@ const HOME_CLIENT_JS: &str = r###"
     if (!box.classList.contains('open') || !items.length) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); idx = (idx + 1) % items.length; render(inp.value); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; render(inp.value); }
-    else if (e.key === 'Enter' && idx >= 0 && items[idx]) { e.preventDefault(); pick(items[idx]); }
+    else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && idx >= 0 && items[idx]) { e.preventDefault(); pick(items[idx]); }
     else if (e.key === 'Escape') close();
   });
   clr.addEventListener('click', () => { clearTimeout(tmr); if (ctrl) ctrl.abort(); inp.value = ''; clr.classList.remove('on'); clearHomeAddrErr(); items = []; close(); inp.focus(); });
@@ -2481,7 +2615,7 @@ const HOME_CLIENT_JS: &str = r###"
         : m.status === 'pending'
           ? T('home.badgePending', null, L('Pending', '待过户', 'Pendiente'))
           : m.status === 'off_market'
-            ? L('Cached Report', '已归档报告', 'Informe Guardado')
+            ? L('Saved Report', '已归档报告', 'Informe Guardado')
             : T('home.badgeSale', null, L('For Sale', '在售', 'En Venta'));
       const dispPrice = m.price || m.estimatedValue || m.soldPrice || null;
       const specs = [
@@ -2499,7 +2633,7 @@ const HOME_CLIENT_JS: &str = r###"
         : L('Generate Full Report →', '生成深度报告 →', 'Generar informe completo →');
       const hasValidPhoto = typeof m.photoUrl === 'string' && /^https?:\/\//i.test(m.photoUrl.trim());
       const photoHtml = hasValidPhoto
-        ? '<div class="shop-photo"><img src="' + escH(m.photoUrl.trim()) + '" alt="' + escH(m.address || '') + '" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentElement.style.display=\'none\'"></div>'
+        ? '<div class="shop-photo"><img src="' + escH(m.photoUrl.trim()) + '" alt="' + escH(m.address || '') + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.style.display=\'none\'"></div>'
         : '';
       const ptypeLabel = [prettyPropType(m.propertyType), m.architecturalStyle].filter(Boolean).join(' · ');
       return '<article class="shop-card">' +
@@ -2607,8 +2741,8 @@ const HOME_CLIENT_JS: &str = r###"
     loadShopCatalog();
   });
   shopApplyBtn?.addEventListener('click', () => loadShopCatalog());
-  shopSearchInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadShopCatalog(); } });
-  shopLocQuickInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadShopCatalog(); } });
+  shopSearchInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); loadShopCatalog(); } });
+  shopLocQuickInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { if (e.isComposing || e.keyCode === 229) return; e.preventDefault(); loadShopCatalog(); } });
   [shopStatusSelect, shopSortSelect, sfMinBeds, sfMinBaths, sfSchoolGrade].forEach((sel) => {
     sel?.addEventListener('change', () => loadShopCatalog());
   });
@@ -2652,6 +2786,7 @@ const HOME_CLIENT_JS: &str = r###"
   });
   document.getElementById('shopSideZipInput')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       syncRealZipAndReload(
         document.getElementById('shopSideZipInput')?.value || '',
@@ -2662,7 +2797,11 @@ const HOME_CLIENT_JS: &str = r###"
   });
 
   const switchTab = (name) => {
-    tabBtns.forEach((b) => b.classList.toggle('act', b.dataset.tabTarget === name));
+    tabBtns.forEach((b) => {
+      const active = b.dataset.tabTarget === name;
+      b.classList.toggle('act', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
     panels.forEach((p) => p.classList.toggle('act', p.id === 'tab-' + name));
     if (name === 'shop') loadShopCatalog();
     if (name === 'alerts') loadWatchedZips();
@@ -3264,8 +3403,9 @@ const HOME_CLIENT_JS: &str = r###"
       anatCta: 'Try an address above ↑',
       alertsCsvDesc: 'Paste a public MLS or county ZIP CSV export to seed or refresh local homes immediately:',
       footerNote: 'Public-record due-diligence research for US homes · Not a licensed appraisal or physical inspection',
+      footerAiDisclaimer: 'AI-generated insights and public-record summaries are for informational purposes only and may contain errors. Not legal, financial, tax, or real estate advice — always verify critical details independently.',
       studioHeading: '✦ Your Match — 60-Second Quiz & Preference Studio',
-      studioSub: 'Deterministic personalized scoring across 11 buyer dimensions — stored privately in your browser.',
+      studioSub: 'Consistent, personalized scoring across 11 buyer dimensions — saved privately in your browser.',
       showAll: 'Show All Steps', showSteps: 'Step-by-Step View',
       step1: 'Areas & Presets', step2: 'Budget & Needs', step3: 'House Style',
       step4: 'Important Places', step5: 'Priorities (11)', step6: 'Schools & Deal-Breakers',
@@ -3283,7 +3423,7 @@ const HOME_CLIENT_JS: &str = r###"
       lblPropTypes: 'Property Types (leave empty for any)',
       lblMultigen: 'Multigenerational household (ADU size/baths count toward fit; layout weighs 40%)',
       lblAduNeeded: 'Prioritize existing ADU / in-law unit',
-      s3Title: '3. House Style & Character (16 RESO Style Families)',
+      s3Title: '3. House Style & Character (16 Architectural Styles)',
       s3Sub: 'Choose Love, Like, Neutral, or Avoid for any architectural styles, check desired character features, and tune style weight.',
       lblStyleWeight: 'Style & Character Weight', lblEraPref: 'Era Fallback Preference (when listing omits style)',
       lblFeatures: 'Character Features Checklist',
@@ -3295,23 +3435,23 @@ const HOME_CLIENT_JS: &str = r###"
       addPlace: '＋ Add Place',
       s5Title: '5. Priorities — Quick Trade-offs & 11 Live Sliders',
       s5Sub: 'Pick quick Most/Least trade-offs to shape priorities fast, then fine-tune any of the 11 dimensions. Weights normalize to 100% automatically.',
-      lblMaxDiff: 'Quick Priority Trade-offs (MaxDiff Boosters)', lblAllSliders: 'All 11 Dimension Weights',
+      lblMaxDiff: 'Quick Priority Trade-offs', lblAllSliders: 'All 11 Dimension Weights',
       normBtn: 'Normalize Sliders to 100', mostBtn: 'Most', leastBtn: 'Least', criticalLbl: 'Critical (<40 caps)',
       s6Title: '6. Public Schools & Deal-Breakers',
       s6Sub: 'Choose which school levels count when Schools has weight, and enable hard deal-breaker screens.',
       schoolNotice: 'ⓘ Official CA public state/federal academic data only (CAASPP & CA School Dashboard; commercial school ratings are never scored)',
       lblSchoolLevels: 'Public School Levels to Include (leave all unchecked to average all 3)',
       lblDealBreakers: 'Hard Deal-Breakers (7 Screens)',
-      back: '← Back', next: 'Next →', reset: 'Reset', exportJson: 'Export / Import JSON',
+      back: '← Back', next: 'Next →', reset: 'Reset', exportJson: 'Backup / Restore Preferences',
       saveValidate: '✓ Save & Validate Profile', nlLabel: 'Describe your ideal home (price, ZIP or city, bedrooms, school grade, lot size, HOA…)',
       findBtn: 'Find Matching Homes', alertBtn: '🔔 Alert me on matches',
       hoaLimitLbl: 'Max HOA ($/mo):', avoidDigitsLbl: 'Avoid house digits:',
       explorerHeading: '✦ Ranked Home Explorer — List, Map & Compare',
-      explorerSub: 'Deterministically rank active or sold homes across your selected ZIPs & cities, then compare 2–4 homes side-by-side or adjust weights for instant preview.',
+      explorerSub: 'Rank active or sold homes across your selected ZIPs & cities, then compare 2–4 homes side-by-side or adjust weights for instant preview.',
       expViewList: '☰ List', expViewMap: '🗺 Map', expViewCompare: '⚖ Compare',
       rankAreaBtn: '✦ Rank Homes in My Areas', studioRankBtn: '✦ Rank Homes in My Areas →',
       lblExpAutoSync: 'Auto-sync ZIPs', lblExpIncludeFlagged: 'Show deal-breaker flagged & near-misses',
-      lblExpDeepScan: 'Deep-scan top uncached homes',
+      lblExpDeepScan: 'Deep-scan top homes without a full report yet',
     },
     'zh-CN': {
       heroTitle: '美国房产全维度智能尽职调查',
@@ -3359,8 +3499,9 @@ const HOME_CLIENT_JS: &str = r###"
       anatCta: '在上方输入地址体验 ↑',
       alertsCsvDesc: '粘贴公开房源列表 CSV 导出内容，即可立即导入或刷新本地房源库：',
       footerNote: '基于美国公开记录的购房尽职调查研究 · 不构成执业估价或现场验房报告',
+      footerAiDisclaimer: 'AI 生成的分析与公开记录摘要仅供参考，可能存在误差，不构成法律、财务、税务或房产经纪建议。请务必独立核实重要信息。',
       studioHeading: '✦ 专属匹配 — 60 秒偏好问卷与权重工作台',
-      studioSub: '基于 11 项买房维度的确定性个性化评分（绝不用大模型瞎编分数）— 仅保存在您的浏览器本地。',
+      studioSub: '基于 11 项买房维度的个性化评分 — 仅保存在您的浏览器本地。',
       showAll: '展开全部 6 步', showSteps: '分步向导视图',
       step1: '区域与预设', step2: '预算与户型', step3: '建筑风格',
       step4: '常去地点', step5: '11 项权重滑块', step6: '公立学区与红线',
@@ -3378,7 +3519,7 @@ const HOME_CLIENT_JS: &str = r###"
       lblPropTypes: '房屋类型（全不选表示不限）',
       lblMultigen: '多代同堂需求（现成 ADU 面积和卫浴计入契合度，格局权重提升至 40%）',
       lblAduNeeded: '优先带现成 ADU / 姻亲房',
-      s3Title: '3. 房屋建筑风格与特色（16 种 RESO 标准风格）',
+      s3Title: '3. 房屋建筑风格与特色（16 种建筑风格）',
       s3Sub: '为喜欢的建筑风格标记“很喜欢 / 喜欢 / 中立 / 避免”，勾选期望特色并调节风格权重。',
       lblStyleWeight: '风格与特色权重', lblEraPref: '建筑年代偏好（当挂牌未标明风格时作参考）',
       lblFeatures: '房屋特色清单',
@@ -3390,23 +3531,23 @@ const HOME_CLIENT_JS: &str = r###"
       addPlace: '＋ 添加地点',
       s5Title: '5. 优先级权衡 — 快速对比与 11 项实时滑块',
       s5Sub: '先通过快速“最看重 / 最不看重”卡片定调，再微调全部 11 项维度，系统自动换算 100% 权重占比。',
-      lblMaxDiff: '快速优先级权衡（MaxDiff）', lblAllSliders: '全部 11 项维度权重滑块',
+      lblMaxDiff: '快速优先级权衡', lblAllSliders: '全部 11 项维度权重滑块',
       normBtn: '一键归一化为 100', mostBtn: '最看重', leastBtn: '最不看重', criticalLbl: '硬性底线 (<40 封顶)',
       s6Title: '6. 公立学校与一票否决红线',
       s6Sub: '选择纳入计算的公立学段，并启用 7 项一票否决（Deal-Breaker）筛选开关。',
       schoolNotice: 'ⓘ Official CA public state/federal academic data only（仅采用加州及联邦官方公立学校学业数据，绝不采用商业学区评分）',
       lblSchoolLevels: '纳入评分的公立学段（全不选则平均全部 3 个学段）',
       lblDealBreakers: '一票否决硬性红线（7 项筛选）',
-      back: '← 上一步', next: '下一步 →', reset: '恢复默认', exportJson: '导出 / 导入 JSON',
-      saveValidate: '✓ 验证并保存偏好档案', nlLabel: '用自然语言描述理想房屋（价格、邮编或城市、卧室、学区、占地、HOA…）',
+      back: '← 上一步', next: '下一步 →', reset: '恢复默认', exportJson: '导出 / 导入偏好设置',
+      saveValidate: '✓ 验证并保存偏好档案', nlLabel: '描述理想房屋（价格、邮编或城市、卧室、学区、占地、HOA…）',
       findBtn: '查找匹配房源', alertBtn: '🔔 订阅匹配新盘提醒',
       hoaLimitLbl: 'HOA 月费上限 ($/mo):', avoidDigitsLbl: '避开门牌数字:',
       explorerHeading: '✦ 区域专属匹配排行榜 — 列表、地图与对比',
-      explorerSub: '对所选邮编与城市内的在售或近期成交房源进行确定性综合排序，支持 2–4 套房源并排对比及滑块实时预览重排。',
+      explorerSub: '对所选邮编与城市内的在售或近期成交房源进行综合排序，支持 2–4 套房源并排对比及滑块实时预览重排。',
       expViewList: '☰ 列表视图', expViewMap: '🗺 地图分布', expViewCompare: '⚖ 对比分析',
       rankAreaBtn: '✦ 按偏好排定目标区域房源', studioRankBtn: '✦ 排定目标区域房源 →',
       lblExpAutoSync: '自动同步邮编房源', lblExpIncludeFlagged: '显示触及红线及接近达标房源',
-      lblExpDeepScan: '后台深度扫描前几套未缓存房源',
+      lblExpDeepScan: '后台深度分析前几套尚未生成完整报告的房源',
     },
     es: {
       heroTitle: 'Análisis Integral de Viviendas en EE. UU.',
@@ -3454,8 +3595,9 @@ const HOME_CLIENT_JS: &str = r###"
       anatCta: 'Probar una dirección arriba ↑',
       alertsCsvDesc: 'Pegue un archivo CSV público de viviendas por código ZIP para cargar o actualizar casas al instante:',
       footerNote: 'Investigación con registros públicos de EE. UU. · No sustituye una tasación oficial ni una inspección física',
+      footerAiDisclaimer: 'Los análisis generados por IA y resúmenes de registros públicos son solo informativos y pueden contener errores. No constituyen asesoría legal, financiera, fiscal ni inmobiliaria; verifica siempre los datos clave.',
       studioHeading: '✦ Your Match — Cuestionario de 60 Segundos y Preferencias',
-      studioSub: 'Puntuación determinista personalizada en 11 dimensiones — guardada de forma privada en su navegador.',
+      studioSub: 'Puntuación personalizada y consistente en 11 dimensiones — guardada de forma privada en su navegador.',
       showAll: 'Ver los 6 pasos', showSteps: 'Vista paso a paso',
       step1: 'Zonas y Estilos', step2: 'Presupuesto', step3: 'Arquitectura',
       step4: 'Mis Lugares', step5: 'Prioridades (11)', step6: 'Escuelas y Límites',
@@ -3473,7 +3615,7 @@ const HOME_CLIENT_JS: &str = r###"
       lblPropTypes: 'Tipos de Propiedad (vacío = cualquiera)',
       lblMultigen: 'Hogar multigeneracional (el área/baños de ADU suman; distribución pesa 40%)',
       lblAduNeeded: 'Priorizar ADU o unidad independiente existente',
-      s3Title: '3. Estilo Arquitectónico y Carácter (16 Familias RESO)',
+      s3Title: '3. Estilo Arquitectónico y Carácter (16 Estilos)',
       s3Sub: 'Indique Me encanta, Me gusta, Neutral o Evitar para cada estilo, elija características deseadas y ajuste el peso.',
       lblStyleWeight: 'Peso de Estilo y Carácter', lblEraPref: 'Preferencia de Época (si el anuncio omite el estilo)',
       lblFeatures: 'Características Deseadas',
@@ -3485,19 +3627,19 @@ const HOME_CLIENT_JS: &str = r###"
       addPlace: '＋ Agregar Lugar',
       s5Title: '5. Prioridades — Comparaciones Rápidas y 11 Controles en Vivo',
       s5Sub: 'Elija comparaciones rápidas Más/Menos importante o ajuste cualquiera de las 11 dimensiones (se normalizan a 100%).',
-      lblMaxDiff: 'Prioridades Rápidas (MaxDiff)', lblAllSliders: 'Las 11 Dimensiones de Puntuación',
+      lblMaxDiff: 'Prioridades Rápidas', lblAllSliders: 'Las 11 Dimensiones de Puntuación',
       normBtn: 'Normalizar a 100', mostBtn: 'Más', leastBtn: 'Menos', criticalLbl: 'Crítico (<40 limita)',
       s6Title: '6. Escuelas Públicas y Factores Excluyentes',
       s6Sub: 'Elija niveles escolares oficiales cuando Escuelas tenga peso y active filtros excluyentes estrictos.',
       schoolNotice: 'ⓘ Official CA public state/federal academic data only · Datos académicos oficiales públicos únicamente (CAASPP y CA School Dashboard; nunca calificaciones comerciales)',
       lblSchoolLevels: 'Niveles Escolares a Incluir (sin selección = promedio de los 3)',
       lblDealBreakers: 'Factores Excluyentes Estrictos (7 Filtros)',
-      back: '← Atrás', next: 'Siguiente →', reset: 'Restablecer', exportJson: 'Exportar / Importar JSON',
+      back: '← Atrás', next: 'Siguiente →', reset: 'Restablecer', exportJson: 'Exportar / Importar Preferencias',
       saveValidate: '✓ Guardar y Validar Perfil', nlLabel: 'Describa su casa ideal (precio, código ZIP o ciudad, recámaras, escuelas, terreno, HOA…)',
       findBtn: 'Buscar Viviendas Compatibles', alertBtn: '🔔 Recibir alertas de estas viviendas',
       hoaLimitLbl: 'HOA Máx. ($/mes):', avoidDigitsLbl: 'Evitar dígitos en dirección:',
       explorerHeading: '✦ Explorador Clasificado — Lista, Mapa y Comparación',
-      explorerSub: 'Ordene viviendas activas o vendidas en sus ZIPs y ciudades de forma determinista, compare de 2 a 4 casas lado a lado o mueva los controles al instante.',
+      explorerSub: 'Ordene viviendas activas o vendidas en sus ZIPs y ciudades, compare de 2 a 4 casas lado a lado o mueva los controles al instante.',
       expViewList: '☰ Lista', expViewMap: '🗺 Mapa', expViewCompare: '⚖ Comparar',
       rankAreaBtn: '✦ Clasificar Viviendas en Mis Zonas', studioRankBtn: '✦ Clasificar en Mis Zonas →',
       lblExpAutoSync: 'Sincronizar ZIPs automáticamente', lblExpIncludeFlagged: 'Mostrar excluyentes y casi compatibles',
@@ -3583,7 +3725,7 @@ const HOME_CLIENT_JS: &str = r###"
       ['anat1T', 'anat1T'], ['anat1D', 'anat1D'], ['anat2T', 'anat2T'], ['anat2D', 'anat2D'],
       ['anat3T', 'anat3T'], ['anat3D', 'anat3D'], ['anat4T', 'anat4T'], ['anat4D', 'anat4D'],
       ['anatFoot', 'anatFoot'], ['anatFocusSearchBtn', 'anatCta'],
-      ['alertsCsvDesc', 'alertsCsvDesc'], ['footerNote', 'footerNote'],
+      ['alertsCsvDesc', 'alertsCsvDesc'], ['footerNote', 'footerNote'], ['footerAiDisclaimer', 'footerAiDisclaimer'],
       ['studioHeading', 'studioHeading'], ['studioSub', 'studioSub'],
       ['s1Title', 's1Title'], ['s1Sub', 's1Sub'], ['lblPresets', 'lblPresets'], ['lblAreaPicker', 'lblAreaPicker'],
       ['areaHint', 'areaHint'], ['lblSelectedZips', 'lblSelectedZips'], ['lblSelectedCities', 'lblSelectedCities'],
@@ -4089,6 +4231,7 @@ const HOME_CLIENT_JS: &str = r###"
     });
     areaInput?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         const m = (areaInput.value || '').match(/\b(\d{5})\b/);
         if (m) { addZipChip(m[1]); areaInput.value = ''; areaDrop?.classList.remove('open'); }
@@ -4295,9 +4438,9 @@ const HOME_CLIENT_JS: &str = r###"
         const parsed = JSON.parse(area.value);
         currentProfile = profileStore.save(parsed);
         renderAllStudio();
-        if (st) { st.style.color = 'var(--ok-fg)'; st.textContent = tr('✓ Imported profile JSON', '✓ 已导入 JSON 配置', '✓ JSON importado'); }
+        if (st) { st.style.color = 'var(--ok-fg)'; st.textContent = tr('✓ Preferences imported', '✓ 已导入偏好设置', '✓ Preferencias importadas'); }
       } catch (e) {
-        if (st) { st.style.color = 'var(--err-fg)'; st.textContent = 'Invalid JSON: ' + e.message; }
+        if (st) { st.style.color = 'var(--err-fg)'; st.textContent = tr('Could not read saved preferences — please check the text and try again.', '无法识别偏好配置格式，请检查后重试。', 'No se pudieron leer las preferencias guardadas; verifique el texto e inténtelo de nuevo.'); }
       }
     });
 
@@ -4484,6 +4627,12 @@ const HOME_CLIENT_JS: &str = r###"
         return m && typeof m.lat === 'number' && typeof m.lon === 'number' && isFinite(m.lat) && isFinite(m.lon);
       });
       if (typeof window.L === 'undefined') {
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', () => {
+            if (explorerView === 'map') renderExplorerMap();
+          }, { once: true });
+          return;
+        }
         canvas.innerHTML = `<div style="padding:14px;overflow-y:auto;height:100%"><div style="font-weight:700;margin-bottom:8px">${escH(tr('Interactive map preview (Leaflet CDN unavailable offline) — Pin Coordinates by Match Band:', '地图预览（离线环境显示坐标与匹配色标）：', 'Vista previa del mapa (sin CDN offline) — Coordenadas por nivel:'))}</div>${homes.map((h) => {
           const m = listings[h.id];
           const sc = Math.round(h.matchScore ?? h.score ?? 0);
@@ -4712,7 +4861,7 @@ const HOME_CLIENT_JS: &str = r###"
         return;
       }
       if (btn) { btn.disabled = true; btn.textContent = tr('Ranking…', '正在排序…', 'Clasificando…'); }
-      if (banner) banner.innerHTML = `<div class="mbanner">${escH(tr('Scoring homes & computing driving commutes deterministically…', '正在进行确定性匹配评分与通勤路网计算…', 'Calculando puntuaciones deterministas y tiempos de trayecto…'))}</div>`;
+      if (banner) banner.innerHTML = `<div class="mbanner">${escH(tr('Scoring homes & calculating driving commutes…', '正在进行匹配评分与通勤路网计算…', 'Calculando puntuaciones y tiempos de trayecto…'))}</div>`;
       try {
         const stRaw = document.getElementById('expStatusFilter')?.value || '';
         const statuses = stRaw ? stRaw.split(',').filter(Boolean) : [];
@@ -5370,7 +5519,7 @@ const HOME_CLIENT_JS: &str = r###"
         };
         host.querySelector('[data-geo-zip-save]')?.addEventListener('click', applyEdit);
         zInp?.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') { ev.preventDefault(); applyEdit(); }
+          if (ev.key === 'Enter') { if (ev.isComposing || ev.keyCode === 229) return; ev.preventDefault(); applyEdit(); }
           else if (ev.key === 'Escape') { geoEditingHostId = null; renderGeoLocationBars(); }
         });
         host.querySelector('[data-geo-zip-cancel]')?.addEventListener('click', () => {
@@ -5511,12 +5660,13 @@ const HOME_CLIENT_JS: &str = r###"
 })();
 "###;
 
-const JOB_TEMPLATE: &str = r#"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{{ t_job_title }}</title>{{ favicon_tags | safe }}
+const JOB_TEMPLATE: &str = r#"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="text-scale" content="scale"><title>{{ t_job_title }}</title>{{ favicon_tags | safe }}
 <style>
 :root,html[data-theme="light"]{
   color-scheme:light;
   --bg:#f5f6f8;--surface:#fff;--ink:#111827;--muted:#5b6472;--line:#e5e7eb;
   --brand:#0f766e;--brand-fg:#0f766e;--step-bg:#effcf8;--step-bd:#c7efe4;--spin-track:#99f6e4;
+  --btn-bg:#effcf8;--btn-bd:#0f766e;--btn-fg:#0f766e;--btn-hover-bg:#d1fae5;
   --err-bg:#fef2f2;--err-bd:#fecaca;--err-fg:#b91c1c;
   --warn-bg:#fffbeb;--warn-bd:#fde68a;--warn-fg:#92400e;
   --shadow:0 10px 30px -18px rgba(0,0,0,.18);
@@ -5526,6 +5676,7 @@ const JOB_TEMPLATE: &str = r#"<!doctype html><html lang="{{ html_lang }}"><head>
     color-scheme:dark;
     --bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#94a3b8;--line:#334155;
     --brand:#14b8a6;--brand-fg:#5eead4;--step-bg:rgba(20,184,166,.16);--step-bd:rgba(45,212,191,.42);--spin-track:rgba(94,234,212,.28);
+    --btn-bg:rgba(20,184,166,.16);--btn-bd:rgba(45,212,191,.42);--btn-fg:#5eead4;--btn-hover-bg:rgba(20,184,166,.26);
     --err-bg:rgba(220,38,38,.22);--err-bd:rgba(248,113,113,.45);--err-fg:#fecaca;
     --warn-bg:rgba(217,119,6,.2);--warn-bd:rgba(251,191,36,.42);--warn-fg:#fde68a;
     --shadow:0 16px 36px -14px rgba(0,0,0,.65);
@@ -5535,11 +5686,17 @@ html[data-theme="dark"]{
   color-scheme:dark;
   --bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--muted:#94a3b8;--line:#334155;
   --brand:#14b8a6;--brand-fg:#5eead4;--step-bg:rgba(20,184,166,.16);--step-bd:rgba(45,212,191,.42);--spin-track:rgba(94,234,212,.28);
+  --btn-bg:rgba(20,184,166,.16);--btn-bd:rgba(45,212,191,.42);--btn-fg:#5eead4;--btn-hover-bg:rgba(20,184,166,.26);
   --err-bg:rgba(220,38,38,.22);--err-bd:rgba(248,113,113,.45);--err-fg:#fecaca;
   --warn-bg:rgba(217,119,6,.2);--warn-bd:rgba(251,191,36,.42);--warn-fg:#fde68a;
   --shadow:0 16px 36px -14px rgba(0,0,0,.65);
 }
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}
+*{box-sizing:border-box}
+html{scrollbar-gutter:stable}
+body{margin:0;background:var(--bg);color:var(--ink);font:0.9375rem/1.55 Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;min-height:100dvh}
+h1{text-wrap:balance}
+p{text-wrap:pretty}
+:where(a,button):focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .box{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:540px;width:92%;box-shadow:var(--shadow)}
 .sub{margin:0;color:var(--muted);font-size:14px}
 .step{margin-top:16px;padding:11px 14px;background:var(--step-bg);border:1px solid var(--step-bd);border-radius:10px;font-weight:700;color:var(--brand-fg);font-size:13.8px;display:flex;align-items:center;gap:10px}
@@ -5547,17 +5704,38 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-
 .spin{width:14px;height:14px;border-radius:50%;border:2.2px solid var(--spin-track);border-top-color:var(--brand);animation:sp .8s linear infinite;flex:0 0 auto}
 .step.err .spin{display:none}
 @keyframes sp{to{transform:rotate(360deg)}}
+.progwrap{display:none;margin-top:12px}
+.progwrap.on{display:block}
+.proghead{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px}
+.progbar{height:7px;border-radius:999px;background:var(--line);overflow:hidden}
+.progfill{height:100%;width:0%;border-radius:999px;background:var(--brand);transition:width .28s ease}
+.stagelist{display:none;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;max-height:210px;overflow-y:auto;font-size:12.4px}
+.stagelist.on{display:grid;gap:5px}
+.strow{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted)}
+.strow.is-running{color:var(--brand-fg);font-weight:700}
+.strow.is-done{color:var(--ink)}
+.strow.is-error{color:var(--warn-fg)}
+.stleft{display:flex;align-items:center;gap:7px;min-width:0}
+.stlbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stico{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 14px;font-size:11px;font-weight:800}
+.stico.spin-sm{width:11px;height:11px;border-radius:50%;border:2px solid var(--spin-track);border-top-color:var(--brand);animation:sp .8s linear infinite}
+.stdur{font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--muted);flex:0 0 auto}
 .netwarn{display:none;margin-top:12px;padding:10px 13px;background:var(--warn-bg);border:1px solid var(--warn-bd);border-radius:10px;color:var(--warn-fg);font-size:12.8px;font-weight:600;line-height:1.45}
 .netwarn.on{display:block}
-.bgnote{margin:12px 0 0;font-size:12.5px;color:var(--muted)}
-.back{display:none;margin-top:12px;color:var(--brand-fg);font-weight:700;font-size:13.5px;text-decoration:none}
+.bgnote{margin:14px 0 0;font-size:13px;line-height:1.5;color:var(--muted)}
+.job-actions{margin-top:16px;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;text-align:center}
+.homebtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 16px;border-radius:10px;background:var(--btn-bg);border:1px solid var(--btn-bd);color:var(--btn-fg);font-weight:700;font-size:13.5px;text-decoration:none;transition:background .15s}
+.homebtn:hover{background:var(--btn-hover-bg)}
+.back{display:none;color:var(--brand-fg);font-weight:700;font-size:13.5px;text-decoration:none}
 .back:hover{text-decoration:underline}
+@media (prefers-reduced-motion: reduce){.spin,.stico.spin-sm{animation-duration:8s}.progfill,.homebtn{transition:none}}
+@media (forced-colors: active){.box,.step,.stagelist,.netwarn{border:1px solid CanvasText}.homebtn{border:2px solid ButtonText}:where(a,button):focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 </style></head>
-<body><div class="box"><h1 style="font-size:20px;margin:0 0 6px">{{ t_job_heading }}</h1><p class="sub">{{ t_job_subtitle }}</p><div class="step" id="stwrap"><span class="spin"></span><span id="st">{{ step }}</span></div><div class="netwarn" id="netWarn" role="status" aria-live="polite">{{ t_job_net_warn }}</div><p class="bgnote">{{ t_job_bg_note }}</p><a href="/" class="back" id="backLink">{{ t_job_back_link }}</a></div>
+<body><main id="main-content" class="box"><h1 style="font-size:20px;margin:0 0 6px">{{ t_job_heading }}</h1><p class="sub">{{ t_job_subtitle }}</p><div class="step" id="stwrap"><span class="spin" aria-hidden="true"></span><span id="st">{{ step }}</span></div><div class="progwrap" id="progWrap"><div class="proghead"><span id="progCount"></span><span id="progPct"></span></div><div class="progbar"><div class="progfill" id="progFill"></div></div></div><div class="stagelist" id="stageList" aria-live="polite"></div><div class="netwarn" id="netWarn" role="status" aria-live="polite">{{ t_job_net_warn }}</div><p class="bgnote">{{ t_job_bg_note }}</p><div class="job-actions"><a href="/" class="homebtn" id="returnHomeBtn">{{ t_job_return_home }}</a><a href="/" class="back" id="backLink">{{ t_job_back_link }}</a></div></main>
 <script>
 const id={{ job_id_json | safe }},slug={{ slug_json | safe }},rawSlug={{ raw_slug_json | safe }},addr={{ addr_json | safe }};
 const RECENT_KEY='openestate:recent_reports:v1',PENDING_KEY='openestate:pending_reports:v1';
-let curSlug=slug,curAddr=addr,netFailures=0,polling=false,pollTimer=null,finished=false;
+let curSlug=slug,curAddr=addr,netFailures=0,polling=false,pollTimer=null,finished=false,lastSeq=0;
 function readPendingList(){
   try{
     const a=JSON.parse(localStorage.getItem(PENDING_KEY)||'[]');
@@ -5567,16 +5745,21 @@ function readPendingList(){
 function matchPending(x,targetSlug){
   return Boolean(x&&((id&&x.jobId===id)||(targetSlug&&(x.slug===targetSlug||x.rawSlug===targetSlug))||(slug&&(x.slug===slug||x.rawSlug===slug))||(rawSlug&&(x.rawSlug===rawSlug||x.slug===rawSlug))));
 }
-function savePendingState(targetSlug,targetAddr,stepTxt){
+function savePendingState(targetSlug,targetAddr,stepTxt,pctVal,seqVal){
   try{
     const prev=readPendingList();
     const ex=prev.find(x=>matchPending(x,targetSlug));
+    const prevSeq=Number(ex&&ex.seq)||0;
+    const nextSeq=Number(seqVal)||0;
+    const keepOld=nextSeq>0&&nextSeq<prevSeq;
     const entry={
       jobId:id||(ex&&ex.jobId)||null,
       address:targetAddr||addr,
       slug:targetSlug||slug||null,
       rawSlug:(ex&&ex.rawSlug)||rawSlug||slug,
-      step:stepTxt||(ex&&ex.step)||null,
+      step:keepOld?(ex&&ex.step):(stepTxt||(ex&&ex.step)||null),
+      progressPct:keepOld?(Number(ex&&ex.progressPct)||0):(typeof pctVal==='number'?pctVal:(Number(ex&&ex.progressPct)||0)),
+      seq:Math.max(prevSeq,nextSeq),
       startedAt:(ex&&ex.startedAt)||Date.now()
     };
     const rest=prev.filter(x=>!matchPending(x,targetSlug));
@@ -5600,7 +5783,57 @@ function syncRecentSlug(targetSlug,targetAddr){
     }
   }catch{}
 }
-savePendingState(slug,addr,document.getElementById('st')?document.getElementById('st').textContent:null);
+function renderLiveProgress(j){
+  const progWrap=document.getElementById('progWrap');
+  const progFill=document.getElementById('progFill');
+  const progPct=document.getElementById('progPct');
+  const progCount=document.getElementById('progCount');
+  const stageList=document.getElementById('stageList');
+  const pct=Math.max(0,Math.min(100,Number(j.progressPct)||0));
+  const doneCnt=Number(j.completedStages)||0;
+  const totCnt=Number(j.totalStages)||0;
+  if(progWrap&&(pct>0||totCnt>0)){
+    progWrap.classList.add('on');
+    if(progFill)progFill.style.width=pct+'%';
+    if(progPct)progPct.textContent=pct+'%';
+    if(progCount)progCount.textContent=totCnt>0?(doneCnt+' / '+totCnt+' stages'):'';
+  }
+  if(stageList&&Array.isArray(j.stages)&&j.stages.length){
+    stageList.classList.add('on');
+    const frag=document.createDocumentFragment();
+    for(const s of j.stages){
+      if(!s||!s.label)continue;
+      const row=document.createElement('div');
+      const st=String(s.state||'pending');
+      row.className='strow is-'+st;
+      const left=document.createElement('span');
+      left.className='stleft';
+      const ico=document.createElement('span');
+      if(st==='running'){
+        ico.className='stico spin-sm';
+        ico.setAttribute('aria-hidden','true');
+      }else{
+        ico.className='stico';
+        ico.textContent=st==='done'?'✓':st==='error'?'!':'•';
+      }
+      const lbl=document.createElement('span');
+      lbl.className='stlbl';
+      lbl.textContent=String(s.label);
+      left.appendChild(ico);
+      left.appendChild(lbl);
+      row.appendChild(left);
+      if(st==='running'){
+        const dur=document.createElement('span');
+        dur.className='stdur';
+        dur.textContent='…';
+        row.appendChild(dur);
+      }
+      frag.appendChild(row);
+    }
+    stageList.replaceChildren(frag);
+  }
+}
+savePendingState(slug,addr,document.getElementById('st')?document.getElementById('st').textContent:null,0,0);
 syncRecentSlug(slug,addr);
 
 function schedulePoll(ms){
@@ -5632,7 +5865,7 @@ async function poll(){
       if(rr.ok){
         const rep=await rr.json();
         const readySlug=(rep&&rep.meta&&rep.meta.slug)||curSlug||rawSlug;
-        j={ready:true,done:true,slug:readySlug,address:(rep&&rep.meta&&rep.meta.displayAddress)||curAddr};
+        j={ready:true,done:true,slug:readySlug,address:(rep&&rep.meta&&rep.meta.displayAddress)||curAddr,progressPct:100,seq:lastSeq+1};
       }
     }
     netFailures=0;
@@ -5643,18 +5876,26 @@ async function poll(){
         clearPendingState(j.slug||curSlug);
         wrap.classList.add('err');
         stEl.textContent=j.error==='ADDRESS_NOT_FOUND'?'Could not match that US street address — please check the street number, city, or ZIP code.':j.error;
+        const rh=document.getElementById('returnHomeBtn');if(rh)rh.style.display='none';
         document.getElementById('backLink').style.display='inline-block';
         return;
       }
       if(j.slug)curSlug=j.slug;
       if(j.address)curAddr=j.address;
-      if(j.step)stEl.textContent=j.step;
-      savePendingState(curSlug,curAddr,j.step||stEl.textContent);
+      const nextSeq=Number(j.seq)||0;
+      const isStale=!j.ready&&!j.done&&nextSeq>0&&nextSeq<lastSeq;
+      if(!isStale){
+        if(nextSeq>lastSeq)lastSeq=nextSeq;
+        if(j.step)stEl.textContent=j.step;
+        renderLiveProgress(j);
+        savePendingState(curSlug,curAddr,j.step||stEl.textContent,typeof j.progressPct==='number'?j.progressPct:0,lastSeq);
+      }
       if(curSlug)syncRecentSlug(curSlug,curAddr);
       if((j.ready||j.done)&&j.slug){
         finished=true;
         clearPendingState(j.slug);
         syncRecentSlug(j.slug,curAddr);
+        renderLiveProgress(Object.assign({},j,{progressPct:100}));
         stEl.textContent='Opening your property report…';
         location.replace('/r/'+encodeURIComponent(j.slug)+'/');
         return;
@@ -5677,7 +5918,7 @@ window.addEventListener('pageshow',()=>{netFailures=0;schedulePoll(50);});
 schedulePoll(500);
 </script></body></html>"#;
 
-const UNSUB_TEMPLATE: &str = r#"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{{ t_unsub_title }}</title>{{ favicon_tags | safe }}
+const UNSUB_TEMPLATE: &str = r#"<!doctype html><html lang="{{ html_lang }}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="text-scale" content="scale"><title>{{ t_unsub_title }}</title>{{ favicon_tags | safe }}
 <style>
 :root,html[data-theme="light"]{
   color-scheme:light;
@@ -5699,7 +5940,12 @@ html[data-theme="dark"]{
   --brand-fg:#5eead4;--brand-soft:rgba(20,184,166,.16);--brand-soft-hover:rgba(20,184,166,.26);--brand-bd:rgba(45,212,191,.42);
   --shadow:0 16px 36px -14px rgba(0,0,0,.65);
 }
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}
+*{box-sizing:border-box}
+html{scrollbar-gutter:stable}
+body{margin:0;background:var(--bg);color:var(--ink);font:0.9375rem/1.55 Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;min-height:100dvh}
+h1{text-wrap:balance}
+p{text-wrap:pretty}
+:where(a,button):focus-visible{outline:2px solid var(--brand-fg);outline-offset:2px}
 .box{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:520px;width:92%;box-shadow:var(--shadow)}
 .body-copy{margin:0 0 8px;color:var(--ink3)}
 .actions{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:18px}
@@ -5707,10 +5953,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-
 .retlink:hover{color:var(--brand-fg);text-decoration:underline}
 .mbtn{display:inline-flex;align-items:center;gap:6px;background:var(--brand-soft);border:1px solid var(--brand-bd);color:var(--brand-fg);font-weight:700;font-size:13.5px;text-decoration:none;padding:8px 14px;border-radius:9px}
 .mbtn:hover{background:var(--brand-soft-hover)}
+@media (prefers-reduced-motion: reduce){.mbtn,.retlink{transition:none}}
+@media (forced-colors: active){.box{border:1px solid CanvasText}.mbtn{border:2px solid ButtonText}:where(a,button):focus-visible{outline:2px solid Highlight;outline-offset:2px}}
 </style></head>
-<body><div class="box"><h1 style="font-size:20px;margin:0 0 8px">{{ t_heading }}</h1>
+<body><main id="main-content" class="box"><h1 style="font-size:20px;margin:0 0 8px">{{ t_heading }}</h1>
 <p class="body-copy">{{ t_body }}</p>
-<div class="actions"><a href="/" class="retlink">{{ t_return_link }}</a><a class="mbtn" href="{{ manage_url }}">{{ t_manage_link }}</a></div></div></body></html>"#;
+<div class="actions"><a href="/" class="retlink">{{ t_return_link }}</a><a class="mbtn" href="{{ manage_url }}">{{ t_manage_link }}</a></div></main></body></html>"#;
 
 static UI_JINJA_ENV: Lazy<Environment<'static>> = Lazy::new(|| {
     let mut env = Environment::new();
@@ -5779,13 +6027,15 @@ pub fn render_home_html_with_options(
 ) -> String {
     let eff_brand = if brand_name.trim().is_empty() { "Open Estate" } else { brand_name.trim() };
     let eff_domain = if brand_domain.trim().is_empty() { "open-estate.local" } else { brand_domain.trim() };
+    let eff_brand_ai = crate::shared::brand_ai_name(eff_brand);
     let brand_wordmark = format_brand_wordmark_html(eff_brand);
     let brand_json = safe_inline_json(
         &serde_json::to_string(&serde_json::json!({
             "name": eff_brand,
             "domain": eff_domain,
+            "aiName": eff_brand_ai,
         }))
-        .unwrap_or_else(|_| r#"{"name":"Open Estate","domain":"open-estate.local"}"#.into()),
+        .unwrap_or_else(|_| r#"{"name":"Open Estate","domain":"open-estate.local","aiName":"Open Estate AI"}"#.into()),
     );
     let lang = resolve_lang_str(lang);
     let tmpl = UI_JINJA_ENV.get_template("home.html").unwrap();
@@ -5836,26 +6086,26 @@ pub fn render_home_html_with_options(
         t_tab_shop => pick("Shop Homes", "条件选房", "Comprar Casas"),
         t_tab_match => t(&lang, "tab-match"),
         t_tab_alerts => t(&lang, "tab-alerts"),
-        t_tab_assistant => format!("{eff_brand} AI"),
+        t_tab_assistant => eff_brand_ai.as_str(),
         smtp_active => smtp_active,
         alerts_smtp_disabled_title => pick(
-            "Outbound SMTP & background email monitoring are disabled by default",
+            "Automatic email alerts & background inbox monitoring are off by default",
             "自动邮件通知与后台邮箱监控默认已停用",
-            "El envío SMTP y el monitoreo automático por correo están desactivados",
+            "Las alertas automáticas y el monitoreo por correo están desactivados",
         ),
         alerts_smtp_disabled_body => if zh {
-            format!("请使用“{eff_brand} AI”通过 mailto: 一键起草索取披露/验房邮件，并在收到后使用一次性私密文件解析（原文件立即销毁）。")
+            format!("请使用“{eff_brand_ai}”在您的邮件应用中一键起草索取披露/验房邮件，并在收到后使用一次性私密文件解析（原文件立即销毁）。")
         } else if es {
-            format!("Use {eff_brand} AI para redactar solicitudes vía mailto: en su propio correo y realizar el análisis privado único (los archivos originales se descartan al instante).")
+            format!("Use {eff_brand_ai} para redactar solicitudes prellenadas directamente en su aplicación de correo y realizar el análisis privado único (los archivos originales se descartan al instante).")
         } else {
-            format!("Use {eff_brand} AI to draft prefilled mailto: disclosure/inspection requests directly from your mail app and run one-time private document analysis (original files discarded immediately).")
+            format!("Use {eff_brand_ai} to draft prefilled disclosure and inspection request emails directly in your mail app and run one-time private document analysis (original files discarded immediately).")
         },
         alerts_go_assistant_btn => if zh {
-            format!("打开 {eff_brand} AI →")
+            format!("打开 {eff_brand_ai} →")
         } else if es {
-            format!("Abrir {eff_brand} AI →")
+            format!("Abrir {eff_brand_ai} →")
         } else {
-            format!("Open {eff_brand} AI →")
+            format!("Open {eff_brand_ai} →")
         },
         t_search_placeholder => t(&lang, "search-placeholder"),
         t_generate_btn => t(&lang, "generate-report-btn"),
@@ -5938,6 +6188,7 @@ pub fn render_home_html_with_options(
             "基于美国公开记录的购房尽职调查研究 · 不构成执业估价或现场验房报告",
             "Investigación con registros públicos de EE. UU. · No sustituye una tasación oficial ni una inspección física"
         ),
+        footer_ai_disclaimer => t(&lang, "footer-ai-disclaimer"),
         t_match_label => t(&lang, "match-label"),
         t_match_placeholder => t(&lang, "match-placeholder"),
         t_match_chip_1 => t(&lang, "match-chip-1"),
@@ -5977,12 +6228,16 @@ pub fn render_home_html_with_options(
         home_client_js => rendered_home_js,
         core_ui_js => safe_open_estate_core_js(),
         pdf_studio_js => if eff_brand != "Open Estate" {
-            safe_pdf_studio_js().replace("Open Estate", eff_brand)
+            safe_pdf_studio_js()
+                .replace("Open Estate AI", &eff_brand_ai)
+                .replace("Open Estate", eff_brand)
         } else {
             safe_pdf_studio_js().to_string()
         },
         buyer_copilot_js => if eff_brand != "Open Estate" {
-            safe_buyer_copilot_js().replace("Open Estate", eff_brand)
+            safe_buyer_copilot_js()
+                .replace("Open Estate AI", &eff_brand_ai)
+                .replace("Open Estate", eff_brand)
         } else {
             safe_buyer_copilot_js().to_string()
         },
@@ -6033,6 +6288,7 @@ pub fn render_job_html_with_brand(
         t_job_subtitle => t(&lang, "job-subtitle"),
         t_job_net_warn => t_brand(&lang, "job-net-warn", eff_brand),
         t_job_bg_note => t_brand(&lang, "job-bg-note", eff_brand),
+        t_job_return_home => t(&lang, "job-return-home-btn"),
         t_job_back_link => t(&lang, "job-back-link"),
         job_id_json => safe_inline_json(&serde_json::to_string(job_id).unwrap_or_else(|_| "\"\"".into())),
         slug_json => safe_inline_json(&serde_json::to_string(slug).unwrap_or_else(|_| "\"\"".into())),
@@ -6106,7 +6362,7 @@ pub fn render_unsub_html_with_token_and_brand(
 
 #[cfg(test)]
 mod tests {
-    use super::render_home_html;
+    use super::{render_home_html, render_job_html_with_brand};
 
     #[test]
     fn home_html_keeps_consistent_container_width_across_tabs() {
@@ -6118,6 +6374,202 @@ mod tests {
         assert!(
             !html.contains("shop-wide"),
             "Home tabs must never toggle a separate .shop-wide container width"
+        );
+    }
+
+    #[test]
+    fn home_html_omits_debug_reference_links_banner_while_preserving_display_link_bootstrap() {
+        let html = render_home_html(false, "sqlite", "sqlite", false, &[]);
+        for forbidden in [
+            "Debug: Reference Links",
+            "Reference Links On",
+            "homeDebugLinksBtn",
+            "oe-debug-links-btn",
+            "data-oe-debug-links-toggle",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "Home HTML must not render debug reference-links banner token `{forbidden}`"
+            );
+        }
+        assert!(
+            html.contains("dataset.displayLinks=on?'1':'0'"),
+            "Home HTML must preserve display_link query/cookie state bootstrap"
+        );
+    }
+
+    #[test]
+    fn job_html_replaces_close_tab_note_with_return_home_button_and_recent_reports_guidance() {
+        let en = render_job_html_with_brand(
+            "job-1",
+            "123 Synthmain St, San Jose, CA 95118",
+            "123-synthmain-st",
+            "123-synthmain-st",
+            "geocoding",
+            "en-US",
+            "Open Estate",
+        );
+        let zh = render_job_html_with_brand(
+            "job-2",
+            "123 Synthmain St, San Jose, CA 95118",
+            "123-synthmain-st",
+            "123-synthmain-st",
+            "geocoding",
+            "zh-CN",
+            "Open Estate",
+        );
+        let es = render_job_html_with_brand(
+            "job-3",
+            "123 Synthmain St, San Jose, CA 95118",
+            "123-synthmain-st",
+            "123-synthmain-st",
+            "geocoding",
+            "es",
+            "Open Estate",
+        );
+
+        for (lang, html, forbidden) in [
+            ("en-US", &en, "Safe to close this tab"),
+            ("zh-CN", &zh, "可放心关闭当前标签页"),
+            ("es", &es, "Puede cerrar esta pestaña"),
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "{lang} job page must not contain retired close-tab copy `{forbidden}`"
+            );
+            assert!(
+                html.contains("id=\"returnHomeBtn\"") && html.contains("href=\"/\""),
+                "{lang} job page must render always-visible #returnHomeBtn linking to /"
+            );
+            assert!(
+                html.contains(".job-actions{margin-top:16px;display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;text-align:center}")
+                    && html.contains("*{box-sizing:border-box}"),
+                "{lang} job page must horizontally center .job-actions / #returnHomeBtn cleanly on desktop and mobile"
+            );
+        }
+
+        assert!(
+            en.contains("Recent Reports") && en.contains("Return to Home"),
+            "EN job page must explain Recent Reports check-back and render Return to Home button: {en}"
+        );
+        assert!(
+            zh.contains("最近") && zh.contains("返回首页"),
+            "ZH job page must explain Recent Reports check-back and render 返回首页 button"
+        );
+        assert!(
+            es.contains("Informes recientes") && es.contains("Volver al inicio"),
+            "ES job page must explain Recent Reports check-back and render Volver al inicio button"
+        );
+    }
+
+    #[test]
+    fn home_html_recent_reports_has_top_right_status_corner_labels_and_dom_safe_rendering() {
+        let html = render_home_html(false, "sqlite", "sqlite", false, &[]);
+        assert!(
+            html.contains(".card-corner-bar")
+                && html.contains(".rc-status.is-generating")
+                && html.contains(".rc-status.is-ready"),
+            "Home HTML CSS must define top-right .card-corner-bar and generating/ready status corner labels"
+        );
+        assert!(
+            html.contains("\"recentStatusGenerating\"") && html.contains("\"recentStatusReady\""),
+            "Home HTML i18n bundles must include recentStatusGenerating and recentStatusReady"
+        );
+        assert!(
+            html.contains("T('home.recentStatusGenerating')")
+                && html.contains("T('home.recentStatusReady')"),
+            "renderRecent must use localized corner status labels for generating and ready states"
+        );
+        let start = html
+            .find("const renderRecent = (checkPending = true) => {")
+            .expect("renderRecent definition in home HTML");
+        let end = html[start..]
+            .find("applyDomTranslations();")
+            .map(|o| start + o)
+            .expect("renderRecent end marker");
+        let render_recent_slice = &html[start..end];
+        assert!(
+            !render_recent_slice.contains("innerHTML"),
+            "renderRecent must build DOM nodes safely without innerHTML"
+        );
+    }
+
+    #[test]
+    fn job_html_renders_real_progress_bar_stage_list_and_monotonic_seq_guard() {
+        let html = render_job_html_with_brand(
+            "job-live-1",
+            "100 Synthparcelalpha Ln, San Jose, CA 95118",
+            "100-synthparcelalpha-ln-san-jose-ca-95118",
+            "100-synthparcelalpha-ln-san-jose-ca-95118",
+            "County parcel records & MLS comps & FEMA flood, earthquake & wildfire…",
+            "en-US",
+            "Open Estate",
+        );
+        assert!(
+            html.contains("County parcel records &amp; MLS comps &amp; FEMA flood, earthquake &amp; wildfire…"),
+            "Real step description must not be clobbered by humanize_progress_step"
+        );
+        for token in [
+            "id=\"progWrap\"",
+            "id=\"progFill\"",
+            "id=\"stageList\"",
+            "function renderLiveProgress(j)",
+            "lastSeq",
+            "nextSeq<lastSeq",
+        ] {
+            assert!(
+                html.contains(token),
+                "job.html must contain real live progress token `{token}`"
+            );
+        }
+    }
+
+    #[test]
+    fn home_html_brand_ai_name_preserves_oss_and_uses_exact_custom_brand_name() {
+        let oss_html = render_home_html(false, "sqlite", "sqlite", false, &[]);
+        assert!(oss_html.contains("\"aiName\":\"Open Estate AI\""));
+        assert!(oss_html.contains("id=\"tabBtnAssistant\">Open Estate AI</button>"));
+
+        let custom_html = super::render_home_html_with_options(
+            false,
+            "sqlite",
+            "sqlite",
+            false,
+            &[],
+            "en-US",
+            "AcmeHomes",
+            "acmehomes.example",
+        );
+        assert!(custom_html.contains("\"aiName\":\"AcmeHomes\""));
+        assert!(custom_html.contains("id=\"tabBtnAssistant\">AcmeHomes</button>"));
+        assert!(!custom_html.contains("AcmeHomes AI"));
+    }
+
+    #[test]
+    fn home_html_renders_ai_disclaimer_and_omits_version_or_timing_tech_details() {
+        let en_html = render_home_html(false, "sqlite", "sqlite", false, &[]);
+        assert!(
+            en_html.contains("id=\"footerAiDisclaimer\"")
+                && en_html.contains("AI-generated insights and public-record summaries are for informational purposes only and may contain errors. Not legal, financial, tax, or real estate advice — always verify critical details independently."),
+            "EN Home footer must render the website AI disclaimer"
+        );
+        for forbidden in ["1.0.0-verify", "1.0.0-verified", "v1.0.0", "CARGO_PKG_VERSION"] {
+            assert!(
+                !en_html.contains(forbidden),
+                "Home HTML must not expose internal version/build token `{forbidden}`"
+            );
+        }
+
+        let zh_html = super::render_home_html_for_lang(false, "sqlite", "sqlite", false, &[], "zh-CN");
+        assert!(
+            zh_html.contains("AI 生成的分析与公开记录摘要仅供参考，可能存在误差，不构成法律、财务、税务或房产经纪建议。请务必独立核实重要信息。"),
+            "ZH Home footer must render the localized website AI disclaimer"
+        );
+
+        let es_html = super::render_home_html_for_lang(false, "sqlite", "sqlite", false, &[], "es");
+        assert!(
+            es_html.contains("Los análisis generados por IA y resúmenes de registros públicos son solo informativos y pueden contener errores. No constituyen asesoría legal, financiera, fiscal ni inmobiliaria; verifica siempre los datos clave."),
+            "ES Home footer must render the localized website AI disclaimer"
         );
     }
 }

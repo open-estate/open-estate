@@ -29,10 +29,12 @@ impl Preset {
     }
 
     /// A profile with this preset's weights and every other field at its default.
+    /// Sets `renter_mode: true` automatically for [`RENTER_PRESETS`].
     pub fn to_profile(&self) -> Profile {
         Profile {
             weights: self.weights_map(),
             preset: Some(self.key.to_string()),
+            renter_mode: is_renter_preset(self.key),
             ..Profile::default()
         }
     }
@@ -146,9 +148,62 @@ pub static PRESETS: [Preset; 10] = [
     },
 ];
 
-/// Looks up a preset by key.
+/// Renter-focused presets: all sum to 100, with `Dimension::Investment` weight set to 0.
+/// Weights order: cost, schools, commute, convenience, homefit, style, hazards, crime, environment, investment, fengshui.
+pub static RENTER_PRESETS: [Preset; 4] = [
+    Preset {
+        key: "renter_wfh_quiet",
+        label: Text::new("WFH & Quiet", "居家办公与安静", "Teletrabajo y tranquilidad"),
+        description: Text::new(
+            "Quiet surroundings, daily/broadband convenience, comfortable rent and dedicated space.",
+            "安静的居住环境、日常与网络便利、合理月租以及舒适的居家办公空间。",
+            "Entorno tranquilo, conveniencia diaria y conectividad, renta cómoda y espacio adecuado.",
+        ),
+        weights: [20, 3, 8, 16, 16, 5, 5, 7, 20, 0, 0],
+    },
+    Preset {
+        key: "renter_commuter",
+        label: Text::new("Commuter & Car-Free", "通勤与无车生活", "Traslados y sin auto"),
+        description: Text::new(
+            "Short commutes, walkable errands and transit access alongside a comfortable rent.",
+            "短通勤、步行即可满足日常采购与出行，同时兼顾合理月租。",
+            "Trayectos cortos, mandados a pie y fácil acceso junto con una renta cómoda.",
+        ),
+        weights: [22, 2, 28, 24, 8, 3, 3, 6, 4, 0, 0],
+    },
+    Preset {
+        key: "renter_family_schools",
+        label: Text::new("Renting for Schools", "学区租房", "Renta por escuelas"),
+        description: Text::new(
+            "Assigned public schools, neighborhood safety, family space and comfortable rent.",
+            "优先考虑学区公立学校、社区安全、家庭居住空间与合理月租。",
+            "Escuelas públicas asignadas, seguridad del vecindario, espacio familiar y renta cómoda.",
+        ),
+        weights: [18, 30, 8, 6, 16, 2, 5, 11, 4, 0, 0],
+    },
+    Preset {
+        key: "renter_budget",
+        label: Text::new("Budget-First Renter", "预算优先租客", "Renta enfocada en presupuesto"),
+        description: Text::new(
+            "Keeping all-in monthly rent, utilities and fees comfortably within budget comes first.",
+            "首先确保含水电与各项杂费在内的每月总租金轻松在预算之内。",
+            "Mantener la renta mensual total, servicios y cuotas cómodamente dentro del presupuesto.",
+        ),
+        weights: [38, 3, 18, 15, 10, 2, 4, 6, 4, 0, 0],
+    },
+];
+
+/// Returns true if `key` identifies one of [`RENTER_PRESETS`].
+pub fn is_renter_preset(key: &str) -> bool {
+    RENTER_PRESETS.iter().any(|p| p.key == key)
+}
+
+/// Looks up a preset by key across both buyer [`PRESETS`] and [`RENTER_PRESETS`].
 pub fn preset(key: &str) -> Option<&'static Preset> {
-    PRESETS.iter().find(|p| p.key == key)
+    PRESETS
+        .iter()
+        .chain(RENTER_PRESETS.iter())
+        .find(|p| p.key == key)
 }
 
 #[cfg(test)]
@@ -162,8 +217,22 @@ mod tests {
             let sum: u32 = p.weights.iter().map(|w| u32::from(*w)).sum();
             assert_eq!(sum, 100, "{}", p.key);
             assert!(keys.insert(p.key), "duplicate preset key {}", p.key);
-            assert!(p.to_profile().validate().is_ok(), "{}", p.key);
+            let prof = p.to_profile();
+            assert!(!prof.renter_mode, "buyer preset {} must not set renter_mode", p.key);
+            assert!(prof.validate().is_ok(), "{}", p.key);
+        }
+        for p in RENTER_PRESETS.iter() {
+            let sum: u32 = p.weights.iter().map(|w| u32::from(*w)).sum();
+            assert_eq!(sum, 100, "{}", p.key);
+            assert_eq!(p.weight(Dimension::Investment), 0, "renter preset {} must have 0 investment", p.key);
+            assert!(keys.insert(p.key), "duplicate preset key {}", p.key);
+            assert!(is_renter_preset(p.key));
+            assert_eq!(preset(p.key), Some(p));
+            let prof = p.to_profile();
+            assert!(prof.renter_mode, "renter preset {} must set renter_mode", p.key);
+            assert!(prof.validate().is_ok(), "{}", p.key);
         }
         assert_eq!(preset("investor").unwrap().weight(Dimension::Investment), 32);
+        assert!(!is_renter_preset("balanced"));
     }
 }

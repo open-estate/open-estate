@@ -358,6 +358,14 @@
     }
   });
 
+  $('settingsBox')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT') {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      $('saveSettingsBtn')?.click();
+    }
+  });
+
   $('saveSettingsBtn').addEventListener('click', async () => {
     const rawUrl = ($('srvUrlInput').value || '').trim() || BRAND_CONFIG.defaultServerUrl;
     const cleanUrl = rawUrl.replace(/\/+$/, '');

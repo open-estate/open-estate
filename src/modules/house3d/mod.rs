@@ -120,6 +120,19 @@ pub async fn build_house3d_with_budget(
     input: SceneInput,
     budget: Duration,
 ) -> Result<House3dOutput> {
+    build_house3d_with_budget_and_db(http, env, None, data_dir, input, budget).await
+}
+
+/// [`build_house3d_with_budget`] wired to a shared [`crate::db::DbStore`] so stateless replicas
+/// reuse cached LiDAR windows from `shared_blobs` / `shared_data_records` with local-disk fallback.
+pub async fn build_house3d_with_budget_and_db(
+    http: &HttpClient,
+    env: &EnvConfig,
+    db: Option<&crate::db::DbStore>,
+    data_dir: Option<&Path>,
+    input: SceneInput,
+    budget: Duration,
+) -> Result<House3dOutput> {
     if !(input.lat.is_finite()
         && input.lon.is_finite()
         && input.lat.abs() <= 90.0
@@ -135,7 +148,7 @@ pub async fn build_house3d_with_budget(
     let mut patch: Option<LidarPatch> = None;
 
     if lidar_enabled(env) && !http.is_offline_blocked() {
-        let opts = LidarOptions::from_env(http, env, data_dir);
+        let opts = LidarOptions::from_env(http, env, data_dir).with_db(db);
         match lidar::lookup_patch(http, &opts, input.lat, input.lon, LIDAR_HALF_M, budget).await {
             LidarLookup::Patch(p) => {
                 sources.push(SourceItem::new(

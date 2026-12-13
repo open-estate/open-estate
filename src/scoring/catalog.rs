@@ -6,7 +6,7 @@
 //! Nothing here depends on the buyer or on the language except the label text (plan section 6,
 //! rule 1): keys, weights and mappings are identical in every language.
 
-use super::presets::PRESETS;
+use super::presets::{PRESETS, RENTER_PRESETS};
 use super::profile::{
     DEFAULT_DOWN_PAYMENT_PCT, DEFAULT_TRAFFIC_BUFFER, DEFAULT_TRIPS_PER_WEEK, MAX_PLACES,
     MAX_TRAFFIC_BUFFER, MIN_TRAFFIC_BUFFER, PROFILE_VERSION,
@@ -951,6 +951,22 @@ pub fn catalog_json(lang: Lang) -> Value {
             })
         })
         .collect();
+    let renter_presets: Vec<Value> = RENTER_PRESETS
+        .iter()
+        .map(|p| {
+            let weights: serde_json::Map<String, Value> = Dimension::ALL
+                .iter()
+                .map(|d| (d.key().to_string(), json!(p.weights[d.index()])))
+                .collect();
+            json!({
+                "key": p.key,
+                "label": p.label.get(lang),
+                "description": p.description.get(lang),
+                "weights": weights,
+                "renterMode": true,
+            })
+        })
+        .collect();
     let keyed = |key: &str, label: Text| json!({ "key": key, "label": label.get(lang) });
     json!({
         "version": CATALOG_VERSION,
@@ -963,6 +979,7 @@ pub fn catalog_json(lang: Lang) -> Value {
             "key": p.key(), "label": p.label().get(lang), "value": p.value(),
         })).collect::<Vec<_>>(),
         "presets": presets,
+        "renterPresets": renter_presets,
         "screens": Screen::ALL.iter().map(|s| keyed(s.key(), s.label())).collect::<Vec<_>>(),
         "features": Feature::ALL.iter().map(|f| keyed(f.key(), f.label())).collect::<Vec<_>>(),
         "loanTypes": LoanType::ALL.iter().map(|l| keyed(l.key(), l.label())).collect::<Vec<_>>(),

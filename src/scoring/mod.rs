@@ -26,4 +26,5 @@ pub mod utility;
 pub use catalog::{catalog_json, Dimension, Lang, StyleFamily};
 pub use engine::{rank, rank_with, CommuteMatrix, RankOptions, RankResult, ScoredHome};
 pub use factors::HomeFactors;
+pub use presets::{is_renter_preset, preset, Preset, PRESETS, RENTER_PRESETS};
 pub use profile::Profile;

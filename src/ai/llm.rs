@@ -28,11 +28,23 @@ pub const DEFAULT_MATCH_MODEL: &str = "gpt-4o-mini";
 pub const DEFAULT_FALLBACK_MODEL: &str = "gpt-4o-mini";
 pub const DEFAULT_TIMEOUT_MS: u64 = 110_000;
 
-/// Built-in concurrent L1 TTL cache (`moka::future::Cache`, 30-day TTL, up to 2,048 entries).
+/// Built-in concurrent L1 TTL cache (`moka::future::Cache`, byte-weighted, 16 MiB default budget).
 static GLOBAL_L1_LLM_CACHE: Lazy<Cache<String, Value>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "GLOBAL_L1_LLM_CACHE_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(2_048)
-        .time_to_live(Duration::from_secs(86400 * 30))
+        .weigher(|k: &String, v: &Value| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(86400 * 7))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build()
 });
 
@@ -75,10 +87,23 @@ impl Default for MemoryLlmCache {
 
 impl MemoryLlmCache {
     pub fn new(max_capacity: u64, ttl: Duration) -> Self {
+        let max_bytes = if max_capacity == 0 {
+            0
+        } else {
+            max_capacity
+                .saturating_mul(16 * 1024)
+                .clamp(512 * 1024, 16 * 1024 * 1024)
+        };
         Self {
             inner: Cache::builder()
-                .max_capacity(max_capacity)
+                .weigher(|k: &String, v: &Value| {
+                    crate::memory_guard::weigh_bytes(
+                        k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+                    )
+                })
+                .max_capacity(max_bytes)
                 .time_to_live(ttl)
+                .time_to_idle(ttl.min(Duration::from_secs(6 * 3_600)))
                 .build(),
         }
     }
@@ -413,10 +438,86 @@ fn apply_model_spec_str(
     }
 }
 
+/// Request/task-scoped per-profile reasoning effort overrides (e.g. `"interactive_chat" -> "medium"`).
+///
+/// Host-agnostic mechanism allowing callers or middleware to adjust reasoning effort per profile
+/// within an async scope via [`with_llm_effort_overrides`] without mutating process env.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LlmEffortOverrides {
+    by_profile: std::collections::BTreeMap<String, String>,
+}
+
+impl LlmEffortOverrides {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_map<I, K, V>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let mut out = Self::new();
+        for (k, v) in iter {
+            out = out.with_override(k.as_ref(), v.as_ref());
+        }
+        out
+    }
+
+    pub fn with_override(mut self, profile: &str, effort: &str) -> Self {
+        let key = norm_env_segment(profile);
+        let val = effort.trim().to_ascii_lowercase();
+        if !key.is_empty() && !val.is_empty() {
+            self.by_profile.insert(key, val);
+        }
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_profile.is_empty()
+    }
+
+    pub fn effort_for_profile(&self, profile: &str) -> Option<&str> {
+        let key = norm_env_segment(profile);
+        if key.is_empty() {
+            None
+        } else {
+            self.by_profile.get(&key).map(String::as_str)
+        }
+    }
+
+    pub fn entries(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.by_profile
+    }
+}
+
+tokio::task_local! {
+    static ACTIVE_LLM_EFFORT_OVERRIDES: Arc<LlmEffortOverrides>;
+}
+
+/// Runs `fut` with per-profile reasoning effort overrides bound to the current async task.
+pub async fn with_llm_effort_overrides<F, T>(overrides: LlmEffortOverrides, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    ACTIVE_LLM_EFFORT_OVERRIDES
+        .scope(Arc::new(overrides), fut)
+        .await
+}
+
+/// Returns the active task-local [`LlmEffortOverrides`], if any.
+pub fn active_llm_effort_overrides() -> Option<LlmEffortOverrides> {
+    ACTIVE_LLM_EFFORT_OVERRIDES
+        .try_with(|ov| (**ov).clone())
+        .ok()
+}
+
 fn default_effort_for_profile(profile: &str) -> Option<&'static str> {
     match norm_env_segment(profile).as_str() {
         "DEEP_ANALYSIS" => Some("max"),
         "REASONING_STANDARD" => Some("high"),
+        "INTERACTIVE_CHAT" => Some("low"),
         "WRITING_LIGHT" => Some("low"),
         "EXTRACTION_FAST" => Some("low"),
         _ => None,
@@ -425,6 +526,7 @@ fn default_effort_for_profile(profile: &str) -> Option<&'static str> {
 
 fn apply_profile_spec(
     env: &EnvConfig,
+    effort_overrides: Option<&LlmEffortOverrides>,
     model_slot: &mut Option<String>,
     effort_slot: &mut EffortSlot,
     profile_raw: Option<&str>,
@@ -442,6 +544,9 @@ fn apply_profile_spec(
     let combined_key = format!("LLM_PROFILE_{seg}");
     let combined_alt = format!("LLM_PROFILE__{seg}");
     apply_effort_slot(effort_slot, env.get(&eff_key));
+    if let Some(scoped_eff) = effort_overrides.and_then(|ov| ov.effort_for_profile(prof)) {
+        apply_effort_slot(effort_slot, Some(scoped_eff));
+    }
     apply_model_spec_str(model_slot, effort_slot, env.get(&mod_key));
     apply_model_spec_str(
         model_slot,
@@ -483,6 +588,7 @@ pub fn resolve_llm_spec_for_call_with_active(
         None
     };
     let active_spec = active_spec_override.or(scoped_spec.as_ref());
+    let scoped_effort_overrides = active_llm_effort_overrides();
 
     let ext_opt = explicit_extension_id
         .map(str::trim)
@@ -539,6 +645,7 @@ pub fn resolve_llm_spec_for_call_with_active(
             apply_model_spec_str(&mut model, &mut effort, task_spec.model.as_deref());
             apply_profile_spec(
                 env,
+                scoped_effort_overrides.as_ref(),
                 &mut model,
                 &mut effort,
                 task_spec.profile.as_deref(),
@@ -557,6 +664,7 @@ pub fn resolve_llm_spec_for_call_with_active(
         if resolved_profile.is_none() {
             apply_profile_spec(
                 env,
+                scoped_effort_overrides.as_ref(),
                 &mut model,
                 &mut effort,
                 spec.profile.as_deref(),
@@ -568,15 +676,26 @@ pub fn resolve_llm_spec_for_call_with_active(
         }
     }
 
-    // 5. Call-site profile fallback (`LLM_PROFILE_<PROFILE>` / built-in effort fallback)
+    // 5. Call-site profile fallback (`LLM_PROFILE_<PROFILE>_EFFORT` -> scoped override -> `LLM_PROFILE_<PROFILE>` -> built-in default)
     if resolved_profile.is_none() {
         apply_profile_spec(
             env,
+            scoped_effort_overrides.as_ref(),
             &mut model,
             &mut effort,
             call_profile.as_deref(),
             &mut resolved_profile,
         );
+    }
+
+    // 5b. Unspecified-profile scoped override (when neither manifest nor call-site named a profile)
+    if resolved_profile.is_none() {
+        if let Some(unspec_eff) = scoped_effort_overrides
+            .as_ref()
+            .and_then(|ov| ov.effort_for_profile("unspecified"))
+        {
+            apply_effort_slot(&mut effort, Some(unspec_eff));
+        }
     }
 
     // 6. Global `LLM_MODEL` / `LLM_EFFORT`

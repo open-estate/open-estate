@@ -147,6 +147,27 @@ message PropertyFactsProto {
   optional string listing_status = 35;
 }
 
+// Recent earthquake event from USGS ANSS ComCat (`DOMAIN_NATURAL_HAZARDS`).
+message RecentEarthquakeProto {
+  string id = 1;
+  double mag = 2;
+  optional string mag_type = 3;
+  string place = 4;
+  int64 time_ms = 5;
+  string time_iso = 6;
+  string date = 7;
+  double lat = 8;
+  double lon = 9;
+  optional double depth_km = 10;
+  double dist_km = 11;
+  double dist_mi = 12;
+  optional string direction = 13;
+  optional string url = 14;
+  optional int32 felt = 15;
+  optional double mmi = 16;
+  optional bool tsunami = 17;
+}
+
 // Canonical natural-hazard screening summary (`DOMAIN_NATURAL_HAZARDS`).
 message HazardSummaryProto {
   optional string fema_flood_zone = 1;
@@ -163,6 +184,8 @@ message HazardSummaryProto {
   optional double fema_nri_composite_score = 12;
   optional double overall_safety_score = 13;
   repeated string highlights = 14;
+  repeated RecentEarthquakeProto recent_earthquakes = 15;
+  optional double recent_earthquakes_radius_km = 16;
 }
 
 // Canonical environmental & public-water compliance summary (`DOMAIN_ENVIRONMENTAL`).

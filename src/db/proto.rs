@@ -1400,6 +1400,10 @@ pub fn home_factors_from_proto(
             .map(|v| mk_factor("cost.hoa_monthly", Some(4), v)),
         cash_to_close: row.cash_to_close,
         monthly_by_loan,
+        monthly_rent: None,
+        renter_monthly_total: None,
+        security_deposit: None,
+        included_utilities_count: None,
     };
 
     let schools = SchoolFactors {
@@ -1867,6 +1871,12 @@ pub fn buyer_profile_from_proto(p: &UserProfileProto) -> Profile {
         })
         .collect();
 
+    let renter_mode = p
+        .preset_code
+        .as_deref()
+        .map(crate::scoring::presets::is_renter_preset)
+        .unwrap_or(false);
+
     Profile {
         version: if p.version > 0 { p.version as u32 } else { 1 },
         weights,
@@ -1897,5 +1907,7 @@ pub fn buyer_profile_from_proto(p: &UserProfileProto) -> Profile {
         avoid_digits,
         feature_wishes,
         critical,
+        renter_mode,
+        max_monthly_rent: None,
     }
 }

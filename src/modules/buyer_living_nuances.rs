@@ -439,11 +439,12 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         .or_else(|| val_str(ctx.facts.pointer("/buildingRegister/roof")));
     let roof_lc = roof_raw_opt.unwrap_or("").to_ascii_lowercase();
 
-    let mut latest_reroof_yr: Option<i32> = val_i64(ctx.facts.get("roofYear"))
+    let explicit_roof_yr: Option<i32> = val_i64(ctx.facts.get("roofYear"))
         .map(|y| y as i32)
         .filter(|&y| y >= min_permit_yr && y <= now_year);
+    let mut latest_reroof_yr: Option<i32> = None;
     let mut reroof_permit_num: Option<String> = None;
-    let mut has_reroof_permit = latest_reroof_yr.is_some();
+    let mut has_reroof_permit = false;
 
     let roof_sys = ctx.condition.pointer("/systems/roof");
     let roof_verif_status = val_str(roof_sys.and_then(|r| r.get("verificationStatus"))).unwrap_or("");
@@ -454,7 +455,8 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         .and_then(|r| r.get("permitVerified"))
         .and_then(Value::as_bool)
         == Some(true)
-        && roof_verif_status != "unverified";
+        && roof_verif_status != "unverified"
+        && roof_verif_status != "unknown";
     let stage2_reroof_yr = val_i64(roof_sys.and_then(|r| r.get("verifiedReroofYear")))
         .or_else(|| {
             if stage2_reroof_flag == Some(true)
@@ -470,6 +472,16 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         })
         .map(|y| y as i32)
         .filter(|&y| y >= min_permit_yr && y <= now_year);
+    let stage2_new_const_yr = if roof_verif_status == "new_construction" {
+        val_i64(roof_sys.and_then(|r| {
+            r.get("newConstructionPermitYear")
+                .or_else(|| r.get("effectiveYear"))
+        }))
+        .map(|y| y as i32)
+        .filter(|&y| y >= 1940 && y <= now_year && (now_year - y) <= 15)
+    } else {
+        None
+    };
 
     if stage2_reroof_flag == Some(true) || (stage2_reroof_flag.is_none() && legacy_permit_verified) {
         has_reroof_permit = true;
@@ -590,38 +602,50 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
 
     let full_evidence_text = format!("{corpus} {permit_text_blob}");
 
-    let material_class = if roof_lc.contains("wood") || roof_lc.contains("shake") {
-        "wood_shake"
+    let material_class: Option<&'static str> = if roof_lc.is_empty() {
+        None
+    } else if roof_lc.contains("wood") || roof_lc.contains("shake") {
+        Some("wood_shake")
     } else if roof_lc.contains("tile") || roof_lc.contains("clay") || roof_lc.contains("slate") {
-        "tile_or_slate"
+        Some("tile_or_slate")
     } else if roof_lc.contains("metal") || roof_lc.contains("standing seam") {
-        "metal"
+        Some("metal")
     } else if roof_lc.contains("class 4") || roof_lc.contains("impact") {
-        "impact_class4"
+        Some("impact_class4")
     } else if roof_lc.contains("flat")
         || roof_lc.contains("tar")
         || roof_lc.contains("foam")
         || roof_lc.contains("tpo")
+        || roof_lc.contains("membrane")
+        || roof_lc.contains("bitumen")
     {
-        "flat_membrane"
-    } else if !roof_lc.is_empty() || has_reroof_permit {
-        "composition_shingle"
+        Some("flat_membrane")
+    } else if roof_lc.contains("comp")
+        || roof_lc.contains("shingle")
+        || roof_lc.contains("asphalt")
+    {
+        Some("composition_shingle")
     } else {
-        "unverified"
+        None
     };
 
     let explicit_roof_age = val_i64(ctx.facts.get("roofAgeYears"))
         .map(|a| a as i32)
         .filter(|&a| (0..=110).contains(&a));
 
+    // Strict provenance: ONLY emit roof age when backed by an explicit roof age/year fact,
+    // a verified finaled subject reroof permit, or a recent concrete new-construction permit
+    // (<=15 yrs). Never infer roof age from `yearBuilt`.
     let (estimated_roof_age, age_basis) = if let Some(age) = explicit_roof_age {
         (Some(age), "explicit_fact")
     } else if let Some(ry) = latest_reroof_yr {
         (Some((now_year - ry).max(0)), "verified_reroof_permit")
-    } else if let Some(yb) = ctx.year_built {
-        (Some((now_year - yb).max(0)), "year_built_no_reroof_permit")
+    } else if let Some(ry) = explicit_roof_yr {
+        (Some((now_year - ry).max(0)), "explicit_roof_year")
+    } else if let Some(ncy) = stage2_new_const_yr {
+        (Some((now_year - ncy).max(0)), "new_construction_permit")
     } else {
-        (None, "insufficient_data")
+        (None, "unknown")
     };
 
     let nri_hrcn = extract_nri_score(ctx.hazards, "HRCN").unwrap_or(0.0);
@@ -630,14 +654,15 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         || nri_hrcn >= 82.0;
 
     let carrier_cutoff_years: Option<i32> = match material_class {
-        "wood_shake" => Some(15),
-        "flat_membrane" => Some(15),
-        "tile_or_slate" | "metal" => Some(28),
-        "composition_shingle" | "impact_class4" => Some(if is_coastal_wind { 15 } else { 20 }),
-        _ => ctx
-            .year_built
-            .map(|_| if is_coastal_wind { 15 } else { 20 }),
+        Some("wood_shake") => Some(15),
+        Some("flat_membrane") => Some(15),
+        Some("tile_or_slate") | Some("metal") => Some(28),
+        Some("composition_shingle") | Some("impact_class4") => {
+            Some(if is_coastal_wind { 15 } else { 20 })
+        }
+        _ => None,
     };
+    let eval_cutoff = carrier_cutoff_years.unwrap_or(if is_coastal_wind { 15 } else { 20 });
 
     let is_condo = ctx
         .property_type
@@ -648,87 +673,77 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         })
         .unwrap_or(false);
 
-    let (roof_cliff_status, acv_only_risk, roof_insp_rec, roof_summary) = if is_condo {
+    let (roof_cliff_status, acv_only_risk, roof_insp_rec, roof_summary): (
+        &'static str,
+        Option<bool>,
+        bool,
+        String,
+    ) = if is_condo {
         (
             "hoa_master_policy_verify_eoi",
-            false,
+            Some(false),
             false,
             "Condominium / co-op roof is typically insured under the HOA Master Policy; verify master roof age and wind/hail deductible on the HOA Evidence of Insurance (EOI).".to_string(),
         )
-    } else if material_class == "wood_shake" {
+    } else if material_class == Some("wood_shake") {
         (
             "immediate_non_renewal_or_acv_cliff",
-            true,
+            Some(true),
             true,
             "Wood shake roof material triggers automatic admitted-carrier declination or non-renewal across wildfire and wind states; obtain roof replacement bids and surplus/FAIR Plan quotes prior to contingency removal.".to_string(),
         )
-    } else if let (Some(age), Some(cutoff)) = (estimated_roof_age, carrier_cutoff_years) {
-        if age >= cutoff {
+    } else if let Some(age) = estimated_roof_age {
+        if age >= eval_cutoff {
             let basis_txt = if has_reroof_permit {
                 format!(
-                    "last permitted reroof in {} (~{} yrs old)",
+                    "last permitted reroof in {} ({} yrs old)",
                     latest_reroof_yr.unwrap_or(now_year - age),
                     age
                 )
             } else {
-                format!(
-                    "no municipal reroof permit on file since {} construction ({} yrs structure age)",
-                    ctx.year_built.unwrap_or(now_year - age),
-                    age
-                )
+                format!("recorded roof age {} yrs ({})", age, age_basis.replace('_', " "))
             };
             (
                 "immediate_non_renewal_or_acv_cliff",
-                true,
+                Some(true),
                 true,
                 format!(
                     "Roof exceeds typical {}-year admitted-carrier underwriting cutoff ({}) — expect mandatory roof certification, depreciated Actual Cash Value (ACV) roof settlement, or carrier non-renewal.",
-                    cutoff, basis_txt
+                    eval_cutoff, basis_txt
                 ),
             )
-        } else if age >= cutoff - 5 {
+        } else if age >= eval_cutoff - 5 {
             (
                 "carrier_inspection_watch",
-                true,
+                Some(true),
                 true,
                 format!(
-                    "Estimated roof age (~{} yrs, cutoff {} yrs) is entering the 15–20 year carrier inspection window; secure a 3–5 year roof-life certification during inspection.",
-                    age, cutoff
-                ),
-            )
-        } else if age_basis == "explicit_fact" || (age_basis == "verified_reroof_permit" && has_reroof_permit) {
-            (
-                "within_standard_guidelines",
-                false,
-                false,
-                format!(
-                    "Verified roof age (~{} yrs{}) sits well inside the {}-year standard Replacement Cost Value (RCV) carrier window.",
-                    age,
-                    latest_reroof_yr
-                        .map(|y| format!(", permitted {y}"))
-                        .unwrap_or_default(),
-                    cutoff
+                    "Recorded roof age ({} yrs, cutoff {} yrs) is entering the 15–20 year carrier inspection window; secure a 3–5 year roof-life certification during inspection.",
+                    age, eval_cutoff
                 ),
             )
         } else {
             (
                 "within_standard_guidelines",
-                false,
+                Some(false),
                 false,
                 format!(
-                    "Estimated roof age (~{} yrs, inferred from year built{} with no verified reroof permit on file) sits inside the {}-year Replacement Cost Value (RCV) window; confirm actual roof installation year with seller disclosures or inspection.",
+                    "Verified roof age ({} yrs{}) sits well inside the {}-year standard Replacement Cost Value (RCV) carrier window.",
                     age,
-                    ctx.year_built.map(|y| format!(" {y}")).unwrap_or_default(),
-                    cutoff
+                    latest_reroof_yr
+                        .map(|y| format!(", permitted {y}"))
+                        .or_else(|| stage2_new_const_yr.map(|y| format!(", new construction permit {y}")))
+                        .unwrap_or_default(),
+                    eval_cutoff
                 ),
             )
         }
     } else {
         (
-            "insufficient_data",
+            "unknown",
+            None,
             false,
-            false,
-            "Roof material and year built are absent from public parcel records; verify roof installation year and permit history during inspection.".to_string(),
+            "Roof age and reroof history unknown — no verified reroof permit found in checked records. Confirm actual roof installation year with seller disclosures or inspection.".to_string(),
         )
     };
 
@@ -871,17 +886,26 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
     )
     .unwrap_or("")
     .to_ascii_lowercase();
-    let whp_class = val_i64(ctx.hazards.pointer("/wildfire/whp/class")).unwrap_or_else(|| {
-        if whp_label.contains("very high") {
-            5
-        } else if whp_label.contains("high") {
-            4
-        } else if whp_label.contains("moderate") {
-            3
-        } else {
-            1
-        }
-    });
+    let whp_class_opt: Option<i64> = val_i64(ctx.hazards.pointer("/wildfire/whp/class")).or_else(
+        || {
+            if whp_label.is_empty() {
+                None
+            } else if whp_label.contains("very high") {
+                Some(5)
+            } else if whp_label.contains("high") {
+                Some(4)
+            } else if whp_label.contains("moderate") {
+                Some(3)
+            } else if whp_label.contains("very low") {
+                Some(1)
+            } else if whp_label.contains("low") {
+                Some(2)
+            } else {
+                None
+            }
+        },
+    );
+    let whp_class = whp_class_opt.unwrap_or(0);
     // Exclude WHP 6 (urban non-burnable) and 7 (water)
     let whp_burnable_high = whp_class == 4 || whp_class == 5;
     let whp_burnable_mod = whp_class == 3;
@@ -893,7 +917,7 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
         || ca_in_fhsz
         || whp_burnable_high
         || nri_wfir >= 88.0
-        || material_class == "wood_shake"
+        || material_class == Some("wood_shake")
         || (is_coastal_wind && roof_cliff_status == "immediate_non_renewal_or_acv_cliff");
 
     let brush_watch = !high_fair_plan
@@ -933,7 +957,7 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
             .unwrap_or(false)
             || !doc_elec_hazards.is_empty()
             || !doc_plumb_hazards.is_empty()
-            || material_class == "wood_shake"
+            || material_class == Some("wood_shake")
     };
 
     let dic_wrap_required = high_fair_plan && !is_condo;
@@ -1019,7 +1043,7 @@ fn build_insurability_cliff(ctx: &NuanceContext<'_>) -> Value {
             "californiaFhszClass": (ctx.state == "CA").then_some(ca_fhsz_class),
             "inHighOrVeryHighFhsz": ca_in_fhsz,
             "nearestHighBrushMeters": near_fhsz_m.map(|d| d.round() as i64),
-            "usfsWhpClass": (whp_class > 0).then_some(whp_class),
+            "usfsWhpClass": whp_class_opt.filter(|&c| c > 0),
             "femaNriWildfireScore": (nri_wfir > 0.0).then(|| round_n(nri_wfir, 1)),
             "coastalWindPoolCounty": is_coastal_wind,
         },
@@ -4525,18 +4549,17 @@ mod tests {
         let rep = synth_campbell_nuance_report();
         let intel = build_buyer_living_nuances_deterministic(&rep);
 
-        // 1. Insurability cliff: 1925 Campbell SFR with tree permits only -> roof cliff + pre-1978 era checks
+        // 1. Insurability cliff: 1928 Campbell SFR with no reroof permit -> roof age/status Unknown + pre-1978 era checks
         let ins = &intel["insurabilityCliff"];
         assert_eq!(ins["available"].as_bool(), Some(true));
         assert_eq!(
             ins["fairPlanRiskTier"].as_str(),
-            Some("brush_moratorium_watch")
+            Some("standard_admitted_likely")
         );
         assert_eq!(ins["fourPointInspectionRequired"].as_bool(), Some(true));
-        assert_eq!(
-            ins["roofCliff"]["cliffStatus"].as_str(),
-            Some("immediate_non_renewal_or_acv_cliff")
-        );
+        assert_eq!(ins["roofCliff"]["cliffStatus"].as_str(), Some("unknown"));
+        assert!(ins["roofCliff"]["estimatedRoofAgeYears"].is_null());
+        assert_eq!(ins["roofCliff"]["ageBasis"].as_str(), Some("unknown"));
         assert_eq!(
             ins["vintageSystems"]["electrical"]["evidenceBasis"].as_str(),
             Some("era_based_4_point_check")
@@ -4787,11 +4810,13 @@ mod tests {
         let roof = &intel["insurabilityCliff"]["roofCliff"];
         assert_eq!(roof["hasVerifiedReroofPermit"].as_bool(), Some(false));
         assert!(roof["latestReroofPermitYear"].is_null());
-        assert_eq!(roof["ageBasis"].as_str(), Some("year_built_no_reroof_permit"));
+        assert!(roof["estimatedRoofAgeYears"].is_null());
+        assert_eq!(roof["ageBasis"].as_str(), Some("unknown"));
+        assert_eq!(roof["cliffStatus"].as_str(), Some("unknown"));
         let summary = roof["summary"].as_str().unwrap_or("");
         assert!(
-            !summary.starts_with("Verified roof age"),
-            "yearBuilt without verified reroof must not claim 'Verified roof age': {summary}"
+            summary.to_ascii_lowercase().contains("unknown") && !summary.starts_with("Verified roof age"),
+            "yearBuilt without verified reroof must report Unknown roof age: {summary}"
         );
     }
 

@@ -253,6 +253,12 @@ pub fn monthly_cost_for(profile: &Profile, home: &HomeFactors) -> Option<f64> {
     }
 }
 
+/// Monthly rental cost for a home in renter mode: prefers true all-in `renter_monthly_total`,
+/// falling back to `monthly_rent`. Never substitutes mortgage P&I.
+pub fn monthly_rent_cost_for(home: &HomeFactors) -> Option<f64> {
+    home.cost.monthly_rent_for_budget()
+}
+
 fn cost_value(profile: &Profile, home: &HomeFactors) -> Option<f64> {
     let mut parts = Vec::with_capacity(2);
     if let (Some(budget), Some(monthly)) = (profile.budget.monthly.filter(|b| *b > 0.0), monthly_cost_for(profile, home)) {
@@ -262,6 +268,33 @@ fn cost_value(profile: &Profile, home: &HomeFactors) -> Option<f64> {
         parts.push(cost_utility(price / max));
     }
     mean(&parts)
+}
+
+fn cost_cell(profile: &Profile, home: &HomeFactors) -> Cell {
+    if !profile.renter_mode {
+        return Cell::real(cost_value(profile, home));
+    }
+    let Some(budget) = profile.effective_rent_budget() else {
+        return Cell::default();
+    };
+    let rent_factor = home
+        .cost
+        .renter_monthly_total
+        .as_ref()
+        .filter(|f| f.value.is_finite() && f.value > 0.0)
+        .or_else(|| {
+            home.cost
+                .monthly_rent
+                .as_ref()
+                .filter(|f| f.value.is_finite() && f.value > 0.0)
+        });
+    match rent_factor {
+        Some(f) => Cell {
+            value: Some(cost_utility(f.value / budget).clamp(0.0, 100.0)),
+            estimated: if f.estimated { Some(EstimateReason::SourceEstimate) } else { None },
+        },
+        None => Cell::default(),
+    }
 }
 
 fn schools_value(profile: &Profile, home: &HomeFactors) -> Option<f64> {
@@ -406,7 +439,7 @@ fn mean(v: &[f64]) -> Option<f64> {
 /// Utilities of every dimension except commute (the engine adds it from the commute matrix).
 pub fn home_utilities(profile: &Profile, home: &HomeFactors, reference_year: i32) -> [Cell; Dimension::COUNT] {
     let mut c = [Cell::default(); Dimension::COUNT];
-    c[Dimension::Cost.index()] = Cell::real(cost_value(profile, home));
+    c[Dimension::Cost.index()] = cost_cell(profile, home);
     c[Dimension::Schools.index()] = Cell::real(schools_value(profile, home));
     c[Dimension::Convenience.index()] = Cell::from_factor(&home.convenience);
     c[Dimension::Homefit.index()] = Cell::real(homefit_value(profile, home, reference_year));
@@ -414,7 +447,11 @@ pub fn home_utilities(profile: &Profile, home: &HomeFactors, reference_year: i32
     c[Dimension::Hazards.index()] = Cell::from_factor(&home.hazards);
     c[Dimension::Crime.index()] = Cell::from_factor(&home.crime);
     c[Dimension::Environment.index()] = Cell::from_factor(&home.environment);
-    c[Dimension::Investment.index()] = Cell::from_factor(&home.investment);
+    c[Dimension::Investment.index()] = if profile.renter_mode && profile.weight(Dimension::Investment) <= 0.0 {
+        Cell::default()
+    } else {
+        Cell::from_factor(&home.investment)
+    };
     c[Dimension::Fengshui.index()] = Cell::from_factor(&home.fengshui);
     c
 }

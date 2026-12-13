@@ -255,7 +255,11 @@ fn detects_powerwall_owned_vs_ucc1_leased_solar_ev_200a_heat_pump_seismic_and_sp
 
     let eq = &pf["energyAndEquipmentSummary"];
     assert_eq!(eq["hasSolar"], json!(true));
-    assert_eq!(eq["solarOwnership"], json!("owned"));
+    assert_eq!(
+        eq["solarOwnership"],
+        json!("permitted_verify_ownership"),
+        "a solar PV permit alone does not prove owned vs. leased/PPA without explicit ownership record"
+    );
     assert_eq!(eq["hasBatteryBackup"], json!(true));
     assert_eq!(eq["batteryBrand"], json!("Tesla Powerwall"));
     assert_eq!(eq["hasEvCharger"], json!(true));

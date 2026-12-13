@@ -11,6 +11,7 @@ use crate::shared::{
     ring_area_m2, round_n, with_verified_data_anchor, FOOT_M, HttpClient, SourceItem, SQM_TO_SQFT,
 };
 use chrono::Datelike;
+use geo::{Area, BooleanOps, Coord, LineString, MultiPolygon, Polygon as GeoPolygon};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,10 @@ static RE_UNIT_TRAIL: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(?:\s*,?\s*\b(?:apt|apartment|unit|ste|suite|fl|floor|rm|room|bldg|spc|space)\b\.?\s*[a-z0-9-]+|\s+#\s*[a-z0-9-]*.*)$").unwrap()
 });
 static RE_SUFFIX_TRAIL_UNIT: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^(\S+(?:\s+\S+)*?)\s+\b(?:St|Street|Ave|Av|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Wy|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway|Hwy|Highway)\b\.?\s+([A-Za-z0-9]{1,4})$").unwrap()
+    Regex::new(r"(?i)^(\S+(?:\s+\S+)*?)\s+\b(?:St|Street|Ave|Av|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Wy|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway|Hwy|Highway)\b\.?\s+([A-Za-z0-9]{1,6})$").unwrap()
+});
+static RE_SUFFIX_UNCOMMA_CSZ_UNIT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)^(\S+(?:\s+\S+)*?)\s+\b(?:St|Street|Ave|Av|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Wy|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway|Hwy|Highway)\b\.?\s+([A-Za-z0-9-]{1,6})\s+([A-Za-z]+(?:\s+[A-Za-z.'-]+){0,3})\s+(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|PR|RI|SC|SD|TN|TX|UT|VT|VA|VI|WA|WV|WI|WY)(?:\s+\d{5}(?:-\d{4})?)?$").unwrap()
 });
 static RE_EXPLICIT_UNIT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(?:\b(?:apt|apartment|unit|ste|suite|fl|floor|rm|room|bldg|spc|space)\b\.?\s*([a-z0-9-]+)|#\s*([a-z0-9-]+))").unwrap()
@@ -477,6 +481,8 @@ struct AddrKey {
     unit: String,
     /// Post-directional on the subject street (`S` in `100 Synth Main St S`), so it is not misread as a situs unit.
     post_dir: String,
+    /// Upper-cased city name when present after the first comma (`SAN JOSE`, `EAST PALO ALTO`).
+    city: String,
 }
 
 /// What a parcel's situs address says about the subject address.
@@ -494,7 +500,40 @@ enum AddrEvidence {
     Unknown,
 }
 
-fn extract_unit_and_post_dir(raw: &str, allow_cardinal_unit: bool, ignore_post_dir: &str) -> (String, String) {
+fn is_directional_city_base(city_up: &str) -> bool {
+    matches!(
+        city_up,
+        "PALO ALTO"
+            | "SAN FRANCISCO"
+            | "HOLLYWOOD"
+            | "LAS VEGAS"
+            | "PASADENA"
+            | "COVINA"
+            | "SACRAMENTO"
+            | "ORANGE"
+            | "LAUDERDALE"
+            | "MIAMI"
+            | "PALM BEACH"
+            | "HAVEN"
+            | "HARTFORD"
+            | "BRUNSWICK"
+            | "YORK"
+            | "BEND"
+            | "LAKE TAHOE"
+            | "ST PAUL"
+            | "CHICAGO"
+            | "VIRGINIA"
+            | "CAROLINA"
+            | "DAKOTA"
+    )
+}
+
+fn extract_unit_and_post_dir_with_city(
+    raw: &str,
+    allow_cardinal_unit: bool,
+    ignore_post_dir: &str,
+    subj_city_up: &str,
+) -> (String, String) {
     let normalize_u = |u: &str| u.trim().trim_matches('-').to_ascii_uppercase();
     if let Some(caps) = RE_EXPLICIT_UNIT.captures(raw) {
         if let Some(m) = caps.get(1).or_else(|| caps.get(2)) {
@@ -525,7 +564,8 @@ fn extract_unit_and_post_dir(raw: &str, allow_cardinal_unit: bool, ignore_post_d
         if !alpha_tail.is_empty() && alpha_tail.chars().all(|c| c.is_ascii_alphabetic()) {
             return (alpha_tail.to_ascii_uppercase(), String::new());
         }
-        if let Some(tc) = RE_SUFFIX_TRAIL_UNIT.captures(sc[2].trim()) {
+        let body = sc[2].trim();
+        if let Some(tc) = RE_SUFFIX_TRAIL_UNIT.captures(body) {
             let tr = tc[2].to_ascii_uppercase();
             let is_intercardinal = matches!(
                 tr.as_str(),
@@ -543,8 +583,86 @@ fn extract_unit_and_post_dir(raw: &str, allow_cardinal_unit: bool, ignore_post_d
             }
             return (tr, String::new());
         }
+        // Single-line county GIS situs strings often omit both `#`/`UNIT` and commas before `<CITY> <STATE> <ZIP>`
+        // (e.g. `46 W JULIAN ST 217 SAN JOSE CA 95110`, `236 W RINCON AV G CAMPBELL CA 95008-2881`).
+        if !raw.contains(',') {
+            if let Some(uc) = RE_SUFFIX_UNCOMMA_CSZ_UNIT.captures(body) {
+                let tr = normalize_u(&uc[2]);
+                let city_up = uc[3]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_ascii_uppercase();
+                let first_city_word = city_up.split_whitespace().next().unwrap_or("");
+                let city_starts_with_suffix = matches!(
+                    first_city_word,
+                    "ST" | "STREET"
+                        | "AVE"
+                        | "AV"
+                        | "AVENUE"
+                        | "RD"
+                        | "ROAD"
+                        | "DR"
+                        | "DRIVE"
+                        | "LN"
+                        | "LANE"
+                        | "CT"
+                        | "COURT"
+                        | "BLVD"
+                        | "BOULEVARD"
+                        | "WAY"
+                        | "WY"
+                        | "PL"
+                        | "PLACE"
+                        | "CIR"
+                        | "CIRCLE"
+                        | "TER"
+                        | "TERRACE"
+                        | "PKWY"
+                        | "PARKWAY"
+                        | "HWY"
+                        | "HIGHWAY"
+                );
+                if city_starts_with_suffix {
+                    return (String::new(), String::new());
+                }
+                let has_digit = tr.chars().any(|c| c.is_ascii_digit());
+                let is_29_palms = tr == "29" && city_up == "PALMS";
+                let is_o_fallon = tr == "O" && city_up == "FALLON";
+                if has_digit && !is_29_palms {
+                    return (tr, String::new());
+                }
+                if tr.len() == 1 && tr.chars().all(|c| c.is_ascii_alphabetic()) && !is_o_fallon {
+                    let is_cardinal = matches!(tr.as_str(), "N" | "S" | "E" | "W");
+                    if !is_cardinal {
+                        return (tr, String::new());
+                    }
+                    let expanded_dir_city = match tr.as_str() {
+                        "N" => format!("NORTH {city_up}"),
+                        "S" => format!("SOUTH {city_up}"),
+                        "E" => format!("EAST {city_up}"),
+                        "W" => format!("WEST {city_up}"),
+                        _ => String::new(),
+                    };
+                    let abbr_dir_city = format!("{tr} {city_up}");
+                    let matches_subj_dir_city = !subj_city_up.is_empty()
+                        && (subj_city_up == expanded_dir_city || subj_city_up == abbr_dir_city);
+                    if matches_subj_dir_city || (subj_city_up.is_empty() && is_directional_city_base(&city_up)) {
+                        return (String::new(), String::new());
+                    }
+                    if !allow_cardinal_unit || (!ignore_post_dir.is_empty() && tr == ignore_post_dir) {
+                        return (String::new(), tr);
+                    }
+                    return (tr, String::new());
+                }
+            }
+        }
     }
     (String::new(), String::new())
+}
+
+fn extract_unit_and_post_dir(raw: &str, allow_cardinal_unit: bool, ignore_post_dir: &str) -> (String, String) {
+    extract_unit_and_post_dir_with_city(raw, allow_cardinal_unit, ignore_post_dir, "")
 }
 
 /// Extracts an explicit upper-cased sub-address unit token when present.
@@ -554,6 +672,26 @@ pub fn extract_unit_token(raw: &str) -> Option<String> {
         None
     } else {
         Some(unit)
+    }
+}
+
+fn extract_city_from_comma_address(address: &str) -> String {
+    let mut parts = address.split(',');
+    let _street = parts.next();
+    let Some(city_seg) = parts.next() else {
+        return String::new();
+    };
+    let words: Vec<&str> = city_seg
+        .split_whitespace()
+        .take_while(|w| {
+            !(w.len() == 2 && w.chars().all(|c| c.is_ascii_alphabetic()))
+                && !w.chars().all(|c| c.is_ascii_digit() || c == '-')
+        })
+        .collect();
+    if words.is_empty() {
+        city_seg.trim().to_ascii_uppercase()
+    } else {
+        words.join(" ").to_ascii_uppercase()
     }
 }
 
@@ -572,16 +710,19 @@ impl AddrKey {
                 _ => String::new(),
             }
         };
+        let city = extract_city_from_comma_address(address_or_number);
         let (num, core) = parse_street(address_or_number);
         if !num.is_empty() {
             let kw = street_keyword_of(&core);
-            let (unit, post_dir) = extract_unit_and_post_dir(address_or_number, false, "");
+            let (unit, post_dir) =
+                extract_unit_and_post_dir_with_city(address_or_number, false, "", &city);
             return AddrKey {
                 number: digits(&num),
                 hyphenated: hyphenated(&num),
                 street_kw: if kw.chars().any(|c| c.is_ascii_alphanumeric()) { kw } else { String::new() },
                 unit,
                 post_dir,
+                city,
             };
         }
         let bare = address_or_number.trim();
@@ -592,6 +733,7 @@ impl AddrKey {
             street_kw: String::new(),
             unit: String::new(),
             post_dir: String::new(),
+            city: String::new(),
         }
     }
 
@@ -610,7 +752,8 @@ impl AddrKey {
         if self.unit.is_empty() {
             return 0.0;
         }
-        let (parcel_unit, _) = extract_unit_and_post_dir(situs, true, &self.post_dir);
+        let (parcel_unit, _) =
+            extract_unit_and_post_dir_with_city(situs, true, &self.post_dir, &self.city);
         if parcel_unit.is_empty() {
             0.0
         } else if parcel_unit == self.unit {
@@ -681,6 +824,7 @@ fn attach_feature_unit(base: String, a: &Value) -> String {
     for uk in [
         "SITUS_UNIT",
         "SitusUnit",
+        "SITE_UNIT_NUMBER",
         "UNIT_NO",
         "UNIT_NBR",
         "UnitNumber",
@@ -747,6 +891,528 @@ fn feature_addr_text(a: &Value) -> String {
     String::new()
 }
 
+const PARCEL_APN_KEYS: &[&str] = &[
+    "APN",
+    "APNdashed",
+    "PARCEL_APN",
+    "PARCEL_ID",
+    "Parcel_ID",
+    "PARCELID",
+    "PIN",
+    "PIN14",
+    "ACCTID",
+    "TAX_ID",
+    "PrintParcel",
+    "KEYPIN",
+    "PARCEL",
+    "parcel_id",
+    "parcel",
+    "GEOPIN",
+    "PVANUM",
+    "ASSESSMENT_NUM",
+    "MAP_BK_LOT",
+    "tmk_txt",
+];
+
+fn feature_apn_norm(a: &Value) -> Option<String> {
+    for &k in PARCEL_APN_KEYS {
+        if let Some(raw) = val_str(a, k) {
+            let norm: String = raw
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if !norm.is_empty() && norm != "0" && norm != "NULL" && norm != "NONE" && norm != "ROW" {
+                return Some(norm);
+            }
+        }
+    }
+    None
+}
+
+fn feature_parcel_identity(a: &Value, situs: &str) -> Option<String> {
+    if let Some(apn) = feature_apn_norm(a) {
+        return Some(format!("apn:{apn}"));
+    }
+    let st = situs.trim();
+    if st.is_empty() || st.chars().all(|c| c == ',' || c.is_whitespace()) {
+        return None;
+    }
+    Some(format!("situs:{}", st.to_ascii_uppercase()))
+}
+
+fn feature_has_tax_apn(a: &Value) -> bool {
+    let Some(apn) = feature_apn_norm(a) else {
+        return false;
+    };
+    let digit_cnt = apn.chars().filter(|c| c.is_ascii_digit()).count();
+    if digit_cnt < 4 || apn.contains("COMMON") {
+        return false;
+    }
+    // Common-area pseudo-APNs such as `25952C01` or `46701C01` carry `C0` before the lot suffix.
+    if apn.len() >= 7 && apn[apn.len() - 3..].starts_with("C0") {
+        return false;
+    }
+    true
+}
+
+fn rings_same_footprint(a_area: f64, a_clat: f64, a_clon: f64, b_ring: &[(f64, f64)]) -> bool {
+    let (b_area, b_clat, b_clon) = ring_area_centroid(b_ring);
+    let max_a = a_area.max(b_area);
+    max_a >= 5.0
+        && (a_area - b_area).abs() <= 0.025 * max_a
+        && haversine_m(a_clat, a_clon, b_clat, b_clon) <= 0.65
+}
+
+fn count_distinct_stacked_on_ring(features: &[Value], target_ring: &[(f64, f64)]) -> usize {
+    let (t_area, t_clat, t_clon) = ring_area_centroid(target_ring);
+    if t_area < 5.0 {
+        return 0;
+    }
+    let mut ids = HashSet::new();
+    for f in features {
+        let Some(a) = f.get("attributes") else {
+            continue;
+        };
+        let Some((r, _)) = primary_ring(extract_rings_latlon(f), Some((t_clat, t_clon))) else {
+            continue;
+        };
+        if rings_same_footprint(t_area, t_clat, t_clon, &r) {
+            let situs = feature_addr_text(a);
+            if let Some(id) = feature_parcel_identity(a, &situs) {
+                ids.insert(id);
+            }
+        }
+    }
+    ids.len()
+}
+
+fn local_ring_perim_m(pts: &[(f64, f64)]) -> f64 {
+    pts.windows(2)
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum()
+}
+
+fn point_to_edges_dist_m(px: f64, py: f64, poly_pts: &[(f64, f64)]) -> f64 {
+    poly_pts
+        .windows(2)
+        .map(|w| {
+            let (ax, ay, bx, by) = (w[0].0, w[0].1, w[1].0, w[1].1);
+            let (vx, vy) = (bx - ax, by - ay);
+            let l2 = vx * vx + vy * vy;
+            if l2 < 1e-12 {
+                return (px - ax).hypot(py - ay);
+            }
+            let t = (((px - ax) * vx + (py - ay) * vy) / l2).clamp(0.0, 1.0);
+            (px - (ax + t * vx)).hypot(py - (ay + t * vy))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn local_boundary_hug_m(from_pts: &[(f64, f64)], to_pts: &[(f64, f64)], tol_m: f64) -> f64 {
+    let mut hugged = 0.0;
+    for w in from_pts.windows(2) {
+        let (ax, ay, bx, by) = (w[0].0, w[0].1, w[1].0, w[1].1);
+        let elen = (bx - ax).hypot(by - ay);
+        if elen < 1e-4 {
+            continue;
+        }
+        let nseg = ((elen / 0.50).round() as usize).max(1);
+        let ds = elen / (nseg as f64);
+        for k in 0..nseg {
+            let t = (k as f64 + 0.5) / (nseg as f64);
+            let (sx, sy) = (ax + t * (bx - ax), ay + t * (by - ay));
+            if point_to_edges_dist_m(sx, sy, to_pts) <= tol_m {
+                hugged += ds;
+            }
+        }
+    }
+    hugged
+}
+
+fn local_rings_gap_m(a_pts: &[(f64, f64)], b_pts: &[(f64, f64)]) -> f64 {
+    let one = |src: &[(f64, f64)], dst: &[(f64, f64)]| {
+        src.iter()
+            .map(|&(px, py)| point_to_edges_dist_m(px, py, dst))
+            .fold(f64::INFINITY, f64::min)
+    };
+    one(a_pts, b_pts).min(one(b_pts, a_pts))
+}
+
+fn clean_local_exterior_ring(raw_closed: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(raw_closed.len());
+    for &p in raw_closed {
+        if pts
+            .last()
+            .map(|q| (q.0 - p.0).hypot(q.1 - p.1) < 0.03)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        pts.push(p);
+    }
+    if pts.len() > 1
+        && pts
+            .first()
+            .zip(pts.last())
+            .map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) < 0.03)
+            .unwrap_or(false)
+    {
+        pts.pop();
+    }
+    // Prune zero-width turnback spikes and redundant nearly-collinear seam split vertices.
+    for _pass in 0..4 {
+        if pts.len() < 4 {
+            break;
+        }
+        let mut changed = false;
+        let mut next_pts = Vec::with_capacity(pts.len());
+        let n = pts.len();
+        for i in 0..n {
+            let prev = pts[(i + n - 1) % n];
+            let cur = pts[i];
+            let nxt = pts[(i + 1) % n];
+            let (ux, uy) = (cur.0 - prev.0, cur.1 - prev.1);
+            let (wx, wy) = (nxt.0 - cur.0, nxt.1 - cur.1);
+            let lu = ux.hypot(uy);
+            let lw = wx.hypot(wy);
+            if lu < 0.04 || lw < 0.04 {
+                changed = true;
+                continue;
+            }
+            // Hairline spike: `prev -> cur` and `cur -> nxt` fold straight back onto each other.
+            let dot = (ux * wx + uy * wy) / (lu * lw);
+            let (cx, cy) = (nxt.0 - prev.0, nxt.1 - prev.1);
+            let lc = cx.hypot(cy);
+            let perp_to_chord = if lc > 1e-6 {
+                ((cur.0 - prev.0) * cy - (cur.1 - prev.1) * cx).abs() / lc
+            } else {
+                lu
+            };
+            if dot < -0.985 || (lc < lu.max(lw) && perp_to_chord < 0.14) {
+                changed = true;
+                continue;
+            }
+            // Collinear split vertex along a straight parcel edge.
+            let cross = (ux * wy - uy * wx).abs() / (lu * lw);
+            if dot > 0.985 && cross < 0.012 && perp_to_chord < 0.06 {
+                changed = true;
+                continue;
+            }
+            next_pts.push(cur);
+        }
+        pts = next_pts;
+        if !changed {
+            break;
+        }
+    }
+    if pts.len() < 3 {
+        return None;
+    }
+    pts.push(pts[0]);
+    Some(pts)
+}
+
+fn union_local_rings(rings: &[Vec<(f64, f64)>]) -> Option<Vec<(f64, f64)>> {
+    if rings.is_empty() {
+        return None;
+    }
+    // 1. Canonicalize shared vertices within 5 cm so adjacent GIS sub-parcels match bit-for-bit.
+    let mut canon: Vec<(f64, f64)> = Vec::new();
+    let mut snapped_rings: Vec<Vec<(f64, f64)>> = Vec::with_capacity(rings.len());
+    for r in rings {
+        let mut sr: Vec<(f64, f64)> = Vec::with_capacity(r.len());
+        for &(x, y) in r {
+            let pt = match canon.iter().find(|&&(cx, cy)| (cx - x).hypot(cy - y) <= 0.05) {
+                Some(&c) => c,
+                None => {
+                    canon.push((x, y));
+                    (x, y)
+                }
+            };
+            if sr.last().map(|&p| p == pt).unwrap_or(false) {
+                continue;
+            }
+            sr.push(pt);
+        }
+        if let (Some(&first), Some(&last)) = (sr.first(), sr.last()) {
+            if first != last {
+                sr.push(first);
+            }
+        }
+        if sr.len() >= 4 {
+            snapped_rings.push(sr);
+        }
+    }
+    if snapped_rings.is_empty() {
+        return None;
+    }
+    // 2. Insert canonical T-junction vertices lying within 6 cm of a shared segment interior so
+    // generalized statewide GIS layers fuse without leaving sub-centimetre slivers.
+    let mut aligned_polys: Vec<GeoPolygon<f64>> = Vec::with_capacity(snapped_rings.len());
+    for sr in &snapped_rings {
+        let mut coords: Vec<Coord<f64>> = Vec::with_capacity(sr.len() + 8);
+        for w in sr.windows(2) {
+            let (ax, ay, bx, by) = (w[0].0, w[0].1, w[1].0, w[1].1);
+            coords.push(Coord { x: ax, y: ay });
+            let (vx, vy) = (bx - ax, by - ay);
+            let l2 = vx * vx + vy * vy;
+            if l2 < 0.01 {
+                continue;
+            }
+            let seg_len = l2.sqrt();
+            let mut mids: Vec<(f64, (f64, f64))> = canon
+                .iter()
+                .copied()
+                .filter(|&p| p != w[0] && p != w[1])
+                .filter_map(|(px, py)| {
+                    let t = ((px - ax) * vx + (py - ay) * vy) / l2;
+                    if t <= 1e-4 || t >= 1.0 - 1e-4 {
+                        return None;
+                    }
+                    let dist = (px - (ax + t * vx)).hypot(py - (ay + t * vy));
+                    (dist <= 0.06 && t * seg_len > 0.04 && (1.0 - t) * seg_len > 0.04)
+                        .then_some((t, (px, py)))
+                })
+                .collect();
+            mids.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            for (_, (mx, my)) in mids {
+                coords.push(Coord { x: mx, y: my });
+            }
+        }
+        if let Some(&last) = sr.last() {
+            coords.push(Coord { x: last.0, y: last.1 });
+        }
+        if coords.len() >= 4 {
+            let p = GeoPolygon::new(LineString::new(coords), vec![]);
+            if p.unsigned_area() >= 4.0 {
+                aligned_polys.push(p);
+            }
+        }
+    }
+    let mut iter = aligned_polys.into_iter();
+    let first = iter.next()?;
+    let mut merged = MultiPolygon(vec![first]);
+    for p in iter {
+        merged = merged.union(&MultiPolygon(vec![p]));
+    }
+    let best_poly = merged.0.iter().max_by(|a, b| {
+        let aa = GeoPolygon::new(a.exterior().clone(), vec![]).unsigned_area();
+        let ba = GeoPolygon::new(b.exterior().clone(), vec![]).unsigned_area();
+        aa.partial_cmp(&ba).unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let raw_ext: Vec<(f64, f64)> = best_poly.exterior().0.iter().map(|c| (c.x, c.y)).collect();
+    clean_local_exterior_ring(&raw_ext)
+}
+
+/// When County GIS maps stacked condominium units onto an interior airspace/courtyard sub-polygon while
+/// carrying the surrounding master common-area land as an unaddressed `APN = null` / `GCE` shell (or bare
+/// street-address master lot), reconstructs the outer condominium parcel outline.
+///
+/// Single-family homes and fee-simple townhomes (`stacked_on_hit < 2`) exit immediately untouched; small
+/// 2–4-story garden condo unit stacks (`<= 4` units and `<= 900 m²`) also keep their pinpoint stack
+/// footprint unless embedded inside an interlocking cavity shell.
+fn reconstruct_condo_master_lot(
+    mut hit: PolygonHit,
+    features: &[Value],
+    key: &AddrKey,
+) -> PolygonHit {
+    let Some(base_ring) = hit.ring.clone() else {
+        return hit;
+    };
+    if hit.neighbor || !(18.0..=25_000.0).contains(&hit.area_m2) || features.len() < 2 {
+        return hit;
+    }
+    let stacked_on_hit = count_distinct_stacked_on_ring(features, &base_ring);
+    if stacked_on_hit < 2 {
+        return hit;
+    }
+
+    let (base_area, lat0, lon0) = ring_area_centroid(&base_ring);
+    let lat_rad = lat0.to_radians();
+    let ky = 111_132.92 - 559.82 * (2.0 * lat_rad).cos();
+    let kx = (111_412.84 * lat_rad.cos()).abs().max(1e-3);
+    let to_loc = |ring: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        let mut v: Vec<(f64, f64)> = ring
+            .iter()
+            .map(|&(la, lo)| ((lo - lon0) * kx, (la - lat0) * ky))
+            .collect();
+        if let (Some(&f), Some(&l)) = (v.first(), v.last()) {
+            if (f.0 - l.0).hypot(f.1 - l.1) > 1e-4 {
+                v.push(f);
+            }
+        }
+        v
+    };
+    let to_ll = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        pts.iter()
+            .map(|&(x, y)| (round_n(lat0 + y / ky, 7), round_n(lon0 + x / kx, 7)))
+            .collect()
+    };
+
+    let base_loc = to_loc(&base_ring);
+    let base_perim = local_ring_perim_m(&base_loc);
+    if base_perim < 8.0 {
+        return hit;
+    }
+
+    let mut same_addr_ids: HashSet<String> = HashSet::new();
+    let mut sibling_condo_rings: Vec<(Vec<(f64, f64)>, Vec<(f64, f64)>, f64)> = Vec::new();
+    let mut shell_candidates: Vec<(Vec<(f64, f64)>, Vec<(f64, f64)>, f64, bool)> = Vec::new();
+
+    for f in features {
+        let Some(a) = f.get("attributes") else {
+            continue;
+        };
+        let situs = feature_addr_text(a);
+        let ev = key.evidence(&situs);
+        if ev == AddrEvidence::Full {
+            if let Some(id) = feature_parcel_identity(a, &situs) {
+                same_addr_ids.insert(id);
+            }
+        }
+        let Some((r, _)) = primary_ring(extract_rings_latlon(f), Some((lat0, lon0))) else {
+            continue;
+        };
+        if r.len() > 260 || rings_same_footprint(base_area, lat0, lon0, &r) {
+            continue;
+        }
+        let (r_area, r_clat, r_clon) = ring_area_centroid(&r);
+        if !(15.0..=28_000.0).contains(&r_area) || haversine_m(lat0, lon0, r_clat, r_clon) > 180.0 {
+            continue;
+        }
+        let is_unaddressed_common = situs.trim().is_empty() && !feature_has_tax_apn(a);
+        let (parcel_unit, _) =
+            extract_unit_and_post_dir_with_city(&situs, true, &key.post_dir, &key.city);
+        let is_bare_master_addr = ev == AddrEvidence::Full && parcel_unit.is_empty();
+
+        if is_unaddressed_common || is_bare_master_addr {
+            let already = shell_candidates
+                .iter()
+                .any(|(existing, _, _, _)| rings_same_footprint(r_area, r_clat, r_clon, existing));
+            if !already {
+                let loc = to_loc(&r);
+                shell_candidates.push((r, loc, r_area, is_unaddressed_common));
+            }
+        } else if ev == AddrEvidence::Full {
+            let already = sibling_condo_rings
+                .iter()
+                .any(|(existing, _, _)| rings_same_footprint(r_area, r_clat, r_clon, existing));
+            if !already {
+                let loc = to_loc(&r);
+                sibling_condo_rings.push((r, loc, r_area));
+            }
+        }
+    }
+
+    // Mode A: Interlocking cavity shell (e.g. a C-shaped / keyhole common-area polygon wrapping around
+    // the stacked condominium sub-polygon so unioning them shrinks the shell's perimeter).
+    let mut cavity_shells: Vec<Vec<(f64, f64)>> = Vec::new();
+    for (_, sloc, sarea, is_unaddr) in &shell_candidates {
+        if !*is_unaddr || *sarea < 40.0 {
+            continue;
+        }
+        let s_perim = local_ring_perim_m(sloc);
+        let shared_m = local_boundary_hug_m(&base_loc, sloc, 0.40);
+        if shared_m >= 12.0 && shared_m >= 0.42 * base_perim {
+            if let Some(u_ext) = union_local_rings(&[base_loc.clone(), sloc.clone()]) {
+                if local_ring_perim_m(&u_ext) < s_perim * 0.99 {
+                    cavity_shells.push(sloc.clone());
+                }
+            }
+        }
+    }
+
+    if !cavity_shells.is_empty() {
+        let mut to_union = vec![base_loc.clone()];
+        to_union.extend(cavity_shells);
+        for (_, sib_loc, _) in &sibling_condo_rings {
+            if to_union.iter().any(|u| local_rings_gap_m(sib_loc, u) <= 0.60) {
+                to_union.push(sib_loc.clone());
+            }
+        }
+        if let Some(merged_loc) = union_local_rings(&to_union) {
+            let merged_ll = to_ll(&merged_loc);
+            let merged_area = ring_area_m2(&merged_ll);
+            let covers_base = point_in_ring(lat0, lon0, &merged_ll)
+                || base_ring.iter().any(|&(la, lo)| point_in_ring(la, lo, &merged_ll));
+            if merged_area > base_area * 1.08 && merged_area <= 30_000.0 && covers_base {
+                hit.parts = hit.parts.max(to_union.len());
+                hit.area_m2 = merged_area;
+                hit.ring = Some(merged_ll);
+                return hit;
+            }
+        }
+    }
+
+    // Mode B: Enclosing single-lot condominium master parcel for multi-story / communal condo buildings
+    // (`>= 5` stacked units on this polygon, `>= 50` units at this street address, or `area > 900 m²`).
+    let is_multi_story_condo =
+        stacked_on_hit >= 5 || same_addr_ids.len() >= 50 || base_area > 900.0;
+    if !is_multi_story_condo {
+        return hit;
+    }
+
+    let non_closing_base = if base_ring.len() > 1 && base_ring.first() == base_ring.last() {
+        &base_ring[..base_ring.len() - 1]
+    } else {
+        &base_ring[..]
+    };
+    if non_closing_base.is_empty() {
+        return hit;
+    }
+
+    let mut best_enclosing: Option<(f64, Vec<(f64, f64)>)> = None;
+    for (s_ll, s_loc, s_area, _) in &shell_candidates {
+        if *s_area <= base_area * 1.12 || *s_area > 12_000.0 || s_ll.len() > 140 {
+            continue;
+        }
+        if !point_in_ring(lat0, lon0, s_ll) {
+            continue;
+        }
+        let inside_verts = non_closing_base
+            .iter()
+            .filter(|&&(la, lo)| {
+                point_in_ring(la, lo, s_ll) || {
+                    let (px, py) = ((lo - lon0) * kx, (la - lat0) * ky);
+                    point_to_edges_dist_m(px, py, s_loc) <= 0.60
+                }
+            })
+            .count();
+        if (inside_verts as f64) / (non_closing_base.len() as f64) < 0.85 {
+            continue;
+        }
+        if best_enclosing.as_ref().map(|b| *s_area < b.0).unwrap_or(true) {
+            best_enclosing = Some((*s_area, s_loc.clone()));
+        }
+    }
+
+    if let Some((_, enc_loc)) = best_enclosing {
+        let mut to_union = vec![enc_loc.clone(), base_loc];
+        for (sib_ll, sib_loc, _) in &sibling_condo_rings {
+            let (_, s_la, s_lo) = ring_area_centroid(sib_ll);
+            if point_in_ring(s_la, s_lo, &to_ll(&enc_loc))
+                || local_rings_gap_m(sib_loc, &enc_loc) <= 0.60
+            {
+                to_union.push(sib_loc.clone());
+            }
+        }
+        if let Some(merged_loc) = union_local_rings(&to_union) {
+            let merged_ll = to_ll(&merged_loc);
+            let merged_area = ring_area_m2(&merged_ll);
+            if merged_area > base_area * 1.10
+                && merged_area <= 15_000.0
+                && point_in_ring(lat0, lon0, &merged_ll)
+            {
+                hit.parts = hit.parts.max(2);
+                hit.area_m2 = merged_area;
+                hit.ring = Some(merged_ll);
+            }
+        }
+    }
+    hit
+}
+
 /// Picks the subject parcel among `features` queried around `(lat, lon)`.
 ///
 /// `address` is the subject's street address (or just its house number). A parcel whose own situs address
@@ -789,11 +1455,19 @@ fn pick_best_polygon_feature(
             AddrEvidence::Full | AddrEvidence::NumberOnly => key.unit_score(&situs),
             _ => 0.0,
         };
+        let common_area_penalty = if is_common_area_parcel_attrs(&a)
+            && (evidence != AddrEvidence::Full || (!key.unit.is_empty() && u_bonus <= 0.0))
+        {
+            250.0
+        } else {
+            0.0
+        };
         let score = match evidence {
             AddrEvidence::Full => 2000.0 + u_bonus,
             AddrEvidence::NumberOnly => 600.0 + u_bonus * 0.5,
             AddrEvidence::Neighbor | AddrEvidence::Conflict | AddrEvidence::Unknown => 0.0,
         } + (if inside { 400.0 } else { 0.0 })
+            - common_area_penalty
             - dist_m;
         let hit = PolygonHit {
             a,
@@ -814,7 +1488,7 @@ fn pick_best_polygon_feature(
     let (_, inside, evidence, dist_m, hit) = best?;
     let number_match = matches!(evidence, AddrEvidence::Full | AddrEvidence::NumberOnly);
     if inside || number_match || dist_m <= 52.0 {
-        Some(hit)
+        Some(reconstruct_condo_master_lot(hit, features, &key))
     } else {
         None
     }
@@ -1371,6 +2045,46 @@ fn coords_from_geo(geo: &Value) -> Option<(f64, f64)> {
     (lat.is_finite() && lon.is_finite()).then_some((lat, lon))
 }
 
+fn is_common_area_parcel_attrs(a: &Value) -> bool {
+    let pt_com = val_str(a, "ParcelType")
+        .or_else(|| val_str(a, "PROPTYPE"))
+        .map(|s| {
+            let t = s.trim();
+            t.eq_ignore_ascii_case("COM") || t.to_ascii_uppercase().contains("COMMON")
+        })
+        .unwrap_or(false);
+    let apn_com = val_str(a, "APN")
+        .or_else(|| val_str(a, "APNLabel"))
+        .map(|s| s.to_ascii_uppercase().contains("COMMON"))
+        .unwrap_or(false);
+    pt_com || apn_com
+}
+
+/// Chooses between a parcel resolved via the municipal Addresses layer APN and one resolved directly
+/// via `SITUSFULL` on the Parcels layer. A unitless common-area fallback (`ParcelType = "COM"` or
+/// `!addr_pt_trustworthy`) must never shadow a direct `ParcelMatch::Address` unit parcel from situs.
+fn choose_campbell_parcel_hit(
+    apn_hit: Option<PolygonHit>,
+    situs_hit: Option<PolygonHit>,
+    addr_pt_trustworthy: bool,
+) -> Option<PolygonHit> {
+    match (apn_hit, situs_hit) {
+        (Some(ah), Some(sh)) => {
+            let situs_exact = sh.matched == ParcelMatch::Address && !is_common_area_parcel_attrs(&sh.a);
+            let apn_is_common_or_unaddressed =
+                is_common_area_parcel_attrs(&ah.a) || ah.matched != ParcelMatch::Address;
+            if situs_exact && (!addr_pt_trustworthy || apn_is_common_or_unaddressed) {
+                Some(sh)
+            } else {
+                Some(ah)
+            }
+        }
+        (Some(ah), None) => Some(ah),
+        (None, Some(sh)) => Some(sh),
+        (None, None) => None,
+    }
+}
+
 // ---------------------------------------------------------------- 1. City of Campbell Enterprise GIS
 async fn fetch_campbell_gis(
     http: &HttpClient,
@@ -1380,10 +2094,12 @@ async fn fetch_campbell_gis(
     let (number, core_name) = parse_street(address);
     let kw = street_keyword_of(&core_name);
     let (base_lat, base_lon) = coords_from_geo(geo)?;
+    let unit_requested = !AddrKey::parse(address).unit.is_empty();
 
-    // Resolve Campbell's authoritative Address layer FIRST so new-build parcels without
-    // SITUSFULL on Parcels/MapServer/0 (e.g. APN 40407044 / Synthplatform test lot) resolve exact
-    // APN & coordinates instead of falling back to a neighboring parcel across a creek.
+    // Resolve Campbell's authoritative Address layer alongside Parcels situs lookup so new-build
+    // parcels without SITUSFULL on Parcels/MapServer/0 resolve exact APN & coordinates, while
+    // multi-unit townhome complexes whose Address layer only carries a unitless `COM` master point
+    // (e.g. `236 W RINCON AVE` -> `30550999`) still resolve the exact unit parcel (`30550014`).
     let addr_fut = crate::property::permit_pipeline::fetch_campbell_address_point(http, address);
     let situs_fut = async {
         if number.is_empty() || kw.is_empty() {
@@ -1408,52 +2124,61 @@ async fn fetch_campbell_gis(
         .ok()
     };
     let (campbell_addr, situs_doc) = tokio::join!(addr_fut, situs_fut);
-    let (lat, lon) = campbell_addr
+    let addr_pt_trustworthy = campbell_addr
         .as_ref()
-        .map(|a| (a.lat, a.lon))
-        .unwrap_or((base_lat, base_lon));
-    let guess = house_location_is_guess(geo) && campbell_addr.is_none();
+        .map(|a| a.unit_matched || !unit_requested)
+        .unwrap_or(false);
+    let (lat, lon) = if addr_pt_trustworthy {
+        campbell_addr
+            .as_ref()
+            .map(|a| (a.lat, a.lon))
+            .unwrap_or((base_lat, base_lon))
+    } else {
+        (base_lat, base_lon)
+    };
+    let guess = house_location_is_guess(geo) && !addr_pt_trustworthy;
 
-    let mut hit: Option<PolygonHit> = None;
-    if let Some(apn_digits) = campbell_addr.as_ref().and_then(|a| a.apn.as_deref()) {
-        let dashed = format_dashed_apn(Some(apn_digits), "06085").unwrap_or_default();
-        let apn_where = if dashed.is_empty() {
-            format!("APN='{}'", esc_sql(apn_digits))
-        } else {
-            format!(
-                "APN='{}' OR APNLabel='{}'",
-                esc_sql(apn_digits),
-                esc_sql(&dashed)
-            )
-        };
-        if let Ok(j) = http
-            .arcgis_query(
-                CAMPBELL_PARCELS,
-                &[
-                    ("where", apn_where),
-                    ("outFields", CAMPBELL_OUT_FIELDS.to_string()),
-                    ("returnGeometry", "true".to_string()),
-                    ("outSR", "4326".to_string()),
-                ],
-                6500,
-            )
-            .await
-        {
-            if let Some(arr) = j.get("features").and_then(|f| f.as_array()) {
-                hit = pick_best_polygon_feature(arr, lat, lon, address);
+    let situs_hit: Option<PolygonHit> = situs_doc
+        .as_ref()
+        .and_then(|j| j.get("features"))
+        .and_then(|f| f.as_array())
+        .and_then(|arr| pick_best_polygon_feature(arr, lat, lon, address))
+        .filter(|h| h.matched == ParcelMatch::Address || !h.neighbor);
+
+    let mut apn_hit: Option<PolygonHit> = None;
+    let should_query_addr_apn = addr_pt_trustworthy || situs_hit.is_none();
+    if should_query_addr_apn {
+        if let Some(apn_digits) = campbell_addr.as_ref().and_then(|a| a.apn.as_deref()) {
+            let dashed = format_dashed_apn(Some(apn_digits), "06085").unwrap_or_default();
+            let apn_where = if dashed.is_empty() {
+                format!("APN='{}'", esc_sql(apn_digits))
+            } else {
+                format!(
+                    "APN='{}' OR APNLabel='{}'",
+                    esc_sql(apn_digits),
+                    esc_sql(&dashed)
+                )
+            };
+            if let Ok(j) = http
+                .arcgis_query(
+                    CAMPBELL_PARCELS,
+                    &[
+                        ("where", apn_where),
+                        ("outFields", CAMPBELL_OUT_FIELDS.to_string()),
+                        ("returnGeometry", "true".to_string()),
+                        ("outSR", "4326".to_string()),
+                    ],
+                    6500,
+                )
+                .await
+            {
+                if let Some(arr) = j.get("features").and_then(|f| f.as_array()) {
+                    apn_hit = pick_best_polygon_feature(arr, lat, lon, address);
+                }
             }
         }
     }
-    if hit.is_none() {
-        if let Some(arr) = situs_doc
-            .as_ref()
-            .and_then(|j| j.get("features"))
-            .and_then(|f| f.as_array())
-        {
-            hit = pick_best_polygon_feature(arr, lat, lon, address)
-                .filter(|h| h.matched == ParcelMatch::Address || !h.neighbor);
-        }
-    }
+    let mut hit = choose_campbell_parcel_hit(apn_hit, situs_hit, addr_pt_trustworthy);
     let rad_feats = http
         .arcgis_radius_query(CAMPBELL_PARCELS, lat, lon, 300.0, CAMPBELL_OUT_FIELDS, &[], 8000)
         .await
@@ -1463,6 +2188,9 @@ async fn fetch_campbell_gis(
             h.matched == ParcelMatch::Address
                 || (!guess && !h.neighbor && h.matched == ParcelMatch::Contains)
         });
+    } else if !rad_feats.is_empty() {
+        let key = AddrKey::parse(address);
+        hit = hit.map(|h| reconstruct_condo_master_lot(h, &rad_feats, &key));
     }
     let hit = hit?;
     let feat = &hit.a;
@@ -1620,13 +2348,15 @@ async fn fetch_campbell_gis(
         "City of Campbell Enterprise GIS & Santa Clara County Assessor Secured Roll",
         CAMPBELL_PARCEL_VIEWER,
     );
-    if let Some(ref ca) = campbell_addr {
-        facts.insert("addressPointLat".into(), json!(ca.lat));
-        facts.insert("addressPointLon".into(), json!(ca.lon));
-        facts.insert(
-            "addressPointSource".into(),
-            json!("City of Campbell BaseFeatureLayers/Addresses"),
-        );
+    if addr_pt_trustworthy {
+        if let Some(ref ca) = campbell_addr {
+            facts.insert("addressPointLat".into(), json!(ca.lat));
+            facts.insert("addressPointLon".into(), json!(ca.lon));
+            facts.insert(
+                "addressPointSource".into(),
+                json!("City of Campbell BaseFeatureLayers/Addresses"),
+            );
+        }
     }
     if let Some(ref p_apn) = prev_apn_digits {
         facts.insert(
@@ -1644,14 +2374,14 @@ async fn fetch_campbell_gis(
         facts.insert("apn".into(), json!(v));
     }
     let use_desc = val_str(feat, "UseCodeDescription");
-    facts.insert(
-        "propertyType".into(),
-        json!(if has_adu {
-            "Single-family (detached) + Permitted ADU"
-        } else {
-            use_desc.as_deref().unwrap_or("Single-family (detached)")
-        }),
-    );
+    if has_adu {
+        facts.insert(
+            "propertyType".into(),
+            json!("Single-family (detached) + Permitted ADU"),
+        );
+    } else if let Some(ref ud) = use_desc {
+        facts.insert("propertyType".into(), json!(ud));
+    }
     if let Some(b) = val_i64_pos(feat, "BEDROOM_NBR") {
         facts.insert("beds".into(), json!(b));
     }
@@ -2100,12 +2830,6 @@ async fn fetch_santa_clara_county_gis(
             lu
         };
         facts.insert("propertyType".into(), json!(pt));
-    } else if zoning
-        .as_deref()
-        .map(|z| z.to_uppercase().starts_with("R-1") || z.to_uppercase().starts_with("R1"))
-        .unwrap_or(false)
-    {
-        facts.insert("propertyType".into(), json!("Single-family (detached)"));
     }
     if let Some(s) = sqft {
         facts.insert("sqft".into(), json!(s));
@@ -3646,7 +4370,6 @@ async fn fetch_san_diego_county_gis(
     }
     if let Some(sq) = val_i64_pos(a, "TOTAL_LVG_AREA").filter(|&s| s > 100) {
         facts.insert("sqft".into(), json!(sq));
-        facts.insert("propertyType".into(), json!("Single-family / Residential"));
     }
     if let Some(b) = val_i64_pos(a, "BEDROOMS") {
         facts.insert("beds".into(), json!(b));
@@ -3994,7 +4717,6 @@ async fn fetch_maricopa_county_assessor(
     }
     if let Some(sq) = val_i64_pos(a, "LIVING_SPACE") {
         facts.insert("sqft".into(), json!(sq));
-        facts.insert("propertyType".into(), json!("Single-family / Residential"));
     }
     if let Some(ls) = val_i64_pos(a, "LAND_SIZE")
         .or_else(|| (hit.area_m2 > 25.0).then(|| (hit.area_m2 * SQM_TO_SQFT).round() as i64))
@@ -4358,7 +5080,6 @@ async fn fetch_florida_statewide_cadastral(
         "2" => Some("Manufactured / Mobile"),
         "4" | "5" => Some("Condo / Co-op"),
         "3" | "8" => Some("Multi-Family"),
-        _ if facts.contains_key("sqft") => Some("Single-family / Residential"),
         _ => None,
     };
     if let Some(pt) = fl_pt {
@@ -5303,18 +6024,85 @@ async fn fetch_registry_parcel_outline(
         let by_addr = if point_settles {
             None
         } else {
-            let addr_feats = addr_fut.await;
-            pick_best_polygon_feature(&addr_feats, base.0, base.1, address)
-                .filter(|h| h.matched == ParcelMatch::Address && h.ring.is_some())
+            let mut addr_feats = addr_fut.await;
+            let prelim = pick_best_polygon_feature(&addr_feats, base.0, base.1, address)
+                .filter(|h| h.matched == ParcelMatch::Address && h.ring.is_some());
+            if let Some(ref ph) = prelim {
+                if let Some(ref pr) = ph.ring {
+                    if count_distinct_stacked_on_ring(&addr_feats, pr) >= 2 {
+                        let (_, r_lat, r_lon) = ring_area_centroid(pr);
+                        let (s, w_lon, n, e) = bbox_around(r_lat, r_lon, 140.0);
+                        let env_feats = layer
+                            .query(
+                                http,
+                                vec![
+                                    ("geometry", format!("{w_lon:.7},{s:.7},{e:.7},{n:.7}")),
+                                    ("geometryType", "esriGeometryEnvelope".to_string()),
+                                ],
+                                2500,
+                            )
+                            .await;
+                        if !env_feats.is_empty() {
+                            addr_feats.extend(env_feats);
+                        }
+                    }
+                }
+            }
+            if addr_feats.is_empty() {
+                prelim
+            } else {
+                pick_best_polygon_feature(&addr_feats, base.0, base.1, address)
+                    .filter(|h| h.matched == ParcelMatch::Address && h.ring.is_some())
+            }
         };
-        if let Some(h) = by_addr {
+        if let Some(mut h) = by_addr {
+            if let Some(ref pr) = h.ring {
+                if point_settles && count_distinct_stacked_on_ring(&point_feats, pr) >= 2 {
+                    let (_, r_lat, r_lon) = ring_area_centroid(pr);
+                    let (s, w_lon, n, e) = bbox_around(r_lat, r_lon, 140.0);
+                    let mut all_f = point_feats.clone();
+                    all_f.extend(
+                        layer
+                            .query(
+                                http,
+                                vec![
+                                    ("geometry", format!("{w_lon:.7},{s:.7},{e:.7},{n:.7}")),
+                                    ("geometryType", "esriGeometryEnvelope".to_string()),
+                                ],
+                                2500,
+                            )
+                            .await,
+                    );
+                    h = reconstruct_condo_master_lot(h, &all_f, &key);
+                }
+            }
             chosen = Some((layer, h));
             break;
         }
-        if let Some(h) = by_loc {
+        if let Some(mut h) = by_loc {
             if h.neighbor && guess {
                 neighbour_situs.get_or_insert_with(|| feature_addr_text(&h.a));
                 continue;
+            }
+            if let Some(ref pr) = h.ring {
+                if count_distinct_stacked_on_ring(&point_feats, pr) >= 2 {
+                    let (_, r_lat, r_lon) = ring_area_centroid(pr);
+                    let (s, w_lon, n, e) = bbox_around(r_lat, r_lon, 140.0);
+                    let mut all_f = point_feats.clone();
+                    all_f.extend(
+                        layer
+                            .query(
+                                http,
+                                vec![
+                                    ("geometry", format!("{w_lon:.7},{s:.7},{e:.7},{n:.7}")),
+                                    ("geometryType", "esriGeometryEnvelope".to_string()),
+                                ],
+                                2500,
+                            )
+                            .await,
+                    );
+                    h = reconstruct_condo_master_lot(h, &all_f, &key);
+                }
             }
             chosen = Some((layer, h));
             break;
@@ -5483,6 +6271,7 @@ async fn fetch_state_and_national_fallback(
         }
     }
 
+    let is_unit_address = !AddrKey::parse(address).unit.is_empty();
     if let Ok(struct_feats) = structures_res {
         if let Some(hit) = pick_best_polygon_feature(&struct_feats, lat, lon, address) {
             let occ = val_str(&hit.a, "PRIM_OCC")
@@ -5498,11 +6287,15 @@ async fn fetch_state_and_national_fallback(
                 };
                 facts.insert("propertyType".into(), json!(pt));
             }
-            let struct_sqft = val_i64_pos(&hit.a, "SQFEET").or_else(|| {
-                (hit.area_m2 > 20.0).then(|| (hit.area_m2 * SQM_TO_SQFT).round() as i64)
-            });
-            if let Some(gsq) = struct_sqft.filter(|&s| s >= 300) {
-                facts.insert("grossSqft".into(), json!(gsq));
+            // FEMA USA Structures reports the entire building shell footprint (e.g. an entire multi-unit
+            // townhome row or apartment building), not an individual unit's gross square footage.
+            if !is_unit_address {
+                let struct_sqft = val_i64_pos(&hit.a, "SQFEET").or_else(|| {
+                    (hit.area_m2 > 20.0).then(|| (hit.area_m2 * SQM_TO_SQFT).round() as i64)
+                });
+                if let Some(gsq) = struct_sqft.filter(|&s| s >= 300) {
+                    facts.insert("grossSqft".into(), json!(gsq));
+                }
             }
             sources.push(SourceItem::new(
                 "FEMA / ORNL USA Structures Inventory",
@@ -5512,29 +6305,22 @@ async fn fetch_state_and_national_fallback(
     }
 
     if let Some(nsi) = nsi_opt {
-        if let Some(nsi_sqft) = val_i64_pos(&nsi, "sqft").filter(|&s| (350..=12_000).contains(&s)) {
-            facts.entry("grossSqft").or_insert_with(|| json!(nsi_sqft));
+        if !is_unit_address {
+            if let Some(nsi_sqft) =
+                val_i64_pos(&nsi, "sqft").filter(|&s| (350..=12_000).contains(&s))
+            {
+                facts.entry("grossSqft").or_insert_with(|| json!(nsi_sqft));
+            }
         }
         if let Some(nsi_st) = val_i64_pos(&nsi, "num_story").filter(|&s| (1..=5).contains(&s)) {
             facts.entry("stories").or_insert_with(|| json!(nsi_st));
         }
-        if let Some(nsi_yb) = val_i64_pos(&nsi, "med_yr_blt")
-            .or_else(|| val_i64_pos(&nsi, "yr_blt"))
+        // Strict provenance: only accept parcel-level `yr_blt` from NSI (never tract median `med_yr_blt`),
+        // and never populate `facts.foundation` from NSI's probabilistically imputed `found_type`.
+        if let Some(nsi_yb) = val_i64_pos(&nsi, "yr_blt")
             .filter(|&y| (1800..=2027).contains(&y))
         {
             facts.entry("yearBuilt").or_insert_with(|| json!(nsi_yb));
-        }
-        if let Some(ft) = val_str(&nsi, "found_type") {
-            let fnd = match ft.to_uppercase().as_str() {
-                "C" => Some("Crawl space"),
-                "S" => Some("Concrete slab"),
-                "B" => Some("Basement"),
-                "P" | "I" => Some("Pier / post & beam"),
-                _ => None,
-            };
-            if let Some(fnd_str) = fnd {
-                facts.entry("foundation").or_insert_with(|| json!(fnd_str));
-            }
         }
         sources.push(SourceItem::new(
             "USACE / FEMA National Structure Inventory (NSI)",
@@ -7359,5 +8145,292 @@ mod parcel_outline_tests {
         let (la, lo) = coords_from_geo(&g).expect("base coords");
         assert!((la - 37.282327).abs() < 1e-6);
         assert!((lo + 121.961708).abs() < 1e-6);
+    }
+
+    #[test]
+    fn uncomma_single_line_situs_matches_exact_condo_and_townhome_units_without_city_false_positives() {
+        let k_condo = AddrKey::parse("46 West Synthjulian St #217, San Jose, CA 95110");
+        assert_eq!(k_condo.unit, "217");
+        assert_eq!(k_condo.city, "SAN JOSE");
+        assert_eq!(k_condo.unit_score("46 W SYNTHJULIAN ST 217 SAN JOSE CA 95110"), 1200.0);
+        assert_eq!(k_condo.unit_score("46 W SYNTHJULIAN ST 224 SAN JOSE CA 95110"), -900.0);
+        // Bare complex situs without unit must not misread `SAN` from `SAN JOSE` as a unit.
+        assert_eq!(k_condo.unit_score("46 W SYNTHJULIAN ST SAN JOSE CA 95110"), 0.0);
+
+        // Single-letter townhome units including cardinal letters (`E`) before `<CITY> <STATE> <ZIP>`.
+        let k_e = AddrKey::parse("236 W Synthrincon Ave Unit E, Campbell, CA 95008");
+        assert_eq!(k_e.unit, "E");
+        assert_eq!(k_e.unit_score("236 W SYNTHRINCON AV E CAMPBELL CA 95008-2880"), 1200.0);
+        assert_eq!(k_e.unit_score("236 W SYNTHRINCON AV P CAMPBELL CA 95008-2827"), -900.0);
+
+        // Directional city names (`E PALO ALTO`, `LA JOLLA`, `ST LOUIS`) must never be misread as units.
+        let k_epa = AddrKey::parse("100 Synthuniv Ave #2, East Palo Alto, CA 94303");
+        assert_eq!(k_epa.unit_score("100 SYNTHUNIV AVE E PALO ALTO CA 94303"), 0.0);
+        assert_eq!(k_epa.unit_score("100 SYNTHUNIV AVE 2 E PALO ALTO CA 94303"), 1200.0);
+        assert_eq!(extract_unit_token("263 N 1ST ST LA JOLLA CA 92037"), None);
+        assert_eq!(extract_unit_token("263 N 1ST ST ST LOUIS MO 63101"), None);
+        assert_eq!(extract_unit_token("100 ST 5TH AVE SAN JOSE CA 95110"), None);
+        assert_eq!(extract_unit_token("100 ST A ST SAN JOSE CA 95110"), None);
+
+        // 5-digit high-rise floor+unit designators (`11702`, `B100`).
+        let k_tower = AddrKey::parse("188 W Synthjames St #11702, San Jose, CA 95110");
+        assert_eq!(k_tower.unit, "11702");
+        assert_eq!(k_tower.unit_score("188 W SYNTHJAMES ST 11702 SAN JOSE CA 95110"), 1200.0);
+        assert_eq!(k_tower.unit_score("188 W SYNTHJAMES ST B100 SAN JOSE CA 95110"), -900.0);
+    }
+
+    #[test]
+    fn stacked_condo_courtyard_subparcel_reconstructs_outer_master_lot_without_merging_neighbors() {
+        let (lat0, lon0) = (37.33980, -121.89440);
+        let (kx, ky) = wgs84_m_per_deg(lat0);
+        let ring_from_m = |pts: &[(f64, f64)]| -> Value {
+            let arr: Vec<Value> = pts
+                .iter()
+                .map(|&(x, y)| json!([lon0 + x / kx, lat0 + y / ky]))
+                .collect();
+            json!(arr)
+        };
+        let feat_from_m = |pts: &[(f64, f64)], attrs: Value| -> Value {
+            json!({
+                "attributes": attrs,
+                "geometry": { "rings": [ring_from_m(pts)] }
+            })
+        };
+
+        // 90 m x 65 m (5,850 m² ≈ 62,969 sq ft) condominium lot split in GIS into:
+        // - an interior jagged courtyard/podium airspace cutout (`x = 18..72`, `y = 0..38`, with balcony teeth)
+        //   shared by stacked condo unit APNs (`25952014` for #217, `25952017` for #224, etc.), and
+        // - an unaddressed `APN = null` C-shaped common-area shell wrapping around the cutout on 3 sides
+        //   (with one collinear split vertex omitted along `x = 18` to exercise T-junction fusion).
+        let inner_cutout = [
+            (18.0, 0.0),
+            (18.0, 19.0),
+            (18.0, 38.0),
+            (32.0, 38.0),
+            (32.0, 34.0),
+            (40.0, 34.0),
+            (40.0, 38.0),
+            (58.0, 38.0),
+            (58.0, 34.0),
+            (64.0, 34.0),
+            (64.0, 38.0),
+            (72.0, 38.0),
+            (72.0, 0.0),
+            (18.0, 0.0),
+        ];
+        let outer_shell = [
+            (0.0, 0.0),
+            (0.0, 65.0),
+            (90.0, 65.0),
+            (90.0, 0.0),
+            (72.0, 0.0),
+            (72.0, 38.0),
+            (64.0, 38.0),
+            (64.0, 34.0),
+            (58.0, 34.0),
+            (58.0, 38.0),
+            (40.0, 38.0),
+            (40.0, 34.0),
+            (32.0, 34.0),
+            (32.0, 38.0),
+            (18.0, 38.0),
+            (18.0, 0.0),
+            (0.0, 0.0),
+        ];
+
+        let mut features = vec![
+            // Common-area shell (`APN: null`, empty situs) appears first just like County GIS.
+            feat_from_m(
+                &outer_shell,
+                json!({ "APN": Value::Null, "Situs_Address_Full": "" }),
+            ),
+            // Sibling unit #224 appears BEFORE #217 in query order (reproducing the exact bug).
+            feat_from_m(
+                &inner_cutout,
+                json!({
+                    "APN": "25952017",
+                    "APNdashed": "259-52-017",
+                    "Acres_Rec": 0.01,
+                    "Sq_Ft_Rec": 436,
+                    "Situs_Address_Full": "46 W SYNTHJULIAN ST 224 SAN JOSE CA 95110"
+                }),
+            ),
+            feat_from_m(
+                &inner_cutout,
+                json!({
+                    "APN": "25952014",
+                    "APNdashed": "259-52-014",
+                    "Acres_Rec": 0.01,
+                    "Sq_Ft_Rec": 436,
+                    "Situs_Address_Full": "46 W SYNTHJULIAN ST 217 SAN JOSE CA 95110"
+                }),
+            ),
+        ];
+        for (apn, unit) in [
+            ("25952021", "229"),
+            ("25952026", "303"),
+            ("25952043", "327"),
+            ("25952047", "334"),
+        ] {
+            features.push(feat_from_m(
+                &inner_cutout,
+                json!({
+                    "APN": apn,
+                    "Situs_Address_Full": format!("46 W SYNTHJULIAN ST {unit} SAN JOSE CA 95110")
+                }),
+            ));
+        }
+        // Adjacent neighbor parcels along the west (`x = -20..0`) and east (`x = 90..110`) lot lines:
+        // neither an addressed neighbor nor a taxable unaddressed parcel may be absorbed.
+        features.push(feat_from_m(
+            &[(-20.0, 0.0), (-20.0, 65.0), (0.0, 65.0), (0.0, 0.0), (-20.0, 0.0)],
+            json!({
+                "APN": "25933045",
+                "Situs_Address_Full": "79 SYNTHDEVINE ST SAN JOSE CA 95110"
+            }),
+        ));
+        features.push(feat_from_m(
+            &[(90.0, 0.0), (90.0, 65.0), (110.0, 65.0), (110.0, 0.0), (90.0, 0.0)],
+            json!({
+                "APN": "25933089",
+                "Situs_Address_Full": ""
+            }),
+        ));
+
+        let (q_lat, q_lon) = offset(lat0, lon0, 45.0, 72.0); // street geocode north of building
+        let hit = pick_best_polygon_feature(
+            &features,
+            q_lat,
+            q_lon,
+            "46 West Synthjulian St #217, San Jose, CA 95110",
+        )
+        .expect("condo parcel hit");
+
+        assert_eq!(hit.a["APN"], "25952014", "must select Unit #217 APN rather than sibling #224");
+        assert_eq!(hit.matched, ParcelMatch::Address);
+        let ring = hit.ring.as_ref().expect("reconstructed master condo lot ring");
+        assert!(
+            (hit.area_m2 - 5850.0).abs() < 25.0,
+            "expected full 90m x 65m = 5,850 m² outer condo lot, got {:.1} m²",
+            hit.area_m2
+        );
+        assert_eq!(
+            ring.len(),
+            5,
+            "all interior balcony/courtyard teeth and collinear seam splits must cancel cleanly to 4 outer corners (+ closing pt), got {} pts",
+            ring.len()
+        );
+
+        // Single-unit fee-simple townhome (`stacked_on_hit == 1`) abutting a common driveway stays single-unit.
+        let th_unit = feat_from_m(
+            &[(10.0, 0.0), (10.0, 12.0), (16.0, 12.0), (16.0, 0.0), (10.0, 0.0)],
+            json!({ "APN": "30550002", "Situs_Address_Full": "236 W SYNTHRINCON AV B CAMPBELL CA 95008" }),
+        );
+        let th_driveway = feat_from_m(
+            &[(0.0, -8.0), (0.0, 20.0), (30.0, 20.0), (30.0, -8.0), (16.0, -8.0), (16.0, 12.0), (10.0, 12.0), (10.0, -8.0), (0.0, -8.0)],
+            json!({ "APN": Value::Null, "Situs_Address_Full": "" }),
+        );
+        let hit_th = pick_best_polygon_feature(
+            &[th_driveway, th_unit],
+            lat0,
+            lon0,
+            "236 W Synthrincon Ave Unit B, Campbell, CA 95008",
+        )
+        .expect("townhome unit hit");
+        assert!(
+            (hit_th.area_m2 - 72.0).abs() < 2.0,
+            "fee-simple single-APN townhome must retain its 72 m² unit lot, got {:.1} m²",
+            hit_th.area_m2
+        );
+
+        // 3-story garden condo unit stack (`3` stacked units on `100 m²` inside a sprawling `11,000 m²`
+        // non-cavity HOA greenbelt) keeps its pinpoint `100 m²` stack footprint.
+        let garden_hoa = feat_from_m(
+            &[(-40.0, -40.0), (-40.0, 70.0), (60.0, 70.0), (60.0, -40.0), (-40.0, -40.0)],
+            json!({ "APN": Value::Null, "Situs_Address_Full": "" }),
+        );
+        let garden_stack: Vec<Value> = [("19845068", "116"), ("19845069", "216"), ("19845089", "316")]
+            .into_iter()
+            .map(|(apn, u)| {
+                feat_from_m(
+                    &[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0), (0.0, 0.0)],
+                    json!({
+                        "APN": apn,
+                        "Situs_Address_Full": format!("1031 SYNTHCREST DR {u} MOUNTAIN VIEW CA 94040")
+                    }),
+                )
+            })
+            .collect();
+        let mut garden_feats = vec![garden_hoa];
+        garden_feats.extend(garden_stack);
+        let hit_garden = pick_best_polygon_feature(
+            &garden_feats,
+            lat0,
+            lon0,
+            "1031 Synthcrest Dr #216, Mountain View, CA 94040",
+        )
+        .expect("garden condo stack hit");
+        assert_eq!(hit_garden.a["APN"], "19845069");
+        assert!(
+            (hit_garden.area_m2 - 100.0).abs() < 2.0,
+            "3-unit garden condo stack must retain its 100 m² unit-stack footprint, got {:.1} m²",
+            hit_garden.area_m2
+        );
+    }
+
+    #[test]
+    fn unitless_common_area_address_point_never_shadows_exact_unit_situs_parcel() {
+        let common_apn_hit = PolygonHit {
+            a: json!({ "APN": "30550999", "ParcelType": "COM", "SITUSFULL": Value::Null }),
+            ring: None,
+            area_m2: 3682.0,
+            parts: 4,
+            matched: ParcelMatch::Contains,
+            neighbor: false,
+        };
+        let unit_p_situs_hit = PolygonHit {
+            a: json!({
+                "APN": "30550014",
+                "ParcelType": "PAR",
+                "SITUSFULL": "236 W SYNTHRINCON AV P",
+                "TTL_SQFT_ALL": 1319.0
+            }),
+            ring: None,
+            area_m2: 78.9,
+            parts: 1,
+            matched: ParcelMatch::Address,
+            neighbor: false,
+        };
+
+        // Unitless common-area address point (`addr_pt_trustworthy = false`) must lose to exact unit situs hit.
+        let picked = choose_campbell_parcel_hit(
+            Some(common_apn_hit.clone()),
+            Some(unit_p_situs_hit.clone()),
+            false,
+        )
+        .expect("picked unit parcel");
+        assert_eq!(picked.a["APN"], "30550014");
+        assert_eq!(picked.matched, ParcelMatch::Address);
+
+        // Even if `addr_pt_trustworthy` were true, a `ParcelType = COM` hit must never shadow an exact `PAR` situs match.
+        let picked2 = choose_campbell_parcel_hit(
+            Some(common_apn_hit),
+            Some(unit_p_situs_hit),
+            true,
+        )
+        .expect("picked unit parcel over COM");
+        assert_eq!(picked2.a["APN"], "30550014");
+
+        // New-build parcel without SITUSFULL (`situs_hit = None`) still resolves via authoritative address-point APN.
+        let new_build = PolygonHit {
+            a: json!({ "APN": "40407044", "ParcelType": "PAR", "SITUSFULL": Value::Null }),
+            ring: None,
+            area_m2: 185.0,
+            parts: 1,
+            matched: ParcelMatch::Contains,
+            neighbor: false,
+        };
+        let picked_nb = choose_campbell_parcel_hit(Some(new_build), None, true).expect("new build");
+        assert_eq!(picked_nb.a["APN"], "40407044");
     }
 }

@@ -6268,6 +6268,8 @@ const ADMIN_GATE_TEMPLATE: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <title>Operator Sign-In — __BRAND__ Admin Console</title>
 __FAVICON_TAGS__
 <style>
@@ -6285,7 +6287,7 @@ __FAVICON_TAGS__
   --danger-ink: #c5221f;
   --danger-line: #fad2cf;
   --shadow: 0 1px 3px rgba(60, 64, 67, 0.16), 0 4px 12px rgba(60, 64, 67, 0.1);
-  --font: "Google Sans", Roboto, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font: Inter, Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -6305,9 +6307,10 @@ __FAVICON_TAGS__
   }
 }
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; }
 body {
-  margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font);
+  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--ink); font: 0.875rem/1.5 var(--font);
 }
 .gate-card {
   width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--line);
@@ -6315,8 +6318,8 @@ body {
 }
 .brand-row { display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 19px; margin-bottom: 14px; }
 .brand-row b { color: var(--brand); font-weight: 600; }
-h1 { margin: 0 0 8px; font-size: 18px; font-weight: 500; }
-p.sub { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+h1 { margin: 0 0 8px; font-size: 18px; font-weight: 500; text-wrap: balance; }
+p.sub { margin: 0 0 18px; color: var(--muted); font-size: 13px; text-wrap: pretty; }
 .notice {
   padding: 10px 12px; border-radius: 4px; background: var(--danger-bg);
   border: 1px solid var(--danger-line); color: var(--danger-ink); font-size: 12.5px; margin-bottom: 16px;
@@ -6326,7 +6329,9 @@ input[type="password"] {
   width: 100%; padding: 9px 12px; border-radius: 4px; border: 1px solid var(--line);
   background: var(--bg); color: var(--ink); font: 13px var(--mono); margin-bottom: 14px;
 }
-input[type="password"]:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+input[type="password"]:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-color: var(--brand); }
+input[type="password"]:user-invalid { border-color: var(--danger-ink); background: var(--danger-bg); }
+:where(a, button):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 button {
   width: 100%; padding: 9px 16px; border-radius: 4px; border: 0; cursor: pointer;
   background: #1a73e8; color: #ffffff; font: 500 13.5px var(--font);
@@ -6334,17 +6339,22 @@ button {
 button:hover { background: #1765cc; }
 .back { display: inline-block; margin-top: 16px; color: var(--brand); text-decoration: none; font-size: 12.5px; font-weight: 500; }
 .back:hover { text-decoration: underline; }
+@media (forced-colors: active) {
+  .gate-card, .notice { border: 1px solid CanvasText; }
+  button { border: 2px solid ButtonText; }
+  :where(a, button, input):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}
 </style>
 </head>
 <body>
-  <main class="gate-card">
+  <main id="main-content" class="gate-card">
     <div class="brand-row">__LOGO_SVG__<span>__BRAND__ <b>Admin</b></span></div>
     <h1>Operator Authentication</h1>
     <p class="sub">Access to modular extensions, system modules, and database records requires sanctioned operator credentials.</p>
-    <div class="notice" id="gateMsg">__ERROR_MSG__</div>
+    <div class="notice" id="gateMsg" role="status" aria-live="polite">__ERROR_MSG__</div>
     <form id="loginForm" style="display:__FORM_DISPLAY__">
       <label for="tokenInput">OPEN_ESTATE_OPS_TOKEN</label>
-      <input id="tokenInput" type="password" autocomplete="current-password" placeholder="Paste operator token..." required>
+      <input id="tokenInput" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Paste operator token..." required>
       <button type="submit" id="submitBtn">Unlock Admin Console</button>
     </form>
     <div style="display:__HINT_DISPLAY__;font-size:12.5px;color:var(--muted)">
@@ -6395,11 +6405,13 @@ button:hover { background: #1765cc; }
 </body>
 </html>"#;
 
-const ADMIN_CONSOLE_TEMPLATE: &str = r#"<!doctype html>
+const ADMIN_CONSOLE_TEMPLATE: &str = r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="text-scale" content="scale">
 <title>Admin Console — __BRAND__ Modular Platform &amp; Data Hub</title>
 __FAVICON_TAGS__
 <style>
@@ -6435,7 +6447,7 @@ __FAVICON_TAGS__
   --shadow-sm: 0 1px 2px rgba(60, 64, 67, 0.1), 0 1px 3px rgba(60, 64, 67, 0.06);
   --shadow-lg: 0 8px 24px rgba(60, 64, 67, 0.2);
   --radius: 8px;
-  --font: "Google Sans", Roboto, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font: Inter, Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -6511,10 +6523,34 @@ __FAVICON_TAGS__
 }
 
 * { box-sizing: border-box; }
-html, body {
+html { margin: 0; padding: 0; scrollbar-gutter: stable; }
+body {
   margin: 0; padding: 0; background: var(--bg); color: var(--ink);
-  font: 14px/1.48 var(--font); -webkit-font-smoothing: antialiased;
+  font: 0.875rem/1.48 var(--font); -webkit-font-smoothing: antialiased;
 }
+h1, h2, h3, .page-title, .card-title, .ext-title { text-wrap: balance; }
+p, li, .page-sub, .card-sub, .ext-desc { text-wrap: pretty; }
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+.skip-link {
+  position: fixed; top: 8px; left: 8px; z-index: 10000;
+  padding: 10px 16px; border-radius: 6px;
+  background: #1a73e8; color: #ffffff; font-weight: 600; text-decoration: none;
+  box-shadow: var(--shadow-lg);
+}
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 2px;
+}
+.top-nav { display: inline-flex; align-items: center; gap: 6px; }
 a { color: var(--brand-ink); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .mono { font-family: var(--mono); }
@@ -6571,12 +6607,12 @@ a:hover { text-decoration: underline; }
 
 /* GCP Shell: Left Sidebar Rail + Workspace */
 .console-shell {
-  display: flex; min-height: calc(100vh - 56px); align-items: flex-start;
+  display: flex; min-height: calc(100vh - 56px); min-height: calc(100dvh - 56px); align-items: flex-start;
 }
 .nav-rail {
   width: 248px; flex-shrink: 0; background: var(--bg-elev);
   border-right: 1px solid var(--line);
-  position: sticky; top: 56px; height: calc(100vh - 56px); overflow-y: auto;
+  position: sticky; top: 56px; height: calc(100vh - 56px); height: calc(100dvh - 56px); overflow-y: auto;
   padding: 12px 10px 24px 0; transition: width 0.16s ease;
 }
 .console-shell.rail-collapsed .nav-rail { width: 64px; padding-right: 6px; }
@@ -6665,8 +6701,14 @@ input.inp, select.inp, textarea.inp {
   padding: 6px 10px; border-radius: 4px; border: 1px solid var(--line-strong);
   background: var(--bg-input); color: var(--ink); font: 13px/1.35 var(--font);
 }
-input.inp:focus, select.inp:focus, textarea.inp:focus {
-  outline: 2px solid var(--brand-soft); border-color: var(--brand);
+input.inp:focus-visible, select.inp:focus-visible, textarea.inp:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 2px; border-color: var(--brand);
+}
+:is(input.inp, select.inp, textarea.inp):user-invalid {
+  border-color: var(--bad-ink); background: var(--bad-bg);
+}
+:is(input.inp, select.inp, textarea.inp):user-valid {
+  border-color: var(--good-ink);
 }
 textarea.inp.code { font: 12px/1.45 var(--mono); min-height: 200px; resize: vertical; width: 100%; }
 
@@ -6725,6 +6767,7 @@ textarea.inp.code { font: 12px/1.45 var(--mono); min-height: 200px; resize: vert
 }
 .switch input:checked + .slider { background: #1a73e8; }
 .switch input:checked + .slider::after { transform: translateX(16px); }
+.switch input:focus-visible + .slider { outline: 2px solid var(--brand); outline-offset: 2px; }
 
 /* GCP Resource Data Tables */
 .card {
@@ -6807,9 +6850,22 @@ pre.json-view {
 }
 .toast.show { display: block; }
 .toast.err { background: #c5221f; color: #ffffff; }
+@media (prefers-reduced-motion: reduce) {
+  .btn, .nav-rail, .nav-tab, .ext-card, .slider, .slider::after { transition: none; }
+}
+@media (forced-colors: active) {
+  .skip-link { background: Canvas; color: LinkText; border: 2px solid ButtonText; }
+  .card, .kpi-box, .toolbar, .ext-card, .drawer, .tbl-wrap { border: 1px solid CanvasText; }
+  .btn.primary, .nav-tab.active, .sub-pills button.on { border: 2px solid Highlight; }
+  .slider { border: 1px solid ButtonText; }
+  .switch input:checked + .slider { background: Highlight; }
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible,
+  .switch input:focus-visible + .slider { outline: 2px solid Highlight; outline-offset: 2px; }
+}
 </style>
 </head>
 <body>
+<a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
 <header class="top-shell">
   <div class="top-inner">
     <div class="top-bar">
@@ -6822,9 +6878,11 @@ pre.json-view {
         <span class="pill pill-muted mono" id="operatorBadge" style="display:none"></span>
       </div>
       <div class="top-actions">
-        <a class="btn sm" id="topHomeBtn" href="/">Home</a>
-        <a class="btn sm" href="/shop">Shop</a>
-        <a class="btn sm" href="/ops">Ops ↗</a>
+        <nav class="top-nav" aria-label="Utility">
+          <a class="btn sm" id="topHomeBtn" href="/">Home</a>
+          <a class="btn sm" href="/shop">Shop</a>
+          <a class="btn sm" href="/ops">Ops ↗</a>
+        </nav>
         <select id="themeSelect" class="inp" aria-label="Color theme" style="padding:5px 8px;font-size:12px">
           <option value="auto">Theme: Auto (OS)</option>
           <option value="light">Theme: Light</option>
@@ -6873,7 +6931,7 @@ pre.json-view {
   </aside>
 
   <div class="console-main">
-    <main class="wrap">
+    <main id="main-content" class="wrap" tabindex="-1">
       <div class="page-hdr">
         <div>
           <h1 class="page-title" id="workspaceTitle">Extensions &amp; Vendors</h1>
@@ -6912,9 +6970,9 @@ pre.json-view {
   <!-- TAB 1: EXTENSIONS & VENDORS -->
   <section class="panel active" id="panel-extensions" role="tabpanel">
     <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="search" id="extSearch" class="inp" placeholder="Filter by name, ID, domain, or Protobuf type..." style="min-width:260px">
-        <select id="extDomainFilter" class="inp">
+      <search class="toolbar-left" aria-label="Filter extensions">
+        <input type="search" id="extSearch" class="inp" aria-label="Filter extensions by name, ID, domain, or Protobuf type" enterkeyhint="search" placeholder="Filter by name, ID, domain, or Protobuf type..." style="min-width:260px">
+        <select id="extDomainFilter" class="inp" aria-label="Capability domain filter">
           <option value="">All Capability Domains</option>
           <option value="DOMAIN_ELECTRIC_UTILITY">Electric Utility</option>
           <option value="DOMAIN_GAS_UTILITY">Gas Utility</option>
@@ -6930,14 +6988,14 @@ pre.json-view {
           <option value="DOMAIN_HOUSE_3D">3D Massing &amp; LiDAR</option>
           <option value="DOMAIN_LISTINGS_FEED">Listings Feed</option>
         </select>
-        <select id="extDriverFilter" class="inp">
+        <select id="extDriverFilter" class="inp" aria-label="Extension driver filter">
           <option value="">All Drivers</option>
           <option value="declarative_yaml">Declarative YAML</option>
           <option value="openapi_yaml">OpenAPI 3.x</option>
           <option value="native_adapter">Native</option>
           <option value="custom_only">Custom Installed Only</option>
         </select>
-      </div>
+      </search>
       <div class="toolbar-right">
         <button type="button" class="btn primary" id="openInstallExtBtn">+ Install YAML / OpenAPI Extension</button>
       </div>
@@ -6948,9 +7006,9 @@ pre.json-view {
   <!-- TAB 2: SYSTEM FEATURE MODULES -->
   <section class="panel" id="panel-modules" role="tabpanel">
     <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="search" id="modSearch" class="inp" placeholder="Filter feature modules..." style="min-width:240px">
-        <select id="modCatFilter" class="inp">
+      <search class="toolbar-left" aria-label="Filter feature modules">
+        <input type="search" id="modSearch" class="inp" aria-label="Filter feature modules" enterkeyhint="search" placeholder="Filter feature modules..." style="min-width:240px">
+        <select id="modCatFilter" class="inp" aria-label="Module category filter">
           <option value="">All Categories</option>
           <option value="core">Core</option>
           <option value="valuation">Valuation</option>
@@ -6961,23 +7019,23 @@ pre.json-view {
           <option value="discovery">Discovery</option>
           <option value="notifications">Notifications</option>
         </select>
-      </div>
+      </search>
       <div class="toolbar-right">
         <span style="font-size:12px;color:var(--muted)">Changes persist immediately in SQLite / MySQL <code class="mono">system_modules</code>.</span>
       </div>
     </div>
     <div class="card">
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="System feature modules" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Module</th>
-              <th>Category</th>
-              <th>Description</th>
-              <th>Priority</th>
-              <th>Enabled</th>
-              <th>Updated</th>
-              <th>Actions</th>
+              <th scope="col">Module</th>
+              <th scope="col">Category</th>
+              <th scope="col">Description</th>
+              <th scope="col">Priority</th>
+              <th scope="col">Enabled</th>
+              <th scope="col">Updated</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="modulesTableBody"></tbody>
@@ -7010,29 +7068,29 @@ pre.json-view {
           <h2 class="card-title">Indexed Property Listings (<span id="listingsTotalLbl">0</span>)</h2>
           <p class="card-sub">Inspect or edit price, status, electric/gas/water rates, fiber speeds, and home hardware flags</p>
         </div>
-        <div class="toolbar-right">
-          <input type="search" id="listingSearchInp" class="inp" placeholder="Address, city, or ID...">
-          <input type="text" id="listingZipInp" class="inp mono" placeholder="ZIP (5-digit)" maxlength="5" style="width:115px">
-          <select id="listingStatusSel" class="inp">
+        <search class="toolbar-right" aria-label="Filter indexed property listings">
+          <input type="search" id="listingSearchInp" class="inp" aria-label="Search listings by address, city, or ID" enterkeyhint="search" placeholder="Address, city, or ID...">
+          <input type="text" id="listingZipInp" class="inp mono" aria-label="Filter listings by 5-digit ZIP" inputmode="numeric" autocomplete="postal-code" enterkeyhint="search" placeholder="ZIP (5-digit)" maxlength="5" style="width:115px">
+          <select id="listingStatusSel" class="inp" aria-label="Listing status filter">
             <option value="">All Statuses</option>
             <option value="for_sale">for_sale</option>
             <option value="pending">pending</option>
             <option value="sold">sold</option>
           </select>
           <button type="button" class="btn primary" id="searchListingsBtn">Filter</button>
-        </div>
+        </search>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Indexed property listings" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Property</th>
-              <th>Status</th>
-              <th>Price / Carry</th>
-              <th>Utilities (Elec / Gas)</th>
-              <th>Broadband / Fiber</th>
-              <th>Hardware</th>
-              <th>Actions</th>
+              <th scope="col">Property</th>
+              <th scope="col">Status</th>
+              <th scope="col">Price / Carry</th>
+              <th scope="col">Utilities (Elec / Gas)</th>
+              <th scope="col">Broadband / Fiber</th>
+              <th scope="col">Hardware</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="listingsTableBody"></tbody>
@@ -7054,23 +7112,23 @@ pre.json-view {
           <h2 class="card-title">Cached Property Reports (<span id="reportsTotalLbl">0</span>)</h2>
           <p class="card-sub">Purging a cached report clears L1 + L2 DB cache and disk HTML so the next visit fetches fresh upstream data</p>
         </div>
-        <div class="toolbar-right">
+        <search class="toolbar-right" aria-label="Filter cached property reports">
           <span id="osrmDegradedBadge" class="pill pill-muted" style="font-size:11.5px">OSRM Degraded: 0</span>
           <button type="button" class="btn" id="refreshOsrmReportsBtn">Refresh OSRM</button>
-          <input type="search" id="reportSearchInp" class="inp" placeholder="Search slug, address, or ZIP...">
+          <input type="search" id="reportSearchInp" class="inp" aria-label="Search reports by slug, address, or ZIP" enterkeyhint="search" placeholder="Search slug, address, or ZIP...">
           <button type="button" class="btn primary" id="searchReportsBtn">Filter</button>
-        </div>
+        </search>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Cached property reports" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Address &amp; Slug</th>
-              <th>ZIP</th>
-              <th>Render &amp; Format</th>
-              <th>Stored Size</th>
-              <th>Updated At</th>
-              <th>Actions</th>
+              <th scope="col">Address &amp; Slug</th>
+              <th scope="col">ZIP</th>
+              <th scope="col">Render &amp; Format</th>
+              <th scope="col">Stored Size</th>
+              <th scope="col">Updated At</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="reportsTableBody"></tbody>
@@ -7094,17 +7152,17 @@ pre.json-view {
         </div>
         <button type="button" class="btn sm" id="refreshJobsBtn">Refresh Queue</button>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Report build queue" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Slug / Address</th>
-              <th>Status</th>
-              <th>Step</th>
-              <th>Attempts</th>
-              <th>Last Error</th>
-              <th>Updated</th>
-              <th>Actions</th>
+              <th scope="col">Slug / Address</th>
+              <th scope="col">Status</th>
+              <th scope="col">Step</th>
+              <th scope="col">Attempts</th>
+              <th scope="col">Last Error</th>
+              <th scope="col">Updated</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="jobsTableBody"></tbody>
@@ -7116,12 +7174,12 @@ pre.json-view {
   <!-- TAB 4: USERS & PLANS -->
   <section class="panel" id="panel-users" role="tabpanel">
     <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="search" id="userSearchInp" class="inp" placeholder="Search email, name, or user ID..." style="min-width:240px">
-        <select id="userPlanFilter" class="inp">
+      <search class="toolbar-left" aria-label="Filter users">
+        <input type="search" id="userSearchInp" class="inp" aria-label="Search users by email, name, or user ID" enterkeyhint="search" placeholder="Search email, name, or user ID..." style="min-width:240px">
+        <select id="userPlanFilter" class="inp" aria-label="Plan tier filter">
           <option value="">All Plan Tiers</option>
         </select>
-        <select id="userRoleFilter" class="inp">
+        <select id="userRoleFilter" class="inp" aria-label="User role filter">
           <option value="">All Roles</option>
           <option value="admin">admin</option>
           <option value="editor">editor</option>
@@ -7131,7 +7189,7 @@ pre.json-view {
           <option value="agent">agent</option>
           <option value="investor">investor</option>
         </select>
-        <select id="userStatusFilter" class="inp">
+        <select id="userStatusFilter" class="inp" aria-label="User status filter">
           <option value="">All Statuses</option>
           <option value="active">active</option>
           <option value="suspended">suspended</option>
@@ -7139,7 +7197,7 @@ pre.json-view {
           <option value="invited">invited</option>
         </select>
         <button type="button" class="btn sm" id="refreshUsersBtn">Apply / Refresh</button>
-      </div>
+      </search>
       <div class="toolbar-right">
         <button type="button" class="btn sm" id="exportUsersCsvBtn">Export CSV</button>
         <button type="button" class="btn primary" id="openCreateUserBtn">+ Add User</button>
@@ -7154,18 +7212,18 @@ pre.json-view {
         </div>
         <span class="pill pill-muted mono" id="usersResultCount">0 users</span>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Platform and commercial users" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Display Name &amp; ID</th>
-              <th>Email</th>
-              <th>Role</th>
-              <th>Plan Tier &amp; Quota</th>
-              <th>Subscriptions</th>
-              <th>Status</th>
-              <th>Updated</th>
-              <th>Actions</th>
+              <th scope="col">Display Name &amp; ID</th>
+              <th scope="col">Email</th>
+              <th scope="col">Role</th>
+              <th scope="col">Plan Tier &amp; Quota</th>
+              <th scope="col">Subscriptions</th>
+              <th scope="col">Status</th>
+              <th scope="col">Updated</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="usersTableBody"></tbody>
@@ -7177,23 +7235,23 @@ pre.json-view {
   <!-- TAB 5: ALERT SUBSCRIPTIONS & WATCHED ZIPS -->
   <section class="panel" id="panel-subscriptions" role="tabpanel">
     <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="search" id="subSearchInp" class="inp" placeholder="Search email, requirements, or ID..." style="min-width:230px">
-        <input type="text" id="subEmailFilter" class="inp mono" placeholder="Exact email..." style="width:170px">
-        <input type="text" id="subZipFilter" class="inp mono" placeholder="5-digit US ZIP" maxlength="5" style="width:120px">
-        <select id="subStatusFilter" class="inp">
+      <search class="toolbar-left" aria-label="Filter alert subscriptions">
+        <input type="search" id="subSearchInp" class="inp" aria-label="Search subscriptions by email, requirements, or ID" enterkeyhint="search" placeholder="Search email, requirements, or ID..." style="min-width:230px">
+        <input type="text" id="subEmailFilter" class="inp mono" aria-label="Filter subscriptions by exact email" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Exact email..." style="width:170px">
+        <input type="text" id="subZipFilter" class="inp mono" aria-label="Filter subscriptions by 5-digit US ZIP" inputmode="numeric" autocomplete="postal-code" enterkeyhint="search" placeholder="5-digit US ZIP" maxlength="5" style="width:120px">
+        <select id="subStatusFilter" class="inp" aria-label="Subscription state filter">
           <option value="">All States</option>
           <option value="active">Active</option>
           <option value="paused">Paused</option>
         </select>
-        <select id="subFreqFilter" class="inp">
+        <select id="subFreqFilter" class="inp" aria-label="Subscription frequency filter">
           <option value="">All Frequencies</option>
           <option value="instant">Instant</option>
           <option value="daily">Daily</option>
           <option value="weekly">Weekly</option>
         </select>
         <button type="button" class="btn sm" id="refreshSubsBtn">Apply / Refresh</button>
-      </div>
+      </search>
       <div class="toolbar-right">
         <button type="button" class="btn sm" id="exportSubsCsvBtn">Export CSV</button>
         <button type="button" class="btn primary" id="openCreateSubBtn">+ Create Alert</button>
@@ -7208,16 +7266,16 @@ pre.json-view {
         </div>
         <span class="pill pill-muted mono" id="subsResultCount">0 subscriptions</span>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Email alert subscriptions" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Subscriber</th>
-              <th>Watched ZIPs &amp; Events</th>
-              <th>Requirements &amp; Frequency</th>
-              <th>Matches &amp; Schema</th>
-              <th>Delivery &amp; State</th>
-              <th>Actions</th>
+              <th scope="col">Subscriber</th>
+              <th scope="col">Watched ZIPs &amp; Events</th>
+              <th scope="col">Requirements &amp; Frequency</th>
+              <th scope="col">Matches &amp; Schema</th>
+              <th scope="col">Delivery &amp; State</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="subsTableBody"></tbody>
@@ -7232,16 +7290,16 @@ pre.json-view {
           <p class="card-sub">Postal areas registered for listing synchronization</p>
         </div>
       </div>
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Synced and watched ZIP areas" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>ZIP</th>
-              <th>City / State</th>
-              <th>Active</th>
-              <th>Subscribers</th>
-              <th>Last Synced</th>
-              <th>Actions</th>
+              <th scope="col">ZIP</th>
+              <th scope="col">City / State</th>
+              <th scope="col">Active</th>
+              <th scope="col">Subscribers</th>
+              <th scope="col">Last Synced</th>
+              <th scope="col">Actions</th>
             </tr>
           </thead>
           <tbody id="watchedZipsBody"></tbody>
@@ -7253,24 +7311,24 @@ pre.json-view {
   <!-- TAB 5: AUDIT LOG & TELEMETRY -->
   <section class="panel" id="panel-audit" role="tabpanel">
     <div class="toolbar">
-      <div class="toolbar-left">
-        <input type="search" id="auditFilterInp" class="inp" placeholder="Filter by actor, action, or target..." style="min-width:260px">
+      <search class="toolbar-left" aria-label="Filter audit logs">
+        <input type="search" id="auditFilterInp" class="inp" aria-label="Filter audit log by actor, action, or target" enterkeyhint="search" placeholder="Filter by actor, action, or target..." style="min-width:260px">
         <button type="button" class="btn sm" id="refreshAuditBtn">Refresh Audit Log</button>
-      </div>
+      </search>
       <div class="toolbar-right">
         <a class="btn primary" href="/ops">Open Live Latency &amp; Cache Telemetry (/ops) ↗</a>
       </div>
     </div>
     <div class="card">
-      <div class="tbl-wrap">
+      <div class="tbl-wrap" role="region" aria-label="Admin audit log" tabindex="0">
         <table class="adm-tbl">
           <thead>
             <tr>
-              <th>Timestamp</th>
-              <th>Actor</th>
-              <th>Action</th>
-              <th>Target</th>
-              <th>Details (JSON)</th>
+              <th scope="col">Timestamp</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Action</th>
+              <th scope="col">Target</th>
+              <th scope="col">Details (JSON)</th>
             </tr>
           </thead>
           <tbody id="auditTableBody"></tbody>
@@ -8991,7 +9049,7 @@ geo_rules:
   document.getElementById('userPlanFilter').addEventListener('change', loadUsers);
   document.getElementById('userRoleFilter').addEventListener('change', loadUsers);
   document.getElementById('userStatusFilter').addEventListener('change', loadUsers);
-  document.getElementById('userSearchInp').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadUsers(); });
+  document.getElementById('userSearchInp').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) loadUsers(); });
   document.getElementById('exportUsersCsvBtn').addEventListener('click', () => {
     const qs = buildUsersQueryParams();
     downloadCsv('/api/admin/users/export.csv' + (qs ? '?' + qs : ''), 'users-export.csv');
@@ -9001,9 +9059,9 @@ geo_rules:
   document.getElementById('refreshSubsBtn').addEventListener('click', loadSubscriptions);
   document.getElementById('subStatusFilter').addEventListener('change', loadSubscriptions);
   document.getElementById('subFreqFilter').addEventListener('change', loadSubscriptions);
-  document.getElementById('subSearchInp').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSubscriptions(); });
-  document.getElementById('subEmailFilter').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSubscriptions(); });
-  document.getElementById('subZipFilter').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadSubscriptions(); });
+  document.getElementById('subSearchInp').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) loadSubscriptions(); });
+  document.getElementById('subEmailFilter').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) loadSubscriptions(); });
+  document.getElementById('subZipFilter').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) loadSubscriptions(); });
   document.getElementById('exportSubsCsvBtn').addEventListener('click', () => {
     const qs = buildSubsQueryParams();
     downloadCsv('/api/admin/subscriptions/export.csv' + (qs ? '?' + qs : ''), 'subscriptions-export.csv');
@@ -9234,7 +9292,7 @@ __SETTINGS_SCRIPT__
 })();
 </script>
 </body>
-</html>"#;
+</html>"##;
 
 #[cfg(test)]
 mod tests {

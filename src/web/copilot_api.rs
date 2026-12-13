@@ -11,10 +11,13 @@ use crate::guardrails::{
     validate_slug_param, verify_same_origin, GuardrailError,
 };
 use crate::modules::buyer_copilot::{
-    apply_offer_patch, build_copilot_mailto_request, build_offer_evaluation,
-    build_property_status_card, build_public_record_equivalents, compute_copilot_comps,
-    compute_copilot_followup, init_offer_draft, normalize_copilot_role, OfferDraft,
-    COPILOT_STANDING_DISCLAIMER,
+    apply_offer_patch, apply_renter_negotiation_patch, build_copilot_mailto_request,
+    build_offer_evaluation, build_property_status_card, build_public_record_equivalents,
+    build_renter_action_menu, build_renter_lease_and_habitability_reader,
+    build_renter_tour_and_negotiation_pack, compute_copilot_comps, compute_copilot_followup,
+    compute_renter_fair_rent_check, init_offer_draft, init_renter_negotiation_draft,
+    normalize_copilot_role, OfferDraft, RenterNegotiationDraft, COPILOT_STANDING_DISCLAIMER,
+    RENTER_NEGOTIATION_DISCLAIMER,
 };
 use crate::property::{build_facts_and_mls_with_given, geocode_address};
 use crate::shared::{now_iso, slugify, EnvConfig};
@@ -27,7 +30,7 @@ use crate::web::server::{
 };
 use axum::{
     body::Bytes,
-    extract::{rejection::BytesRejection, Query, State},
+    extract::{rejection::BytesRejection, Query, RawQuery, State},
     http::{Extensions, HeaderMap, StatusCode},
     response::Response,
 };
@@ -52,6 +55,38 @@ pub struct SlugQuery {
     pub slug: Option<String>,
     #[serde(rename = "recipientView", alias = "requireAuth", default)]
     pub recipient_view: Option<bool>,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+fn format_renter_tour_pack_for_api(pack: &Value) -> Value {
+    let items = pack
+        .pointer("/tourChecklist/items")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let script_body = pack
+        .pointer("/negotiation/draftMessage/body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let script_subject = pack
+        .pointer("/negotiation/draftMessage/subject")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    json!({
+        "function": "renter_tour_negotiation",
+        "role": "renter",
+        "slug": pack.get("slug").cloned().unwrap_or(Value::Null),
+        "matchedAddress": pack.get("matchedAddress").cloned().unwrap_or(Value::Null),
+        "tourChecklist": items,
+        "tourChecklistMeta": pack.get("tourChecklist").cloned().unwrap_or(Value::Null),
+        "negotiation": pack.get("negotiation").cloned().unwrap_or(Value::Null),
+        "negotiationSubject": script_subject,
+        "negotiationScript": script_body,
+        "disclaimer": RENTER_NEGOTIATION_DISCLAIMER,
+        "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
+    })
 }
 
 async fn resolve_disclosure_owner_key(
@@ -365,6 +400,18 @@ pub async fn handle_copilot_lookup_post(
         .await
         .ok()
         .flatten();
+    let saved_lease = state
+        .db
+        .get_client_doc_review("lease", &basis.slug, &cid)
+        .await
+        .ok()
+        .flatten();
+    let saved_renter_negotiation = state
+        .db
+        .get_client_doc_review("copilot_renter_negotiation", &basis.slug, &cid)
+        .await
+        .ok()
+        .flatten();
 
     let public_equiv = build_public_record_equivalents(
         &basis.slug,
@@ -377,25 +424,33 @@ pub async fn handle_copilot_lookup_post(
         .load_shared_disclosures_for_viewer(&state, &headers, &basis.slug, false)
         .await?;
 
-    Ok(json_response(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "sharingEnabled": state.hooks.sharing_enabled(),
-            "activeRole": active_role,
-            "needsRoleSelection": needs_role_selection,
-            "property": status_card,
-            "hasFullReport": basis.full_report.is_some(),
-            "publicRecordEquivalents": public_equiv,
-            "authorizedDisclosures": authorized_disclosures,
-            "fileRetentionPolicy": build_file_retention_policy(),
-            "savedState": {
-                "comps": saved_comps,
-                "disclosures": saved_disclosures,
-                "offer": saved_offer,
-            }
-        }),
-    ))
+    let mut payload = json!({
+        "ok": true,
+        "sharingEnabled": state.hooks.sharing_enabled(),
+        "activeRole": active_role,
+        "needsRoleSelection": needs_role_selection,
+        "property": status_card,
+        "hasFullReport": basis.full_report.is_some(),
+        "publicRecordEquivalents": public_equiv,
+        "authorizedDisclosures": authorized_disclosures,
+        "fileRetentionPolicy": build_file_retention_policy(),
+        "savedState": {
+            "comps": saved_comps,
+            "disclosures": saved_disclosures,
+            "offer": saved_offer,
+            "leaseReview": saved_lease,
+            "renterNegotiation": saved_renter_negotiation,
+        }
+    });
+    if active_role == "renter" {
+        if let Some(obj) = payload.as_object_mut() {
+            let menu = build_renter_action_menu();
+            obj.insert("renterActionMenu".to_string(), menu.clone());
+            obj.insert("actionMenu".to_string(), menu);
+        }
+    }
+
+    Ok(json_response(StatusCode::OK, payload))
 }
 
 async fn lookup_live_address_basis(
@@ -501,12 +556,69 @@ pub async fn handle_copilot_comps_post(
 ) -> ApiResult {
     verify_same_origin(&headers, req_host_str(&headers), &state.env).map_err(map_guardrail)?;
     let body = parse_json_body(raw_body, 6, 64)?;
-    enforce_allowed_body_keys(&body, &["slug", "mode", "followUp", "compSetId"])
-        .map_err(map_guardrail)?;
+    enforce_allowed_body_keys(
+        &body,
+        &[
+            "slug",
+            "mode",
+            "followUp",
+            "compSetId",
+            "role",
+            "askingRent",
+            "asking_rent",
+        ],
+    )
+    .map_err(map_guardrail)?;
 
     let slug = validate_slug_param(body.get("slug").and_then(|v| v.as_str()).unwrap_or(""))
         .map_err(map_guardrail)?;
     let basis = resolve_property_basis_by_slug(&state, &slug).await?;
+    let active_role = normalize_copilot_role(body.get("role").and_then(Value::as_str));
+
+    if active_role == "renter" {
+        let asking_rent_override = body
+            .get("askingRent")
+            .or_else(|| body.get("asking_rent"))
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_i64().map(|i| i as f64))
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            })
+            .filter(|&n| n.is_finite() && n > 0.0 && n <= 250_000.0);
+        let fair_rent = compute_renter_fair_rent_check(
+            &basis.slug,
+            &basis.geo,
+            &basis.facts,
+            basis.full_report.as_ref(),
+            asking_rent_override,
+        );
+        let cid = client_key_or_fallback(&headers, &state, &extensions);
+        let _ = state
+            .db
+            .put_client_doc_review(
+                "copilot_renter_fair_rent",
+                &basis.slug,
+                &cid,
+                &fair_rent,
+                DEFAULT_SESSION_TTL_SECS,
+            )
+            .await;
+        return Ok(json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "slug": basis.slug,
+                "role": "renter",
+                "compSet": {
+                    "compSetId": format!("renter-{}", basis.slug),
+                    "role": "renter",
+                    "comps": fair_rent.get("comps").cloned().unwrap_or_else(|| json!([])),
+                },
+                "renterFairRent": fair_rent,
+                "fairRentCheck": fair_rent,
+            }),
+        ));
+    }
 
     let lat = basis.geo.get("lat").and_then(|v| v.as_f64());
     let lon = basis.geo.get("lon").and_then(|v| v.as_f64());
@@ -714,25 +826,60 @@ pub async fn handle_copilot_disclosures_get(
     let public_equiv =
         build_public_record_equivalents(&eff_slug, &geo, &facts, full_report.as_ref());
     let mailto_req = attach_smtp_disabled(build_copilot_mailto_request(&geo, &facts), &state);
+    let active_role = normalize_copilot_role(q.role.as_deref());
 
-    json_response(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "slug": eff_slug,
-            "sharingEnabled": sharing_enabled,
-            "oneTimeCompleted": one_time_completed,
-            "data": private_user_analysis,
-            "privateUserAnalysis": private_user_analysis,
-            "sharedWithMeAnalysis": shared_with_me_analysis,
-            "sharedDealTeamAnalysis": shared_with_me_analysis,
-            "authorizedDisclosures": authorized_disclosures,
-            "publicRecordEquivalents": public_equiv,
-            "fileRetentionPolicy": policy,
-            "mailtoRequest": mailto_req,
-            "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
-        }),
-    )
+    let mut payload = json!({
+        "ok": true,
+        "slug": eff_slug,
+        "sharingEnabled": sharing_enabled,
+        "oneTimeCompleted": one_time_completed,
+        "data": private_user_analysis,
+        "privateUserAnalysis": private_user_analysis,
+        "sharedWithMeAnalysis": shared_with_me_analysis,
+        "sharedDealTeamAnalysis": shared_with_me_analysis,
+        "authorizedDisclosures": authorized_disclosures,
+        "publicRecordEquivalents": public_equiv,
+        "fileRetentionPolicy": policy,
+        "mailtoRequest": mailto_req,
+        "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
+    });
+
+    if active_role == "renter" {
+        let cid = client_key_or_fallback(&headers, &state, &extensions);
+        let saved_lease = match state
+            .db
+            .get_client_doc_review("lease", &eff_slug, &owner_key)
+            .await
+            .ok()
+            .flatten()
+        {
+            Some(v) => Some(v),
+            None => state
+                .db
+                .get_client_doc_review("lease", &eff_slug, &cid)
+                .await
+                .ok()
+                .flatten(),
+        };
+        let lease_reader = build_renter_lease_and_habitability_reader(
+            &eff_slug,
+            &geo,
+            &facts,
+            full_report.as_ref(),
+            saved_lease.as_ref(),
+        );
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("role".to_string(), json!("renter"));
+            obj.insert("renterLeaseReader".to_string(), lease_reader.clone());
+            obj.insert("leaseHabitabilityReader".to_string(), lease_reader);
+            obj.insert(
+                "savedLeaseReview".to_string(),
+                saved_lease.unwrap_or(Value::Null),
+            );
+        }
+    }
+
+    json_response(StatusCode::OK, payload)
 }
 
 /// `POST /api/copilot/disclosures`
@@ -744,6 +891,7 @@ pub async fn handle_copilot_disclosures_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    raw_query: RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
     verify_same_origin(&headers, req_host_str(&headers), &state.env).map_err(map_guardrail)?;
@@ -756,6 +904,18 @@ pub async fn handle_copilot_disclosures_post(
     let slug = validate_slug_param(body.get("slug").and_then(|v| v.as_str()).unwrap_or(""))
         .map_err(map_guardrail)?;
     let basis = resolve_property_basis_by_slug(&state, &slug).await?;
+
+    // Gate paid disclosure packet review via commercial paywall hook BEFORE unpacking archives or running LLM.
+    state
+        .hooks
+        .authorize_paid_action(
+            &state,
+            &headers,
+            raw_query.0.as_deref().unwrap_or(""),
+            Some(&basis.slug),
+            "packet_review",
+        )
+        .await?;
 
     // Enforce strict one-time per-user analysis BEFORE keeping or decoding files.
     if let Ok(Some(existing)) = state
@@ -778,11 +938,20 @@ pub async fn handle_copilot_disclosures_post(
     // Discard raw JSON request payload containing base64 bytes immediately.
     drop(body);
 
-    // Pre-validate and unpack `.zip` archives with strict zip-bomb, traversal, and nested-archive guards
-    // BEFORE consuming AI rate-limit budget.
-    let expanded_docs =
-        expand_uploaded_documents_with_zip(&raw_docs, MAX_PACKET_DOCUMENTS).map_err(map_guardrail)?;
-    drop(raw_docs);
+    // Pre-validate and unpack `.zip` archives on blocking pool with strict zip-bomb, traversal,
+    // and nested-archive guards BEFORE consuming AI rate-limit budget.
+    let expanded_docs = tokio::task::spawn_blocking(move || {
+        expand_uploaded_documents_with_zip(&raw_docs, MAX_PACKET_DOCUMENTS)
+    })
+    .await
+    .map_err(|_| {
+        map_guardrail(GuardrailError::new(
+            "INTERNAL_ERROR",
+            "Archive extraction worker failed.",
+            500,
+        ))
+    })?
+    .map_err(map_guardrail)?;
 
     let report_ctx = basis.full_report.as_ref().cloned().unwrap_or_else(|| {
         json!({
@@ -960,6 +1129,48 @@ pub async fn handle_copilot_offer_get(
     let slug = validate_slug_param(q.slug.as_deref().unwrap_or("")).map_err(map_guardrail)?;
     let basis = resolve_property_basis_by_slug(&state, &slug).await?;
     let cid = client_key_or_fallback(&headers, &state, &extensions);
+
+    if normalize_copilot_role(q.role.as_deref()) == "renter" {
+        let renter_draft: RenterNegotiationDraft = state
+            .db
+            .get_client_doc_review("copilot_renter_negotiation", &basis.slug, &cid)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                v.pointer("/negotiation/draft")
+                    .or_else(|| v.get("draft"))
+                    .cloned()
+                    .or(Some(v))
+            })
+            .and_then(|v| serde_json::from_value::<RenterNegotiationDraft>(v).ok())
+            .unwrap_or_else(|| {
+                init_renter_negotiation_draft(
+                    &basis.slug,
+                    &basis.geo,
+                    &basis.facts,
+                    basis.full_report.as_ref(),
+                )
+            });
+        let pack = build_renter_tour_and_negotiation_pack(
+            &renter_draft,
+            &basis.geo,
+            &basis.facts,
+            basis.full_report.as_ref(),
+        );
+        let ui_pack = format_renter_tour_pack_for_api(&pack);
+        return Ok(json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "slug": basis.slug,
+                "role": "renter",
+                "renterTourAndNegotiation": ui_pack,
+                "renterPack": pack,
+            }),
+        ));
+    }
+
     let disc_owner_key = resolve_disclosure_owner_key(&state, &headers, &extensions, false).await?;
 
     let draft: OfferDraft = state
@@ -994,6 +1205,7 @@ pub async fn handle_copilot_offer_get(
 
 const ALLOWED_OFFER_KEYS: &[&str] = &[
     "slug",
+    "role",
     "step",
     "currentStep",
     "reset",
@@ -1033,11 +1245,26 @@ const ALLOWED_OFFER_KEYS: &[&str] = &[
     "sellerCreditUsd",
     "includedItems",
     "otherTerms",
+    // Renter Function 3 (Tour Checklist & Rent-Negotiation / Concession Script) fields:
+    "askingRentMonthly",
+    "proposedRentMonthly",
+    "leaseTermMonths",
+    "targetMoveInDate",
+    "requestFreeMonths",
+    "requestWaivePetFee",
+    "requestWaiveParkingFee",
+    "requestWaiveAdminFee",
+    "requestIncludedUtilities",
+    "customRequests",
+    "applicantStrengths",
+    "tone",
 ];
 
 /// `POST /api/copilot/offer`
 /// Function 3: Updates any of the 6 Offer Builder input groups (or inline running-summary edits)
 /// and returns the live editable summary + final non-binding Offer Review Summary.
+/// When `role: "renter"`, updates the editable Renter Negotiation Draft and returns the
+/// property-grounded Tour Checklist & Rent-Negotiation / Concession Script.
 pub async fn handle_copilot_offer_post(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1052,9 +1279,70 @@ pub async fn handle_copilot_offer_post(
         .map_err(map_guardrail)?;
     let basis = resolve_property_basis_by_slug(&state, &slug).await?;
     let cid = client_key_or_fallback(&headers, &state, &extensions);
-    let disc_owner_key = resolve_disclosure_owner_key(&state, &headers, &extensions, false).await?;
-
     let reset = body.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    if normalize_copilot_role(body.get("role").and_then(Value::as_str)) == "renter" {
+        let mut renter_draft: RenterNegotiationDraft = if reset {
+            init_renter_negotiation_draft(
+                &basis.slug,
+                &basis.geo,
+                &basis.facts,
+                basis.full_report.as_ref(),
+            )
+        } else {
+            state
+                .db
+                .get_client_doc_review("copilot_renter_negotiation", &basis.slug, &cid)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| {
+                    v.pointer("/negotiation/draft")
+                        .or_else(|| v.get("draft"))
+                        .cloned()
+                        .or(Some(v))
+                })
+                .and_then(|v| serde_json::from_value::<RenterNegotiationDraft>(v).ok())
+                .unwrap_or_else(|| {
+                    init_renter_negotiation_draft(
+                        &basis.slug,
+                        &basis.geo,
+                        &basis.facts,
+                        basis.full_report.as_ref(),
+                    )
+                })
+        };
+        apply_renter_negotiation_patch(&mut renter_draft, &body);
+        let pack = build_renter_tour_and_negotiation_pack(
+            &renter_draft,
+            &basis.geo,
+            &basis.facts,
+            basis.full_report.as_ref(),
+        );
+        let _ = state
+            .db
+            .put_client_doc_review(
+                "copilot_renter_negotiation",
+                &basis.slug,
+                &cid,
+                &pack,
+                DEFAULT_SESSION_TTL_SECS,
+            )
+            .await;
+        let ui_pack = format_renter_tour_pack_for_api(&pack);
+        return Ok(json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "slug": basis.slug,
+                "role": "renter",
+                "renterTourAndNegotiation": ui_pack,
+                "renterPack": pack,
+            }),
+        ));
+    }
+
+    let disc_owner_key = resolve_disclosure_owner_key(&state, &headers, &extensions, false).await?;
     let mut draft: OfferDraft = if reset {
         init_offer_draft(&basis.slug, &basis.geo, &basis.facts)
     } else {

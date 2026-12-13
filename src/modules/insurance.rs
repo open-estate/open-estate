@@ -80,7 +80,8 @@ struct RoofPermitContext {
     effective_age_years: Option<i32>,
     has_reroof_permit: bool,
     latest_reroof_year: Option<i32>,
-    material_class: &'static str,
+    material_raw: Option<String>,
+    material_class: Option<&'static str>,
     has_seismic_retrofit: bool,
     verification_status: &'static str,
     effective_year_source: &'static str,
@@ -142,16 +143,19 @@ pub(crate) fn resolve_roof_lifecycle(
     facts: &Value,
     condition: Option<&Value>,
     yb_opt: Option<i32>,
-    material_class: &str,
+    _material_class: Option<&str>,
     now_year: i32,
 ) -> RoofLifecycleSnapshot {
     let min_reroof_yr = yb_opt.unwrap_or(1940);
-    let mut latest_reroof_year: Option<i32> = facts
+    // Keep explicit `facts.roofYear` separate from verified finaled reroof permits so an
+    // explicit non-permit record never falsely claims `has_reroof_permit = true`.
+    let explicit_roof_year: Option<i32> = facts
         .get("roofYear")
         .and_then(|v| v.as_i64())
         .map(|y| y as i32)
         .filter(|&y| y >= min_reroof_yr && y <= now_year);
-    let mut has_reroof_permit = latest_reroof_year.is_some();
+    let mut latest_reroof_year: Option<i32> = None;
+    let mut has_reroof_permit = false;
     let mut stage2_new_const_year: Option<i32> = None;
 
     if let Some(cond) = condition.map(unwrap_data) {
@@ -236,7 +240,7 @@ pub(crate) fn resolve_roof_lifecycle(
                 .or_else(|| rep_obj.and_then(|r| r.get("newConstructionPermitYear")))
                 .and_then(|v| v.as_i64())
                 .map(|y| y as i32)
-                .filter(|&y| y >= 1940 && y <= now_year);
+                .filter(|&y| y >= 1940 && y <= now_year && (now_year - y) <= 15);
         }
     }
 
@@ -300,6 +304,9 @@ pub(crate) fn resolve_roof_lifecycle(
         .map(|a| a as i32)
         .filter(|&a| (0..=90).contains(&a));
 
+    // Strict provenance: ONLY emit roof age when backed by an explicit roof age/year record,
+    // a verified finaled subject reroof permit, or a recent concrete new-construction permit
+    // (<=15 yrs). Never infer roof age from `yearBuilt` or fabricate synthetic ages (e.g. 21/26).
     let (
         effective_age_years,
         verification_status,
@@ -311,7 +318,7 @@ pub(crate) fn resolve_roof_lifecycle(
             if has_reroof_permit {
                 "verified_reroof"
             } else {
-                "unverified"
+                "explicit_record"
             },
             "explicit_roof_age",
             false,
@@ -323,6 +330,13 @@ pub(crate) fn resolve_roof_lifecycle(
             "verified_reroof_permit",
             false,
         )
+    } else if let Some(ry) = explicit_roof_year {
+        (
+            Some((now_year - ry).max(0)),
+            "explicit_record",
+            "explicit_roof_year",
+            false,
+        )
     } else if let Some(ncy) = stage2_new_const_year {
         (
             Some((now_year - ncy).max(0)),
@@ -331,37 +345,7 @@ pub(crate) fn resolve_roof_lifecycle(
             false,
         )
     } else {
-        let est = yb_opt.map(|yb| {
-            let struct_age = (now_year - yb).max(0);
-            let cycle = match material_class {
-                "tile_or_slate" | "metal" => 42,
-                "wood_shake" => 22,
-                "flat_membrane" => 18,
-                _ => 25,
-            };
-            if struct_age <= cycle + 4 {
-                struct_age
-            } else {
-                match material_class {
-                    "tile_or_slate" | "metal" => 26,
-                    _ => 21,
-                }
-            }
-        });
-        (
-            est,
-            if has_reroof_permit {
-                "verified_reroof"
-            } else {
-                "unverified"
-            },
-            if est.is_some() {
-                "year_built_unverified"
-            } else {
-                "unknown"
-            },
-            est.is_some(),
-        )
+        (None, "unknown", "unknown", false)
     };
 
     RoofLifecycleSnapshot {
@@ -386,27 +370,41 @@ fn inspect_roof_and_seismic_context(
         .map(|y| y as i32)
         .filter(|&y| y >= 1750 && y <= now_year);
 
-    let roof_raw = facts
+    let material_raw = facts
         .get("roof")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let roof_raw = material_raw
+        .as_deref()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let material_class = if roof_raw.contains("wood") || roof_raw.contains("shake") {
-        "wood_shake"
+    let material_class: Option<&'static str> = if roof_raw.is_empty() {
+        None
+    } else if roof_raw.contains("wood") || roof_raw.contains("shake") {
+        Some("wood_shake")
     } else if roof_raw.contains("tile") || roof_raw.contains("clay") || roof_raw.contains("slate") {
-        "tile_or_slate"
+        Some("tile_or_slate")
     } else if roof_raw.contains("metal") || roof_raw.contains("standing seam") {
-        "metal"
+        Some("metal")
     } else if roof_raw.contains("class 4") || roof_raw.contains("impact") {
-        "impact_class4"
+        Some("impact_class4")
     } else if roof_raw.contains("flat")
         || roof_raw.contains("tar")
         || roof_raw.contains("foam")
         || roof_raw.contains("tpo")
+        || roof_raw.contains("membrane")
+        || roof_raw.contains("bitumen")
     {
-        "flat_membrane"
+        Some("flat_membrane")
+    } else if roof_raw.contains("comp")
+        || roof_raw.contains("shingle")
+        || roof_raw.contains("asphalt")
+    {
+        Some("composition_shingle")
     } else {
-        "composition_shingle"
+        None
     };
 
     let lifecycle = resolve_roof_lifecycle(facts, condition, yb_opt, material_class, now_year);
@@ -470,6 +468,7 @@ fn inspect_roof_and_seismic_context(
         effective_age_years: lifecycle.effective_age_years,
         has_reroof_permit: lifecycle.has_reroof_permit,
         latest_reroof_year: lifecycle.latest_reroof_year,
+        material_raw,
         material_class,
         has_seismic_retrofit,
         verification_status: lifecycle.verification_status,
@@ -980,8 +979,27 @@ pub fn run_insurance_with_signals(
     } else {
         ((garage_spaces as f64) * 19_000.0 * regional_index_ratio.min(1.75)).round() as i64
     };
+    let is_attached_or_townhome = is_condo
+        || pt_lc.contains("town")
+        || pt_lc.contains("apart")
+        || pt_lc.contains("rowhouse")
+        || pt_lc.contains("attached");
+    let confirmed_adu = f
+        .pointer("/countyRecords/buildingRecord/aduPermitted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || f.pointer("/countyRecords/buildingRecord/aduCount")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            > 0
+        || f.pointer("/countyRecords/buildingRecord/aduSqft")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            > 80.0
+        || f.get("hasAdu").and_then(|v| v.as_bool()).unwrap_or(false)
+        || pt_lc.contains("adu");
     let adu_or_aux_usd = match gross_sqft {
-        Some(gs) if !is_condo && gs > sqft + 120.0 => {
+        Some(gs) if !is_condo && (!is_attached_or_townhome || confirmed_adu) && gs > sqft + 120.0 => {
             (((gs - sqft) * base_cost_per_sqft * 0.72).round() as i64).max(0)
         }
         _ => 0,
@@ -1129,7 +1147,7 @@ pub fn run_insurance_with_signals(
             || nri_wfir >= 65.0
             || near_fhsz_m.map(|d| d <= 650.0).unwrap_or(false));
 
-    if roof_ctx.material_class == "wood_shake" {
+    if roof_ctx.material_class == Some("wood_shake") {
         vulnerability_flags.push(json!({
             "id": "wood_shake_roof",
             "severity": "high",
@@ -1201,31 +1219,37 @@ pub fn run_insurance_with_signals(
         || nri_hrcn >= 82.0;
     let is_moderate_hurricane = !is_coastal_wind_county && nri_hrcn >= 58.0;
 
-    let roof_age_cutoff = match roof_ctx.material_class {
-        "tile_or_slate" | "metal" => 25,
-        "flat_membrane" | "wood_shake" => 15,
-        _ => {
-            if is_coastal_wind_county {
-                15
-            } else {
-                20
-            }
+    let roof_age_cutoff: Option<i32> = match roof_ctx.material_class {
+        Some("tile_or_slate") | Some("metal") => Some(25),
+        Some("flat_membrane") | Some("wood_shake") => Some(15),
+        Some("composition_shingle") | Some("impact_class4") => {
+            Some(if is_coastal_wind_county { 15 } else { 20 })
         }
+        None => None,
+        Some(_) => None,
     };
-    let roof_over_cutoff = roof_ctx
-        .effective_age_years
-        .map(|age| age > roof_age_cutoff)
-        .unwrap_or(false);
+    let effective_cutoff_for_eval = roof_age_cutoff.unwrap_or(if is_coastal_wind_county {
+        15
+    } else {
+        20
+    });
+    let roof_over_cutoff_opt: Option<bool> = if roof_ctx.material_class == Some("wood_shake") {
+        Some(true)
+    } else {
+        roof_ctx
+            .effective_age_years
+            .map(|age| age > effective_cutoff_for_eval)
+    };
+    let roof_over_cutoff = roof_over_cutoff_opt == Some(true);
     let roof_severe_unpermitted = roof_ctx
         .effective_age_years
         .map(|age| age >= 20)
         .unwrap_or(false)
-        && !roof_ctx.has_reroof_permit
-        && yb_opt.map(|yb| yb <= now_year - 20).unwrap_or(false);
+        && !roof_ctx.has_reroof_permit;
     let roof_age_label = roof_ctx
         .effective_age_years
-        .map(|age| format!("~{age} yrs"))
-        .unwrap_or_else(|| "age unverified".to_string());
+        .map(|age| format!("{age} yrs"))
+        .unwrap_or_else(|| "Unknown".to_string());
 
     let wind_pool_name = match st.as_str() {
         "FL" => "Florida Citizens Property Insurance / Surplus Wind",
@@ -1266,11 +1290,18 @@ pub fn run_insurance_with_signals(
             "id": "coastal_wind_pool_risk",
             "severity": "high",
             "title": format!("{wind_pool_name} Exposure"),
-            "detail": format!(
-                "Located in a hurricane / wind-borne debris zone{} with estimated roof {roof_age_label} ({}). Expect 2%–5% named-storm deductible and mandatory 4-Point + Wind Mitigation inspection.",
-                if !county_name.is_empty() { format!(" ({county_name})") } else { String::new() },
-                if roof_ctx.has_reroof_permit { "permitted" } else { "no reroof permit verified" }
-            )
+            "detail": if let Some(age) = roof_ctx.effective_age_years {
+                format!(
+                    "Located in a hurricane / wind-borne debris zone{} with verified roof age {age} yrs ({}). Expect 2%–5% named-storm deductible and mandatory 4-Point + Wind Mitigation inspection.",
+                    if !county_name.is_empty() { format!(" ({county_name})") } else { String::new() },
+                    if roof_ctx.has_reroof_permit { "permitted reroof" } else { "explicit record" }
+                )
+            } else {
+                format!(
+                    "Located in a hurricane / wind-borne debris zone{} (roof age & reroof history: Unknown — no verified reroof permit on file). Expect 2%–5% named-storm deductible and mandatory 4-Point + Wind Mitigation inspection.",
+                    if !county_name.is_empty() { format!(" ({county_name})") } else { String::new() }
+                )
+            }
         }));
     } else if is_coastal_wind_county || is_moderate_hurricane {
         surcharged_triggers.push(format!(
@@ -1286,11 +1317,11 @@ pub fn run_insurance_with_signals(
     if roof_over_cutoff || roof_severe_unpermitted {
         if !is_coastal_wind_county {
             surcharged_triggers.push(format!(
-                "Estimated roof {roof_age_label} ({}) triggers carrier roof inspection or Actual Cash Value (ACV) roof schedule",
+                "Roof age {roof_age_label} ({}) triggers carrier roof inspection or Actual Cash Value (ACV) roof schedule",
                 if roof_ctx.has_reroof_permit {
-                    "aging roof"
+                    "aging permitted roof"
                 } else {
-                    "no reroof permit found"
+                    "recorded roof age"
                 }
             ));
         }
@@ -1300,8 +1331,11 @@ pub fn run_insurance_with_signals(
             "title": format!("Roof Age Underwriting Risk ({roof_age_label})"),
             "detail": format!(
                 "Admitted carriers increasingly decline or apply ACV depreciation to {} roofs older than {} years when no recent reroof permit is on file.",
-                roof_ctx.material_class.replace('_', " "),
-                roof_age_cutoff
+                roof_ctx
+                    .material_class
+                    .map(|m| m.replace('_', " "))
+                    .unwrap_or_else(|| "residential".to_string()),
+                effective_cutoff_for_eval
             )
         }));
     }
@@ -1317,10 +1351,13 @@ pub fn run_insurance_with_signals(
             && convective_max >= 68.0);
 
     if severe_convective || in_hail_belt {
+        let nri_part = if convective_max > 0.0 {
+            format!("; FEMA NRI max {:.0}th pct", convective_max)
+        } else {
+            String::new()
+        };
         surcharged_triggers.push(format!(
-            "Convective hail/tornado/wind loading ({} belt; FEMA NRI max {:.0}th pct) — 1%–2% wind/hail deductible typical",
-            st,
-            if convective_max > 0.0 { convective_max } else { 72.0 }
+            "Convective hail/tornado/wind loading ({st} belt{nri_part}) — 1%–2% wind/hail deductible typical"
         ));
         vulnerability_flags.push(json!({
             "id": "convective_hail_belt",
@@ -1475,7 +1512,7 @@ pub fn run_insurance_with_signals(
             // Unprotected ISO PPC 10 rural fire pool / specialty surplus dwelling fire
             0.0042
         };
-        let shake_mult = if roof_ctx.material_class == "wood_shake" {
+        let shake_mult = if roof_ctx.material_class == Some("wood_shake") {
             1.30
         } else {
             1.0
@@ -1521,7 +1558,9 @@ pub fn run_insurance_with_signals(
             1.48
         } else if roof_over_cutoff {
             1.28
-        } else if roof_ctx.material_class == "impact_class4" || roof_ctx.material_class == "metal" {
+        } else if roof_ctx.material_class == Some("impact_class4")
+            || roof_ctx.material_class == Some("metal")
+        {
             0.86
         } else {
             1.08
@@ -1570,9 +1609,9 @@ pub fn run_insurance_with_signals(
         } else if in_hail_belt {
             rate *= 1.16;
         }
-        if roof_ctx.material_class == "wood_shake" {
+        if roof_ctx.material_class == Some("wood_shake") {
             rate *= 1.35;
-        } else if roof_ctx.material_class == "impact_class4" && in_hail_belt {
+        } else if roof_ctx.material_class == Some("impact_class4") && in_hail_belt {
             rate *= 0.86;
         }
         if roof_over_cutoff {
@@ -1700,8 +1739,10 @@ pub fn run_insurance_with_signals(
         1.22
     } else if fnd_lc.contains("crawl") || fnd_lc.contains("raised") || fnd_lc.contains("pier") {
         0.90 // Higher first-floor elevation above grade reduces Risk Rating 2.0 water-intrusion frequency
-    } else {
+    } else if fnd_lc.contains("slab") {
         1.04 // Slab-on-grade
+    } else {
+        1.00 // Foundation unknown — neutral multiplier
     };
 
     // NFIP caps residential building coverage at $250,000; private excess flood covers rebuild gap above $250k
@@ -1758,11 +1799,12 @@ pub fn run_insurance_with_signals(
                 true,
                 if is_shaded_x {
                     "Zone X (Shaded / 0.2% 500-Yr Floodplain) — Recommended NFIP RR2.0 / Private Flood".into()
-                } else {
+                } else if let Some(d) = near_sfha_m {
                     format!(
-                        "Near SFHA Boundary ({:.0} m) — Recommended Risk Rating 2.0 Proximity Band",
-                        near_sfha_m.unwrap_or(100.0)
+                        "Near SFHA Boundary ({d:.0} m) — Recommended Risk Rating 2.0 Proximity Band"
                     )
+                } else {
+                    "Levee-Protected Area — Recommended NFIP Risk Rating 2.0 / Private Flood".into()
                 },
             )
         } else if near_sfha_m.map(|d| d <= 500.0).unwrap_or(false)
@@ -1824,10 +1866,14 @@ pub fn run_insurance_with_signals(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let is_raised_or_unknown_fnd = !fnd_lc.contains("slab")
-        || fnd_lc.contains("crawl")
-        || fnd_lc.contains("raised")
-        || fnd_lc.contains("pier");
+    let is_raised_fnd = !fnd_lc.is_empty()
+        && !fnd_lc.contains("slab")
+        && (fnd_lc.contains("crawl")
+            || fnd_lc.contains("raised")
+            || fnd_lc.contains("pier")
+            || fnd_lc.contains("post")
+            || fnd_lc.contains("perimeter")
+            || fnd_lc.contains("wood"));
     let high_seismic_zone = pga_opt.map(|p| p >= 0.30).unwrap_or(false)
         || ss_opt.map(|s| s >= 0.75).unwrap_or(false)
         || matches!(sdc, "D" | "D0" | "D1" | "D2" | "E" | "F")
@@ -1836,7 +1882,7 @@ pub fn run_insurance_with_signals(
         || in_liq;
 
     let pre1980_cripple_wall = yb_opt.map(|yb| yb < 1980).unwrap_or(false)
-        && is_raised_or_unknown_fnd
+        && is_raised_fnd
         && high_seismic_zone
         && !roof_ctx.has_seismic_retrofit;
     let soft_story_potential = yb_opt.map(|yb| yb < 1985).unwrap_or(false)
@@ -1978,7 +2024,7 @@ pub fn run_insurance_with_signals(
     if roof_over_cutoff {
         score -= if is_coastal_wind_county { 18.0 } else { 11.0 };
     }
-    if roof_ctx.material_class == "wood_shake" {
+    if roof_ctx.material_class == Some("wood_shake") {
         score -= 18.0;
     }
     if is_coastal_v_zone {
@@ -2138,14 +2184,18 @@ pub fn run_insurance_with_signals(
             } else {
                 "Preserves full Replacement Cost Value (RCV) roof settlement vs. depreciated ACV"
             },
-            "detail": format!(
-                "Estimated roof is {roof_age_label} ({}). Request reroof permit final card and a licensed roofer 3–5 yr leak-free / 4-Point certification.",
-                if let Some(ry) = roof_ctx.latest_reroof_year {
-                    format!("latest reroof permit {ry}")
-                } else {
-                    "no reroof permit verified in public records".into()
-                }
-            )
+            "detail": if let Some(age) = roof_ctx.effective_age_years {
+                format!(
+                    "Recorded roof age is {age} yrs ({}). Request reroof permit final card and a licensed roofer 3–5 yr leak-free / 4-Point certification.",
+                    if let Some(ry) = roof_ctx.latest_reroof_year {
+                        format!("verified reroof permit {ry}")
+                    } else {
+                        roof_ctx.effective_year_source.replace('_', " ")
+                    }
+                )
+            } else {
+                "Roof age and reroof history: Unknown (no verified reroof permit in public records). Request seller disclosures, any finaled reroof permit card, and a licensed roofer 3–5 yr leak-free / 4-Point certification.".to_string()
+            }
         }),
     ];
 
@@ -2325,15 +2375,17 @@ pub fn run_insurance_with_signals(
     }
 
     let mut roof_uw = json!({
+        "material": roof_ctx.material_raw,
         "materialClass": roof_ctx.material_class,
         "estimatedAgeYears": roof_ctx.effective_age_years,
+        "roofAgeYears": roof_ctx.effective_age_years,
         "carrierAgeCutoffYears": roof_age_cutoff,
         "hasVerifiedReroofPermit": roof_ctx.has_reroof_permit,
         "latestReroofPermitYear": roof_ctx.latest_reroof_year,
         "verificationStatus": roof_ctx.verification_status,
         "effectiveYearSource": roof_ctx.effective_year_source,
         "estimatedAgeFromYearBuilt": roof_ctx.estimated_age_from_year_built,
-        "exceedsCarrierAgeCutoff": roof_over_cutoff,
+        "exceedsCarrierAgeCutoff": roof_over_cutoff_opt,
     });
     if lidar_canopy.get("evaluated").and_then(Value::as_bool) == Some(true) {
         if let Some(obj) = roof_uw.as_object_mut() {

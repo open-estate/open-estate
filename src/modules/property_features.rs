@@ -488,15 +488,8 @@ impl SignalCorpus {
                 self.collect_permits(arr, &perm_src);
             }
         }
-        for ptr in [
-            "/condition/systems",
-            "/modules/condition/data/systems",
-            "/publicResearch/discoveredDocuments",
-            "/houseProfile/characterFeatures",
-        ] {
-            if let Some(v) = report.pointer(ptr) {
-                self.push_value(v, &p_src, Some(&p_url));
-            }
+        if let Some(v) = report.pointer("/publicResearch/discoveredDocuments") {
+            self.push_value(v, "Public Research Documents", Some(&p_url));
         }
 
         // Check titleAndLiens & titleInsuranceAndDeed for explicit solar UCC-1 / solar lease filings
@@ -729,16 +722,25 @@ fn eval_energy_category(report: &Value, facts: &Value, c: &SignalCorpus, st: &mu
             )
             .is_some();
         if let Some(p) = solar_perm {
-            st.solar_ownership = "owned";
+            st.solar_ownership = if explicit_owned { "owned" } else { "permitted_verify_ownership" };
             let url = c.permit_anchor_url(p, "Solar");
             let ev = match &p.number {
                 Some(n) => format!("Permit #{n}: {}", p.text),
                 None => p.text.clone(),
             };
+            let label = if explicit_owned { "Owned Solar PV" } else { "Permitted Solar PV" };
+            let val_note = if explicit_owned {
+                "Owned rooftop solar commonly offsets $1,800–$3,800/yr in utility bills."
+            } else {
+                st.questions.push(
+                    "Confirm whether the permitted rooftop solar PV system is owned free-and-clear vs. leased/PPA or subject to a UCC-1 fixture filing, and request NEM interconnection records.".into(),
+                );
+                "Permitted PV array on record; confirm free-and-clear ownership vs. lease/PPA and NEM tier at escrow."
+            };
             st.tags.push(TagCandidate {
                 priority: 95,
                 id: "solar_pv".into(),
-                label: "Owned Solar PV".into(),
+                label: label.into(),
                 icon: "☀️",
                 category: "energy",
                 tone: "emerald",
@@ -751,11 +753,11 @@ fn eval_energy_category(report: &Value, facts: &Value, c: &SignalCorpus, st: &mu
                 "solar_pv",
                 "Rooftop Solar PV System",
                 "permitted",
-                "Permitted Solar PV",
+                label,
                 ev,
                 p.number.clone(),
                 p.year,
-                "Owned rooftop solar commonly offsets $1,800–$3,800/yr in utility bills.",
+                val_note,
                 p.source_name.clone(),
                 url,
             ));
@@ -801,12 +803,21 @@ fn eval_energy_category(report: &Value, facts: &Value, c: &SignalCorpus, st: &mu
         let sys_kw = num_f64(report.pointer("/decisionFactors/solar/systemKw"));
         let ann_kwh = num_f64(report.pointer("/decisionFactors/solar/annualKwh"));
         if sun_hrs.unwrap_or(0.0) >= 4.7 || ann_kwh.unwrap_or(0.0) >= 6500.0 {
-            let detail = format!(
-                "No PV array recorded yet; strong solar readiness (~{:.1} kW roof capacity, ~{:.0} kWh/yr at {:.2} peak sun hrs/day).",
-                sys_kw.unwrap_or(6.5),
-                ann_kwh.unwrap_or(9200.0),
-                sun_hrs.unwrap_or(5.2)
-            );
+            let mut metrics = Vec::new();
+            if let Some(kw) = sys_kw {
+                metrics.push(format!("~{kw:.1} kW modeled roof capacity"));
+            }
+            if let Some(kwh) = ann_kwh {
+                metrics.push(format!("~{kwh:.0} kWh/yr modeled output"));
+            }
+            if let Some(sh) = sun_hrs {
+                metrics.push(format!("{sh:.2} peak sun hrs/day"));
+            }
+            let detail = if metrics.is_empty() {
+                "No PV array recorded yet; solar irradiance data indicates favorable roof solar potential.".to_string()
+            } else {
+                format!("No PV array recorded yet; strong solar readiness ({}).", metrics.join(", "))
+            };
             let url = ensure_anchored_https_url(
                 Some("https://power.larc.nasa.gov/data-access-viewer/"),
                 &c.parcel_url,
@@ -957,35 +968,80 @@ fn eval_energy_category(report: &Value, facts: &Value, c: &SignalCorpus, st: &mu
 
     // 5. electrical_panel
     let panel_perm = self_find_panel_permit(c);
-    let panel_line = c.lines.iter().find(|l| PANEL_AMP_RE.is_match(&l.text) || l.lower.contains("main panel upgrade") || l.lower.contains("200 amp") || l.lower.contains("200-amp") || l.lower.contains("400 amp") || l.lower.contains("400-amp"));
+    let panel_line = c.lines.iter().find(|l| {
+        !l.lower.contains("verify")
+            && !l.lower.contains("check")
+            && (PANEL_AMP_RE.is_match(&l.text)
+                || l.lower.contains("main panel upgrade")
+                || l.lower.contains("200 amp")
+                || l.lower.contains("200-amp")
+                || l.lower.contains("400 amp")
+                || l.lower.contains("400-amp"))
+    });
     if let Some(p) = panel_perm {
-        st.has_200a = true;
-        let amps = PANEL_AMP_RE.captures(&p.text).and_then(|m| m.get(1)).map(|m| format!("{}A Panel Upgrade", m.as_str())).unwrap_or_else(|| "200A+ Panel Upgrade".into());
+        let lc_p = p.text.to_ascii_lowercase();
+        let cap_amps = PANEL_AMP_RE
+            .captures(&p.text)
+            .and_then(|m| m.get(1))
+            .map(|m| m.as_str().to_string());
+        let explicit_200_plus = cap_amps.is_some()
+            || lc_p.contains("200 amp")
+            || lc_p.contains("200-amp")
+            || lc_p.contains("400 amp")
+            || lc_p.contains("400-amp");
+        st.has_200a = explicit_200_plus;
+        let amps = match (&cap_amps, explicit_200_plus) {
+            (Some(a), _) => format!("{a}A Panel Upgrade"),
+            (None, true) => "200A+ Panel Upgrade".into(),
+            (None, false) => {
+                st.questions.push(
+                    "Confirm installed main panel amperage (e.g., 100A vs. 200A) on the electrical panel permit — permit text does not state an explicit amp rating.".into(),
+                );
+                "Permitted Panel Upgrade (Verify Amps)".into()
+            }
+        };
         let url = c.permit_anchor_url(p, &amps);
         let ev = match &p.number { Some(n) => format!("Permit #{n}: {}", p.text), None => p.text.clone() };
         st.tags.push(TagCandidate {
             priority: 88, id: "electrical_panel".into(), label: amps.clone(), icon: "⚡",
             category: "energy", tone: "blue", status: "permitted", evidence: ev.clone(), source_name: p.source_name.clone(), source_url: url.clone(),
         });
-        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "permitted", &amps, ev, p.number.clone(), p.year, "Supports full home electrification (EV + heat pump + induction).", p.source_name.clone(), url));
+        let val_note = if explicit_200_plus {
+            "Supports full home electrification (EV + heat pump + induction)."
+        } else {
+            "Electrical panel permit on record; confirm exact installed amperage on panel label."
+        };
+        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "permitted", &amps, ev, p.number.clone(), p.year, val_note, p.source_name.clone(), url));
     } else if let Some(l) = panel_line {
-        st.has_200a = true;
-        let amps = PANEL_AMP_RE.captures(&l.text).and_then(|m| m.get(1)).map(|m| format!("{}A Main Panel", m.as_str())).unwrap_or_else(|| "Upgraded 200A Panel".into());
-        let url = c.parcel_anchor_url(l.source_url.as_deref(), "200");
+        let cap_amps = PANEL_AMP_RE
+            .captures(&l.text)
+            .and_then(|m| m.get(1))
+            .map(|m| m.as_str().to_string());
+        let explicit_200_plus = cap_amps.is_some()
+            || l.lower.contains("200 amp")
+            || l.lower.contains("200-amp")
+            || l.lower.contains("400 amp")
+            || l.lower.contains("400-amp");
+        st.has_200a = explicit_200_plus;
+        let amps = match (&cap_amps, explicit_200_plus) {
+            (Some(a), _) => format!("{a}A Main Panel"),
+            (None, true) => "Upgraded 200A Panel".into(),
+            (None, false) => "Panel Upgrade (Verify Amps)".into(),
+        };
+        let url = c.parcel_anchor_url(l.source_url.as_deref(), if explicit_200_plus { "200" } else { "panel" });
         st.tags.push(TagCandidate {
             priority: 86, id: "electrical_panel".into(), label: amps.clone(), icon: "⚡",
             category: "energy", tone: "blue", status: "confirmed", evidence: l.text.clone(), source_name: l.source_name.clone(), source_url: url.clone(),
         });
-        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "confirmed", &amps, l.text.clone(), None, extract_year(&l.text), "Upgraded main electrical service capacity ($3,500–$6,500 value).", l.source_name.clone(), url));
+        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "confirmed", &amps, l.text.clone(), None, extract_year(&l.text), "Upgraded main electrical service capacity ($3,500–$6,500 value); verify rating on panel label.", l.source_name.clone(), url));
     } else {
         let yb = num_f64(facts.get("yearBuilt")).map(|v| v as i64);
-        if yb.unwrap_or(2000) < 1985 {
+        if let Some(y) = yb.filter(|&y| y < 1985) {
             st.questions.push(format!(
-                "Verify main electrical panel amperage (100A/125A vs. 200A) and breaker brand on this {}-built home if planning EV charging or heat-pump upgrades.",
-                yb.unwrap_or(1970)
+                "Verify main electrical panel amperage (100A/125A vs. 200A) and breaker brand on this {y}-built home if planning EV charging or heat-pump upgrades."
             ));
         }
-        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "not_detected", "Verify Amperage", "No explicit 200A/400A service panel permit or listing spec recorded.".into(), None, None, "Upgrading a legacy 100A panel to 200A runs ~$3,500–$6,500.", c.permit_portal_source.clone(), ensure_anchored_https_url(None, &c.permit_portal_url, "Electrical")));
+        items.push(make_item("electrical_panel", "Main Electrical Service Panel", "not_detected", "Unknown", "No explicit 200A/400A service panel permit or listing spec recorded.".into(), None, None, "Upgrading a legacy 100A panel to 200A runs ~$3,500–$6,500.", c.permit_portal_source.clone(), ensure_anchored_https_url(None, &c.permit_portal_url, "Electrical")));
     }
 
     // 6. heat_pump_hvac
@@ -1155,7 +1211,10 @@ fn eval_layout_adu_category(report: &Value, facts: &Value, c: &SignalCorpus, st:
                 .pointer("/decisionFactors/lotAndAdu/note")
                 .and_then(Value::as_str)
                 .map(clean_public_text)
-                .unwrap_or_else(|| format!("~{:.0} sq ft unbuilt yard area supports detached ADU feasibility.", open_lot.unwrap_or(2200.0)));
+                .unwrap_or_else(|| match open_lot {
+                    Some(sq) => format!("~{sq:.0} sq ft unbuilt yard area supports detached ADU feasibility."),
+                    None => "Lot parameters indicate potential detached ADU feasibility; verify setbacks and lot coverage with municipal planning.".to_string(),
+                });
             let url = c.parcel_anchor_url(None, c.apn.as_deref().unwrap_or("Lot"));
             st.tags.push(TagCandidate {
                 priority: 60,
@@ -1415,9 +1474,11 @@ fn eval_interior_category(facts: &Value, c: &SignalCorpus, st: &mut EvalState) -
         });
         items.push(make_item("central_ac", "Central Air Conditioning", status, "Central A/C", ev, pnum, yr, "Essential comfort during extreme-heat days and wildfire-smoke closures.", sname, surl));
     } else {
-        let yb = num_f64(facts.get("yearBuilt")).map(|v| v as i64).unwrap_or(1980);
-        let note = format!("Central A/C not recorded (common in {yb}-era mild-climate housing stock; adding central A/C or mini-splits typically runs $9k–$18k).");
-        items.push(make_item("central_ac", "Central Air Conditioning", "not_detected", "Not Recorded", note, None, None, "Budget $9k–$18k if adding ducted A/C or multi-zone heat pump.", c.parcel_source.clone(), c.parcel_anchor_url(None, "Cooling")));
+        let note = match num_f64(facts.get("yearBuilt")).map(|v| v as i64) {
+            Some(yb) => format!("Central A/C not recorded (common in {yb}-era mild-climate housing stock; adding central A/C or mini-splits typically runs $9k–$18k)."),
+            None => "Central A/C not recorded (adding central A/C or mini-splits typically runs $9k–$18k).".to_string(),
+        };
+        items.push(make_item("central_ac", "Central Air Conditioning", "not_detected", "Unknown", note, None, None, "Budget $9k–$18k if adding ducted A/C or multi-zone heat pump.", c.parcel_source.clone(), c.parcel_anchor_url(None, "Cooling")));
     }
 
     // 2. remodeled_kitchen_bath
@@ -1467,7 +1528,7 @@ fn eval_interior_category(facts: &Value, c: &SignalCorpus, st: &mut EvalState) -
     // 3. flooring_millwork
     let fm_line = c.find_line(
         &["hardwood", "wood floor", "vaulted ceiling", "high ceiling", "cathedral ceiling", "skylight", "fireplace", "walk-in closet"],
-        &[],
+        &["no fireplace", "without fireplace", "no hardwood", "no wood floor", "no skylight"],
     );
     if let Some(l) = fm_line {
         let url = c.parcel_anchor_url(l.source_url.as_deref(), &l.text);
@@ -1563,7 +1624,7 @@ fn eval_outdoor_lot_category(report: &Value, facts: &Value, c: &SignalCorpus, st
         let url = c.parcel_anchor_url(l.source_url.as_deref(), "Spa");
         items.push(make_item("pool_spa", "Pool & Spa / Hot Tub", "confirmed", "Spa / Hot Tub", l.text.clone(), None, None, "Confirm whether portable/above-ground spa conveys in contract.", l.source_name.clone(), url));
     } else {
-        items.push(make_item("pool_spa", "Pool & Spa / Hot Tub", "not_detected", "No Pool", "No in-ground pool or outdoor spa recorded.".into(), None, None, "Lower ongoing water/chemical maintenance and insurance liability.", c.parcel_source.clone(), c.parcel_anchor_url(None, &c.address_hint)));
+        items.push(make_item("pool_spa", "Pool & Spa / Hot Tub", "not_detected", "Not Recorded", "No in-ground pool or outdoor spa recorded.".into(), None, None, "Verify on site whether any pool or portable spa exists.", c.parcel_source.clone(), c.parcel_anchor_url(None, &c.address_hint)));
     }
 
     // 2. scenic_view
@@ -1616,8 +1677,11 @@ fn eval_outdoor_lot_category(report: &Value, facts: &Value, c: &SignalCorpus, st
         });
         items.push(make_item("lot_character", "Lot Size & Street Placement", "confirmed", &badge, ev, None, None, "Low-traffic court placement or oversized parcel utility.", c.parcel_source.clone(), url));
     } else {
-        let det = lot_sqft.map(|s| format!("Standard {:.0} sq ft residential lot.", s)).unwrap_or_else(|| "Standard residential parcel.".into());
-        items.push(make_item("lot_character", "Lot Size & Street Placement", "not_detected", "Standard Lot", det, None, None, "Interior residential street lot.", c.parcel_source.clone(), c.parcel_anchor_url(None, c.apn.as_deref().unwrap_or(&c.address_hint))));
+        let (badge, det) = match lot_sqft {
+            Some(s) => ("Standard Lot", format!("Standard {:.0} sq ft residential lot.", s)),
+            None => ("Unknown", "Lot dimensions and street placement not recorded.".into()),
+        };
+        items.push(make_item("lot_character", "Lot Size & Street Placement", "not_detected", badge, det, None, None, "Verify lot dimensions and street placement from parcel map.", c.parcel_source.clone(), c.parcel_anchor_url(None, c.apn.as_deref().unwrap_or(&c.address_hint))));
     }
 
     // 4. outdoor_living
@@ -1641,11 +1705,21 @@ fn eval_outdoor_lot_category(report: &Value, facts: &Value, c: &SignalCorpus, st
     let mut max_cars: f64 = num_f64(facts.get("parkingSpaces")).unwrap_or(0.0);
     let mut car_ev: Option<String> = None;
     for l in &c.lines {
-        if let Some(cap) = GARAGE_CARS_RE.captures(&l.text).and_then(|m| m.get(1)) {
-            if let Ok(n) = cap.as_str().parse::<f64>() {
-                if n >= max_cars {
-                    max_cars = n;
-                    car_ev = Some(l.text.clone());
+        let lc = &l.lower;
+        let has_garage_ctx = lc.contains("garage")
+            || lc.contains("carport")
+            || lc.contains("parking")
+            || lc.contains("attached")
+            || lc.contains("detached")
+            || lc.contains("tandem");
+        let negated = lc.contains("no garage") || lc.contains("without garage");
+        if has_garage_ctx && !negated {
+            if let Some(cap) = GARAGE_CARS_RE.captures(&l.text).and_then(|m| m.get(1)) {
+                if let Ok(n) = cap.as_str().parse::<f64>() {
+                    if n >= max_cars {
+                        max_cars = n;
+                        car_ev = Some(l.text.clone());
+                    }
                 }
             }
         }
@@ -1673,7 +1747,7 @@ fn eval_outdoor_lot_category(report: &Value, facts: &Value, c: &SignalCorpus, st
         });
         items.push(make_item("garage_rv", "Garage & RV / Boat Parking", "confirmed", badge, ev, None, None, "Off-street enclosed parking and side-yard storage.", c.parcel_source.clone(), url));
     } else {
-        items.push(make_item("garage_rv", "Garage & RV / Boat Parking", "not_detected", "1-Car / Street", "No 2+ car garage or RV/boat parking confirmed.".into(), None, None, "Verify driveway width and garage clearance.", c.parcel_source.clone(), c.parcel_anchor_url(None, &c.address_hint)));
+        items.push(make_item("garage_rv", "Garage & RV / Boat Parking", "not_detected", "Unknown", "No garage bay count or RV/boat parking confirmed in parcel records.".into(), None, None, "Verify driveway width and garage clearance.", c.parcel_source.clone(), c.parcel_anchor_url(None, &c.address_hint)));
     }
 
     let detected_count = items.iter().filter(|i| i["status"] != "not_detected").count();
@@ -1710,19 +1784,30 @@ fn eval_systems_ownership_category(report: &Value, facts: &Value, c: &SignalCorp
         items.push(make_item("seismic_foundation", "Seismic Retrofit & Foundation Bolting", "not_detected", "Not Recorded", "No seismic retrofit or Brace & Bolt permit found.".into(), None, None, "Pre-1980 raised-foundation homes should verify sill bolting & plywood shear.", c.permit_portal_source.clone(), ensure_anchored_https_url(None, &c.permit_portal_url, "Foundation")));
     }
 
-    // 2. plumbing_sewer_roof
+    // 2. plumbing_sewer_roof — require canonical reroof category (never Solar PV) & concrete <=10-yr date
     let roof_perm = c.permits.iter().find(|p| {
-        let lc = p.text.to_ascii_lowercase();
-        (lc.contains("roof") || lc.contains("reroof")) && p.year.map_or(true, |y| c.as_of_year - y <= 10)
+        let st_lc = p.status.to_ascii_lowercase();
+        let status_ok = !st_lc.contains("cancel")
+            && !st_lc.contains("void")
+            && !st_lc.contains("withdraw")
+            && !st_lc.contains("expir")
+            && !st_lc.contains("unverified")
+            && !st_lc.contains("disclos");
+        let is_reroof = crate::property::permits_condition::classify_permit_category("", &p.text) == "reroof";
+        status_ok && is_reroof && p.year.map_or(false, |y| c.as_of_year - y <= 10)
     });
     let plumb_perm = c.find_permit(&["repipe", "pex", "copper plumbing", "sewer lateral", "trenchless sewer"], &["verify", "inspect"]);
     let psr_line = c.find_line(
         &["pex repipe", "whole-house pex", "copper repipe", "copper plumbing", "updated plumbing", "replaced sewer lateral", "new sewer lateral", "new roof"],
-        &["verify", "inspect", "dated roof", "original"],
+        &["verify", "inspect", "dated roof", "original", "needs new roof", "need a new roof", "no new roof", "needs roof"],
     );
     if let Some(p) = roof_perm.or(plumb_perm) {
         let url = c.permit_anchor_url(p, "Permit");
-        let badge = if p.text.to_ascii_lowercase().contains("roof") { "Recent Permitted Roof" } else { "Permitted Plumbing / Sewer" };
+        let badge = if crate::property::permits_condition::classify_permit_category("", &p.text) == "reroof" {
+            "Recent Permitted Roof"
+        } else {
+            "Permitted Plumbing / Sewer"
+        };
         let ev = match &p.number { Some(n) => format!("Permit #{n}: {}", p.text), None => p.text.clone() };
         st.tags.push(TagCandidate {
             priority: 79, id: "plumbing_sewer_roof".into(), label: badge.into(), icon: "🔧",
@@ -1738,26 +1823,25 @@ fn eval_systems_ownership_category(report: &Value, facts: &Value, c: &SignalCorp
         items.push(make_item("plumbing_sewer_roof", "Repipe, Sewer Lateral & Recent Roof", "confirmed", "Updated Systems", l.text.clone(), None, extract_year(&l.text), "Reduces near-term plumbing/roof CapEx exposure.", l.source_name.clone(), url));
     } else {
         st.questions.push("Order a camera sewer-lateral inspection and verify roof permit/install year for HO-3 insurance eligibility.".into());
-        items.push(make_item("plumbing_sewer_roof", "Repipe, Sewer Lateral & Recent Roof", "not_detected", "Verify Age", "No <=10-yr roof permit, whole-house repipe, or sewer lateral certificate on file.".into(), None, None, "Camera-scope the sewer lateral ($250–$400) during inspection contingency.", c.permit_portal_source.clone(), ensure_anchored_https_url(None, &c.permit_portal_url, "Roof")));
+        items.push(make_item("plumbing_sewer_roof", "Repipe, Sewer Lateral & Recent Roof", "not_detected", "Unknown", "No <=10-yr roof permit, whole-house repipe, or sewer lateral certificate on file.".into(), None, None, "Camera-scope the sewer lateral ($250–$400) during inspection contingency.", c.permit_portal_source.clone(), ensure_anchored_https_url(None, &c.permit_portal_url, "Roof")));
     }
 
     // 3. fire_wind_hardening
     let fw_line = c.find_line(
         &["class-a", "class a", "ember-resistant", "defensible space", "hurricane impact", "impact glass", "fire-rated roof", "standing seam metal", "tile roof"],
-        &[],
+        &["verify", "inspect", "check", "recommend", "required", "needs ", "no ", "not ", "without "],
     );
     if let Some(l) = fw_line {
         let url = c.parcel_anchor_url(l.source_url.as_deref(), &l.text);
         items.push(make_item("fire_wind_hardening", "Fire & Wind Hardening", "confirmed", "Class-A / Hardened", l.text.clone(), None, None, "Helps satisfy wildfire/wind insurer mitigation underwriting.", l.source_name.clone(), url));
     } else {
-        items.push(make_item("fire_wind_hardening", "Fire & Wind Hardening", "not_detected", "Standard", "No explicit Class-A fire-hardening certificate, ember vents, or impact glass noted.".into(), None, None, "Check 1/8-inch ember mesh vents and Zone 0 5-ft noncombustible perimeter.", c.fema_url.clone(), ensure_anchored_https_url(Some(&c.fema_url), &c.parcel_url, "Hazard")));
+        items.push(make_item("fire_wind_hardening", "Fire & Wind Hardening", "not_detected", "Unknown", "No explicit Class-A fire-hardening certificate, ember vents, or impact glass noted.".into(), None, None, "Check 1/8-inch ember mesh vents and Zone 0 5-ft noncombustible perimeter.", c.fema_url.clone(), ensure_anchored_https_url(Some(&c.fema_url), &c.parcel_url, "Hazard")));
     }
 
-    // 4. no_hoa
+    // 4. no_hoa — require explicit $0 HOA fact or explicit "no hoa" text (never infer from defaulted hoaProfile.hasHoa=false)
     let hoa_mo = num_f64(facts.get("hoaMonthly"));
-    let hoa_false = report.pointer("/hoaProfile/hasHoa").and_then(Value::as_bool) == Some(false);
     let no_hoa_line = c.find_line(&["no hoa", "zero hoa", "$0 hoa", "no mandatory hoa"], &[]);
-    if hoa_mo == Some(0.0) || (hoa_mo.is_none() && (hoa_false || no_hoa_line.is_some())) {
+    if hoa_mo == Some(0.0) || (hoa_mo.is_none() && no_hoa_line.is_some()) {
         st.has_no_hoa = true;
         let ev = "Mandatory HOA dues: $0/mo (fee-simple autonomy, no association CC&R assessments)".to_string();
         let url = c.parcel_anchor_url(None, c.apn.as_deref().unwrap_or("HOA"));
@@ -1822,11 +1906,11 @@ fn eval_systems_ownership_category(report: &Value, facts: &Value, c: &SignalCorp
         });
         items.push(make_item("walkable_top_schools", "Walkability & Official School Tier", "confirmed", badge, ev, None, None, "Strong neighborhood walkability and/or >=8/10 official public school tier.", src_name, url));
     } else {
-        let det = match walk_sc {
-            Some(w) => format!("Walkability score {w:.0}/100; no >=8/10 official school score on file."),
-            None => "Walkability <70 and no >=8/10 official school score recorded.".into(),
+        let (badge, det) = match walk_sc {
+            Some(w) => ("Standard Access", format!("Walkability score {w:.0}/100; no >=8/10 official school score on file.")),
+            None => ("Unknown", "Walkability index and >=8/10 official school tier not recorded.".into()),
         };
-        items.push(make_item("walkable_top_schools", "Walkability & Official School Tier", "not_detected", "Standard Access", det, None, None, "Confirm attendance boundaries directly with the school district.", "NCES CCD & EPA Walkability".into(), ensure_anchored_https_url(Some(&c.nces_url), &c.census_url, "School")));
+        items.push(make_item("walkable_top_schools", "Walkability & Official School Tier", "not_detected", badge, det, None, None, "Confirm attendance boundaries directly with the school district.", "NCES CCD & EPA Walkability".into(), ensure_anchored_https_url(Some(&c.nces_url), &c.census_url, "School")));
     }
 
     let detected_count = items.iter().filter(|i| i["status"] != "not_detected").count();
@@ -1897,19 +1981,25 @@ pub fn build_property_features_and_tags(report: &Value) -> Value {
             }
         }
         if report.pointer("/modules/hazards/data/flood/sfha").and_then(Value::as_bool) == Some(false) {
-            let fz = report.pointer("/modules/hazards/data/flood/zone").and_then(Value::as_str).unwrap_or("X");
-            st.tags.push(TagCandidate {
-                priority: 50,
-                id: "outside_sfha_flood".into(),
-                label: format!("FEMA Zone {fz}"),
-                icon: "🛡️",
-                category: "systems_ownership",
-                tone: "slate",
-                status: "confirmed",
-                evidence: format!("Outside high-risk FEMA Special Flood Hazard Area (Zone {fz})"),
-                source_name: "FEMA National Flood Hazard Layer".into(),
-                source_url: ensure_anchored_https_url(Some(&corpus.fema_url), &corpus.parcel_url, fz),
-            });
+            if let Some(fz) = report
+                .pointer("/modules/hazards/data/flood/zone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                st.tags.push(TagCandidate {
+                    priority: 50,
+                    id: "outside_sfha_flood".into(),
+                    label: format!("FEMA Zone {fz}"),
+                    icon: "🛡️",
+                    category: "systems_ownership",
+                    tone: "slate",
+                    status: "confirmed",
+                    evidence: format!("Outside high-risk FEMA Special Flood Hazard Area (Zone {fz})"),
+                    source_name: "FEMA National Flood Hazard Layer".into(),
+                    source_url: ensure_anchored_https_url(Some(&corpus.fema_url), &corpus.parcel_url, fz),
+                });
+            }
         }
     }
 

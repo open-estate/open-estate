@@ -16,7 +16,6 @@ mod common;
 use axum::{
     body::Body,
     http::{header, Request, StatusCode},
-    routing::get,
 };
 use open_estate::db::DbStore;
 use open_estate::extensions::manifest::{parse_and_validate_package_with_origin, ManifestValidationOrigin};
@@ -29,18 +28,15 @@ use open_estate::guardrails::HttpDefenseShield;
 use open_estate::modules::house3d::{build_scene, BuildingIn, LidarPatch, LidarPoint, Role, SceneInput};
 use open_estate::modules::solar::{
     clear_sky_fallback_climatology, compute_environmental_impact, compute_financials,
-    compute_solar_from_scene_and_climate, egrid, simulate_plane_yield, AzimuthMask, SolarClimatology,
-    SolarPotentialOutput, SolarPropertyContext, TerrainHorizon,
+    compute_solar_from_scene_and_climate, egrid, simulate_plane_yield, solar_context_from_report,
+    AzimuthMask, SolarClimatology, SolarPotentialOutput, SolarPropertyContext, TerrainHorizon,
 };
 use open_estate::shared::{EnvConfig, HttpClient};
-use open_estate::web::house3d_api::handle_solar_get;
-use open_estate::web::server::AppState;
+use open_estate::web::server::{build_router, AppState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -390,6 +386,83 @@ fn lidar_shading_raycast_panel_packing_and_data_honesty_contracts() {
     assert!(out_none.usable_roof_sqft.is_none());
     assert!(out_none.panels.is_empty());
     assert!(out_none.flux_grid.is_none());
+    assert_eq!(out_none.environmental.co2_offset_metric_tons_yr, 0.0);
+    assert_eq!(out_none.environmental.egrid_subregion, "CAMX");
+    assert!(
+        !out_none.provenance_label.contains("PVGIS"),
+        "flat horizon fallback must never claim PVGIS in provenance_label: {}",
+        out_none.provenance_label
+    );
+    assert!(
+        !out_clear.provenance_label.contains("PVGIS"),
+        "flat horizon fallback must never claim PVGIS on LiDAR roof: {}",
+        out_clear.provenance_label
+    );
+}
+
+#[test]
+fn solar_provenance_labels_sources_and_state_normalization_are_honest() {
+    // 1. Clear-sky fallback + flat horizon + missing state/rate -> zero false live claims & unknown tariff
+    let fallback_clim = clear_sky_fallback_climatology(37.2847);
+    let flat_hor = TerrainHorizon::flat_fallback();
+    let bare_ctx = SolarPropertyContext {
+        lat: 37.2847,
+        lon: -121.9539,
+        ..Default::default()
+    };
+    let out_bare = compute_solar_from_scene_and_climate(None, &fallback_clim, &flat_hor, &bare_ctx);
+    assert_eq!(out_bare.provenance, "irradiance_only_no_footprint");
+    assert_eq!(out_bare.tariff_source, "unknown");
+    assert!(!out_bare.financials.available);
+    assert!(out_bare.financials.rate_per_kwh_usd.is_none());
+    assert!(
+        !out_bare.provenance_label.contains("NASA POWER"),
+        "clear-sky fallback must never claim NASA POWER: {}",
+        out_bare.provenance_label
+    );
+    assert!(
+        !out_bare.provenance_label.contains("PVGIS"),
+        "flat horizon must never claim PVGIS: {}",
+        out_bare.provenance_label
+    );
+
+    // 2. Full state name normalization ("California" -> "CA") + concrete tariff source attribution
+    let rep_full_state = json!({
+        "geo": {
+            "lat": 37.2847,
+            "lon": -121.9539,
+            "city": "Campbell",
+            "state": "California",
+            "zip": "95008",
+            "county": "Santa Clara"
+        },
+        "facts": {
+            "sqft": 1950,
+            "yearBuilt": 1984
+        }
+    });
+    let ctx = solar_context_from_report(&rep_full_state).expect("context from report");
+    assert_eq!(ctx.state, "CA");
+    assert!(ctx.rate_per_kwh_usd.is_some());
+    assert!(ctx.electric_carrier_name.is_some());
+
+    let live_clim = campbell_nasa_power_climatology();
+    let live_hor = TerrainHorizon {
+        profile_south_az_deg: vec![(-180.0, 0.5), (0.0, 2.5), (180.0, 0.5)],
+        source: "pvgis_dem_horizon".to_string(),
+        is_live_verified: true,
+    };
+    let out_live = compute_solar_from_scene_and_climate(None, &live_clim, &live_hor, &ctx);
+    assert!(out_live.provenance_label.contains("NASA POWER"));
+    assert!(out_live.provenance_label.contains("PVGIS"));
+    assert!(
+        out_live
+            .sources
+            .iter()
+            .any(|s| s.name.contains("Electric Utility Tariff:")),
+        "resolved utility tariff must be cited in output.sources: {:?}",
+        out_live.sources
+    );
 }
 
 #[test]
@@ -539,9 +612,7 @@ async fn offline_test_fetch_and_api_solar_endpoint_work_without_external_network
         .await
         .unwrap();
 
-    let app = axum::Router::new()
-        .route("/api/solar/:slug", get(handle_solar_get))
-        .with_state(state.clone());
+    let app = build_router(state.clone());
 
     let resp1 = app
         .clone()
@@ -681,19 +752,8 @@ body {{ margin:0; padding:16px; background:var(--bg); color:var(--ink); font-fam
     let dir = std::env::temp_dir().join(format!("openestate-solar-pw-{}", Uuid::new_v4()));
     fs::create_dir_all(&dir).unwrap();
     let pw_script = dir.join("check_solar.cjs");
-    let html_clone = html_page.clone();
-    let app = axum::Router::new().route(
-        "/",
-        get(move || {
-            let body = html_clone.clone();
-            async move { axum::response::Html(body) }
-        }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr: SocketAddr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let html_file = dir.join("solar_harness.html");
+    fs::write(&html_file, &html_page).unwrap();
 
     fs::write(
         &pw_script,
@@ -750,7 +810,10 @@ function findChrome() {
           cfgBg: getComputedStyle(cfg).backgroundColor,
           kpiBg: getComputedStyle(kpi).backgroundColor,
           titleColor: getComputedStyle(title).color,
-          kpisText: document.querySelector('#oeSolKpis').innerText
+          kpisText: document.querySelector('#oeSolKpis').innerText,
+          metaText: document.querySelector('#oeSolMeta') ? document.querySelector('#oeSolMeta').innerText : '',
+          sourcesText: document.querySelector('#oeSolSources') ? document.querySelector('#oeSolSources').innerText : '',
+          fullText: document.querySelector('#solar').innerText
         };
       });
       // Interact: increase bill slider, add EV, switch to Loan tab, switch lang to zh & es
@@ -766,13 +829,45 @@ function findChrome() {
         loanActive: document.querySelector('#oeSolFinTabs button[data-mode="loan"]').classList.contains('on'),
         loanCards: document.querySelector('#oeSolFinCards').innerText
       }));
+      // Verify syncFromReport + resize API and no-footprint Unknown honesty
+      const noFootprintCheck = await page.evaluate(() => {
+        window.OpenEstateSolar.resize();
+        const noFp = Object.assign({}, window.R.solarPotential, {
+          provenance: 'irradiance_only_no_footprint',
+          lidarMeasured: false,
+          suitabilityBadge: 'no_roof_footprint',
+          roofAreaSqft: null,
+          usableRoofSqft: null,
+          usableRoofPct: null,
+          recommendedSystemKw: 0,
+          recommendedPanelCount: 0,
+          annualKwh: 0,
+          facets: [],
+          panels: [],
+          fluxGrid: null
+        });
+        const tmp = document.createElement('section');
+        document.body.appendChild(tmp);
+        window.OpenEstateSolar.mount(tmp, noFp, {});
+        const res = {
+          roof: tmp.querySelector('[data-k="roof"]').textContent,
+          kw: tmp.querySelector('[data-k="kw"]').textContent,
+          kwh: tmp.querySelector('[data-k="kwh"]').textContent,
+          net20: tmp.querySelector('[data-k="net20"]').textContent,
+          sun: tmp.querySelector('[data-k="sun"]').textContent,
+          hasFinTabs: Boolean(tmp.querySelector('#oeSolFinTabs')),
+          badgeText: tmp.querySelector('.oe-sol-badges').innerText
+        };
+        tmp.remove();
+        return res;
+      });
       await page.evaluate(() => { document.documentElement.setAttribute('lang', 'zh'); });
       await page.waitForTimeout(50);
       const zhTitle = await page.textContent('.oe-sol-title');
       await page.evaluate(() => { document.documentElement.setAttribute('lang', 'es'); });
       await page.waitForTimeout(50);
       const esTitle = await page.textContent('.oe-sol-title');
-      out[scheme] = { errs, styles, afterInteract, zhTitle, esTitle };
+      out[scheme] = { errs, styles, afterInteract, noFootprintCheck, zhTitle, esTitle };
       await ctx.close();
     }
     console.log('SOLAR_PW_RESULT ' + JSON.stringify(out));
@@ -803,9 +898,8 @@ function findChrome() {
         .env_remove("http_proxy")
         .env_remove("https_proxy")
         .arg(&pw_script)
-        .arg(format!("http://{addr}/"))
+        .arg(format!("file://{}", html_file.display()))
         .output();
-    srv.abort();
     let _ = fs::remove_dir_all(&dir);
     let Ok(cmd) = cmd_res else {
         eprintln!("Playwright check skipped: node executable unavailable");
@@ -837,6 +931,34 @@ function findChrome() {
     assert_eq!(res["light"]["styles"]["cfgBg"], "rgb(255, 255, 255)");
     assert_eq!(res["dark"]["styles"]["cfgBg"], "rgb(17, 24, 39)");
     assert_eq!(res["light"]["afterInteract"]["loanActive"], true);
+    let light_sources = res["light"]["styles"]["sourcesText"].as_str().unwrap_or("");
+    assert!(
+        light_sources.contains("NASA POWER") && light_sources.contains("EPA eGRID") && light_sources.contains("USGS"),
+        "Data Sources strip must cite concrete live sources, got: {light_sources}"
+    );
+    let light_meta = res["light"]["styles"]["metaText"].as_str().unwrap_or("");
+    assert!(
+        light_meta.contains("kWh/m²/day") && light_meta.contains("kWh/kW/yr"),
+        "Climate & Tariff strip must display concrete solar irradiance metrics, got: {light_meta}"
+    );
+    let full_text = res["light"]["styles"]["fullText"].as_str().unwrap_or("");
+    assert!(
+        !full_text.contains("This section is ready") && !full_text.contains("Solar is ready"),
+        "Widget must never render lazy ready stub text"
+    );
+    assert_eq!(res["light"]["noFootprintCheck"]["roof"], "Unknown");
+    assert_eq!(res["light"]["noFootprintCheck"]["kw"], "Unknown");
+    assert_eq!(res["light"]["noFootprintCheck"]["kwh"], "Unknown");
+    assert_eq!(res["light"]["noFootprintCheck"]["net20"], "Unknown");
+    assert_eq!(res["light"]["noFootprintCheck"]["hasFinTabs"], false);
+    assert!(
+        !res["light"]["noFootprintCheck"]["badgeText"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Building Footprint"),
+        "No-footprint badge must never claim Building Footprint: {}",
+        res["light"]["noFootprintCheck"]["badgeText"]
+    );
     assert!(
         res["light"]["zhTitle"]
             .as_str()

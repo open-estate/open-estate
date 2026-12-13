@@ -158,6 +158,18 @@ pub struct CostFactors {
     /// All-in monthly cost breakdown by loan program (`conventional`, `fha`, `va`, `cash`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_by_loan: Option<LoanMonthlyCosts>,
+    /// Asking or net-effective monthly rent (or area comp median marked `estimated: true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_rent: Option<Factor<f64>>,
+    /// True all-in monthly renter burn: net-effective rent + tenant-paid utilities + recurring fees + HO-4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renter_monthly_total: Option<Factor<f64>>,
+    /// Security deposit required at move-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_deposit: Option<Factor<f64>>,
+    /// Count of landlord-included utilities (when renter intel / rental inputs are present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_utilities_count: Option<u8>,
 }
 
 impl CostFactors {
@@ -169,6 +181,16 @@ impl CostFactors {
             .or(self.price.as_ref())
             .or(self.estimate.as_ref())
             .map(|f| f.value)
+    }
+
+    /// Monthly rental cost compared with a renter's monthly budget: prefers true all-in
+    /// `renter_monthly_total`, falling back to `monthly_rent`.
+    pub fn monthly_rent_for_budget(&self) -> Option<f64> {
+        self.renter_monthly_total
+            .as_ref()
+            .or(self.monthly_rent.as_ref())
+            .map(|f| f.value)
+            .filter(|v| v.is_finite() && *v > 0.0)
     }
 }
 
@@ -522,6 +544,10 @@ impl HomeFactors {
                 .map(|h| Factor::new(h as f64, "Listing and public records", Grade::Listing)),
             cash_to_close: None,
             monthly_by_loan: None,
+            monthly_rent: None,
+            renter_monthly_total: None,
+            security_deposit: None,
+            included_utilities_count: None,
         };
 
         let year_built = listing
@@ -826,6 +852,10 @@ impl HomeFactors {
                 .map(|h| Factor::new(h as f64, "Listing and public records", Grade::Listing)),
             cash_to_close: None,
             monthly_by_loan: None,
+            monthly_rent: None,
+            renter_monthly_total: None,
+            security_deposit: None,
+            included_utilities_count: None,
         };
 
         let year_built = core
@@ -1180,6 +1210,129 @@ fn extract_cost(report: &Value, facts: &Value) -> CostFactors {
             None
         }
     });
+    let renter = module(report, "renterIntel")
+        .or_else(|| report.get("renterIntel").filter(|v| v.is_object()));
+    let val_for_rent = val.or_else(|| report.get("valuation").filter(|v| v.is_object()));
+
+    let monthly_rent = renter
+        .and_then(|r| {
+            num(r.pointer("/monthlyCost/netEffectiveRent"))
+                .filter(|v| *v > 0.0)
+                .map(|v| {
+                    Factor::new(
+                        v,
+                        format!("{brand_name} renter cost model (net-effective monthly rent)"),
+                        Grade::Listing,
+                    )
+                })
+                .or_else(|| {
+                    num(r.pointer("/monthlyCost/askingRent"))
+                        .or_else(|| num(r.pointer("/inputs/askingRent")))
+                        .filter(|v| *v > 0.0)
+                        .map(|v| Factor::new(v, "Listing / renter asking rent", Grade::Listing))
+                })
+        })
+        .or_else(|| {
+            num(report.pointer("/rentalInputs/askingRent"))
+                .filter(|v| *v > 0.0)
+                .map(|v| Factor::new(v, "Listing / renter asking rent", Grade::Listing))
+        })
+        .or_else(|| {
+            val_for_rent
+                .and_then(|v| {
+                    num(v.pointer("/rentResearch/wholeHomeMonthly"))
+                        .or_else(|| num(v.pointer("/rentalResearch/wholeHomeMonthly")))
+                        .or_else(|| num(v.pointer("/investorMetrics/rentalResearch/wholeHomeMonthly")))
+                        .or_else(|| num(v.pointer("/rentResearch/adjustedMedianMonthly")))
+                        .or_else(|| num(v.pointer("/rentResearch/rawMedianMonthly")))
+                        .or_else(|| num(v.pointer("/rentResearch/recommendedMonthlyRent")))
+                })
+                .filter(|v| *v > 0.0)
+                .map(|v| {
+                    Factor::new(
+                        v,
+                        format!("{brand_name} rental market comp median"),
+                        Grade::Area,
+                    )
+                    .mark_estimated()
+                })
+        });
+
+    let renter_monthly_total = renter
+        .and_then(|r| num(r.pointer("/monthlyCost/trueAllInMonthly")))
+        .filter(|v| *v > 0.0)
+        .map(|v| {
+            Factor::new(
+                v,
+                format!("{brand_name} renter cost model (rent, utilities, fees & HO-4)"),
+                Grade::Report,
+            )
+        });
+
+    let security_deposit = renter
+        .and_then(|r| {
+            num(r.pointer("/moveInCash/securityDeposit"))
+                .or_else(|| num(r.pointer("/inputs/deposit")))
+        })
+        .or_else(|| num(report.pointer("/rentalInputs/deposit")))
+        .filter(|v| *v > 0.0)
+        .map(|v| Factor::new(v, "Listing / lease security deposit", Grade::Listing));
+
+    // Only emit `included_utilities_count: Some(0)` when the report carries explicit rental
+    // context (`mode == "rental"`, asking/net-effective/all-in rent, security deposit, or
+    // `rentalInputs`). Standard purchase reports auto-backfilled by `normalize_stored_report`
+    // include a default `utilitiesBreakdown` with all `includedInRent: false` — keep those `None`
+    // so we never falsely assert "0 landlord-included utilities" on non-rental reports.
+    let has_explicit_rental_context = renter.is_some_and(|r| {
+        r.get("mode")
+            .and_then(Value::as_str)
+            .map(|s| s.eq_ignore_ascii_case("rental"))
+            .unwrap_or(false)
+            || num(r.pointer("/monthlyCost/askingRent")).is_some_and(|v| v > 0.0)
+            || num(r.pointer("/monthlyCost/netEffectiveRent")).is_some_and(|v| v > 0.0)
+            || num(r.pointer("/monthlyCost/trueAllInMonthly")).is_some_and(|v| v > 0.0)
+            || num(r.pointer("/inputs/askingRent")).is_some_and(|v| v > 0.0)
+            || num(r.pointer("/moveInCash/securityDeposit")).is_some_and(|v| v > 0.0)
+            || num(r.pointer("/inputs/deposit")).is_some_and(|v| v > 0.0)
+    }) || report.pointer("/rentalInputs").is_some_and(Value::is_object);
+
+    let included_utilities_count = renter
+        .and_then(|r| {
+            r.pointer("/monthlyCost/utilitiesBreakdown")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|u| u.get("includedInRent").and_then(Value::as_bool) == Some(true))
+                        .count()
+                        .min(u8::MAX as usize) as u8
+                })
+                .or_else(|| {
+                    r.pointer("/inputs/includedUtilities")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|v| {
+                                    v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                                })
+                                .count()
+                                .min(u8::MAX as usize) as u8
+                        })
+                })
+        })
+        .or_else(|| {
+            report
+                .pointer("/rentalInputs/includedUtilities")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|v| v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+                        .count()
+                        .min(u8::MAX as usize) as u8
+                })
+        })
+        .filter(|&count| count > 0 || has_explicit_rental_context);
+
     CostFactors {
         monthly_total: own
             .and_then(|o| num(o.pointer("/monthly/total")))
@@ -1211,6 +1364,10 @@ fn extract_cost(report: &Value, facts: &Value) -> CostFactors {
             }),
         cash_to_close: own.and_then(|o| num(o.pointer("/closingAndSupplemental/cashToClose"))),
         monthly_by_loan,
+        monthly_rent,
+        renter_monthly_total,
+        security_deposit,
+        included_utilities_count,
     }
 }
 

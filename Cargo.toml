@@ -30,8 +30,13 @@ urlencoding = "2"
 backon = "1.6"
 
 # Database & Dynamic SQL Builder — SQLite WAL + MySQL 8/9 (MIT / Apache-2.0)
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "mysql", "chrono", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-native-tls", "sqlite", "mysql", "chrono", "macros"] }
 sea-query = "1.0"
+# TLS backend for sqlx MySQL (see `tls-native-tls` above). OCI MySQL HeatWave endpoints present an
+# X.509 v1 server certificate, which rustls/webpki rejects (`UnsupportedCertVersion`) even under
+# `MYSQL_SSL_MODE=required`. OpenSSL is statically vendored so linux/amd64 + linux/arm64 (native and
+# cross) Docker builds need no target `libssl-dev`, and the runtime image needs no `libssl3`.
+native-tls = { version = "0.2", features = ["vendored"] }
 
 # Concurrent TTL Cache & GCRA Rate Limiting (MIT / Apache-2.0)
 moka = { version = "0.12", features = ["future", "sync"] }

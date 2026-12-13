@@ -14,6 +14,7 @@
 
 use super::patch_cache;
 use super::scene::{LidarPatch, LidarPoint};
+use crate::db::DbStore;
 use crate::shared::{is_truthy_flag, EnvConfig, HttpClient};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
@@ -246,17 +247,38 @@ static INDEX_SLOT: Lazy<tokio::sync::Mutex<Option<(Instant, Arc<LidarIndex>)>>> 
     Lazy::new(|| tokio::sync::Mutex::new(None));
 
 static JSON_CACHE: Lazy<Cache<String, Arc<Value>>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "LIDAR_JSON_CACHE_MAX_BYTES",
+        16 * 1024 * 1024,
+        512 * 1024,
+        128 * 1024 * 1024,
+    );
     Cache::builder()
-        .max_capacity(1_024)
-        .time_to_live(Duration::from_secs(86_400))
+        .weigher(|k: &String, v: &Arc<Value>| {
+            crate::memory_guard::weigh_bytes(
+                k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+            )
+        })
+        .max_capacity(max_bytes)
+        .time_to_live(Duration::from_secs(6 * 3_600))
+        .time_to_idle(Duration::from_secs(3_600))
         .build()
 });
 
 static NODE_CACHE: Lazy<Cache<String, Arc<Vec<u8>>>> = Lazy::new(|| {
+    let max_bytes = crate::memory_guard::cache_budget_bytes(
+        "LIDAR_NODE_CACHE_MAX_BYTES",
+        32 * 1024 * 1024,
+        1024 * 1024,
+        256 * 1024 * 1024,
+    );
     Cache::builder()
-        .weigher(|_k: &String, v: &Arc<Vec<u8>>| v.len().min(u32::MAX as usize) as u32)
-        .max_capacity(64 * 1024 * 1024)
+        .weigher(|k: &String, v: &Arc<Vec<u8>>| {
+            crate::memory_guard::weigh_bytes(k.len() + v.len() + 64)
+        })
+        .max_capacity(max_bytes)
         .time_to_live(Duration::from_secs(3 * 3_600))
+        .time_to_idle(Duration::from_secs(1_800))
         .build()
 });
 
@@ -264,7 +286,7 @@ static NODE_CACHE: Lazy<Cache<String, Arc<Vec<u8>>>> = Lazy::new(|| {
 static PATCH_PERMITS: Lazy<tokio::sync::Semaphore> = Lazy::new(|| tokio::sync::Semaphore::new(3));
 
 /// How the LiDAR window is fetched and kept.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct LidarOptions<'a> {
     /// Server data directory: the resource index and the window cache live under `lidar/`.
     pub data_dir: Option<&'a Path>,
@@ -272,6 +294,20 @@ pub struct LidarOptions<'a> {
     pub direct: bool,
     /// Disk budget for cached windows in bytes; `0` disables the window cache.
     pub disk_cache_bytes: u64,
+    /// Optional shared database store for multi-node LiDAR patch caching (`shared_blobs` +
+    /// `shared_data_records`), with seamless fallback to the local disk cache.
+    pub db: Option<&'a DbStore>,
+}
+
+impl std::fmt::Debug for LidarOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LidarOptions")
+            .field("data_dir", &self.data_dir)
+            .field("direct", &self.direct)
+            .field("disk_cache_bytes", &self.disk_cache_bytes)
+            .field("has_db", &self.db.is_some())
+            .finish()
+    }
 }
 
 impl<'a> LidarOptions<'a> {
@@ -280,7 +316,15 @@ impl<'a> LidarOptions<'a> {
             data_dir,
             direct: direct_egress_allowed(http, env),
             disk_cache_bytes: patch_cache::budget_bytes(env),
+            db: None,
         }
+    }
+
+    /// Attaches a shared [`DbStore`] so decoded LiDAR windows are read from and persisted to the
+    /// multi-node indexed blob store (`patch_cache::read_indexed` / `write_and_index`).
+    pub fn with_db(mut self, db: Option<&'a DbStore>) -> Self {
+        self.db = db;
+        self
     }
 }
 
@@ -819,21 +863,56 @@ pub async fn lookup_patch(
     if candidates.is_empty() {
         return LidarLookup::NoCoverage;
     }
+    let cache_enabled = opts.disk_cache_bytes > 0;
     let cache_dir: Option<PathBuf> = opts
         .data_dir
-        .filter(|_| opts.disk_cache_bytes > 0)
+        .filter(|_| cache_enabled)
         .map(patch_cache::cache_dir);
     let mut last_err = String::new();
     for res in &candidates {
         let key = patch_cache::key(&res.name, lat, lon, half_m);
-        if let Some(dir) = cache_dir.clone() {
-            let (k, name) = (key.clone(), res.name.clone());
-            if let Ok(Some(p)) =
-                tokio::task::spawn_blocking(move || patch_cache::read(&dir, &k, &name)).await
-            {
-                if p.points.len() >= 400 {
-                    tracing::debug!(project = %res.name, points = p.points.len(), "USGS LiDAR window read from the disk cache");
-                    return LidarLookup::Patch(p);
+        if cache_enabled {
+            if let Some(db) = opts.db {
+                match patch_cache::read_indexed(db, opts.data_dir, &key, &res.name).await {
+                    Ok(Some(p)) if p.points.len() >= 400 => {
+                        tracing::debug!(
+                            project = %res.name,
+                            points = p.points.len(),
+                            "USGS LiDAR window read from shared DB/disk patch cache"
+                        );
+                        return LidarLookup::Patch(p);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            project = %res.name,
+                            error = %e,
+                            "house3d: shared DB LiDAR patch cache read failed; falling back to local disk"
+                        );
+                        if let Some(dir) = cache_dir.clone() {
+                            let (k, name) = (key.clone(), res.name.clone());
+                            if let Ok(Some(p)) = tokio::task::spawn_blocking(move || {
+                                patch_cache::read(&dir, &k, &name)
+                            })
+                            .await
+                            {
+                                if p.points.len() >= 400 {
+                                    tracing::debug!(project = %res.name, points = p.points.len(), "USGS LiDAR window read from the disk cache");
+                                    return LidarLookup::Patch(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(dir) = cache_dir.clone() {
+                let (k, name) = (key.clone(), res.name.clone());
+                if let Ok(Some(p)) =
+                    tokio::task::spawn_blocking(move || patch_cache::read(&dir, &k, &name)).await
+                {
+                    if p.points.len() >= 400 {
+                        tracing::debug!(project = %res.name, points = p.points.len(), "USGS LiDAR window read from the disk cache");
+                        return LidarLookup::Patch(p);
+                    }
                 }
             }
         }
@@ -848,16 +927,58 @@ pub async fn lookup_patch(
         .await
         {
             Ok(Ok(f)) if f.patch.points.len() >= 400 => {
-                if let (true, Some(dir)) = (f.complete, cache_dir.clone()) {
-                    // Written in the background: the scene build does not wait for compression.
+                if f.complete && cache_enabled {
                     let (copy, budget_bytes) = (f.patch.clone(), opts.disk_cache_bytes);
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(e) =
-                            patch_cache::write(&dir, &key, &copy, lat, lon, budget_bytes)
-                        {
-                            tracing::warn!(error = %e, "house3d: could not cache the LiDAR window on disk");
-                        }
-                    });
+                    if let Some(db) = opts.db {
+                        let db_owned = db.clone();
+                        let data_dir_owned = opts.data_dir.map(Path::to_path_buf);
+                        let key_owned = key.clone();
+                        // Persisted in the background so scene assembly does not block on DB/gzip I/O.
+                        tokio::spawn(async move {
+                            if let Err(e) = patch_cache::write_and_index(
+                                &db_owned,
+                                data_dir_owned.as_deref(),
+                                &key_owned,
+                                &copy,
+                                lat,
+                                lon,
+                                budget_bytes,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    error = %e,
+                                    "house3d: could not index LiDAR window in shared DB cache; falling back to local disk"
+                                );
+                                if let Some(dir) =
+                                    data_dir_owned.as_deref().map(patch_cache::cache_dir)
+                                {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        if let Err(de) = patch_cache::write(
+                                            &dir,
+                                            &key_owned,
+                                            &copy,
+                                            lat,
+                                            lon,
+                                            budget_bytes,
+                                        ) {
+                                            tracing::warn!(error = %de, "house3d: could not cache the LiDAR window on disk");
+                                        }
+                                    })
+                                    .await;
+                                }
+                            }
+                        });
+                    } else if let Some(dir) = cache_dir.clone() {
+                        // Written in the background: the scene build does not wait for compression.
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(e) =
+                                patch_cache::write(&dir, &key, &copy, lat, lon, budget_bytes)
+                            {
+                                tracing::warn!(error = %e, "house3d: could not cache the LiDAR window on disk");
+                            }
+                        });
+                    }
                 }
                 return LidarLookup::Patch(f.patch);
             }
@@ -1062,5 +1183,130 @@ mod tests {
             "north {}",
             (y1 - y0) * s
         );
+    }
+
+    #[tokio::test]
+    async fn multi_node_db_patch_cache_serves_stateless_replica_offline_and_falls_back_to_disk() {
+        let db = DbStore::connect_url(":memory:", Some("sqlite"))
+            .await
+            .expect("in-memory sqlite");
+        db.ensure_schema().await.expect("ensure schema");
+
+        // Use a Santa Clara County coordinate inside CA_SantaClaraCounty_2020.
+        let (lat, lon, half_m) = (37.258123, -121.897654, 48.0);
+        let project = "CA_SantaClaraCounty_2020";
+        let points: Vec<LidarPoint> = (0..500)
+            .map(|i| LidarPoint {
+                e: (i % 25) as f32 * 0.5 - 6.0,
+                n: (i / 25) as f32 * 0.5 - 5.0,
+                z: 42.0 + (i % 7) as f32 * 0.25,
+                class: 6,
+                ret: 1,
+                nret: 1,
+            })
+            .collect();
+        let patch = LidarPatch {
+            points,
+            half_m,
+            project: project.to_string(),
+            survey_year: Some(2020),
+            source_url: format!("{EPT_HOST_PREFIX}{project}/ept.json"),
+            nodes_fetched: 4,
+            bytes_fetched: 24_576,
+        };
+
+        // Ensure the in-memory index has CA_SantaClaraCounty_2020 without touching the network.
+        set_index_for_tests(Some(usgs_california_index())).await;
+
+        let replica_a_dir = std::env::temp_dir().join(format!(
+            "oe-lidar-replica-a-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let replica_b_dir = std::env::temp_dir().join(format!(
+            "oe-lidar-replica-b-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&replica_a_dir).unwrap();
+        std::fs::create_dir_all(&replica_b_dir).unwrap();
+
+        let key_str = patch_cache::key(project, lat, lon, half_m);
+        let hash = patch_cache::write_and_index(
+            &db,
+            Some(&replica_a_dir),
+            &key_str,
+            &patch,
+            lat,
+            lon,
+            64 * 1024 * 1024,
+        )
+        .await
+        .expect("write_and_index succeeds");
+        assert_eq!(hash.len(), 64);
+
+        let offline_http = HttpClient::offline_loopback_only(None);
+        let env = EnvConfig::from_map(HashMap::new());
+
+        // Replica B has an empty local disk directory, yet shares the DB: lookup_patch must hit
+        // shared_blobs via patch_cache::read_indexed without making any network call.
+        let replica_b_opts =
+            LidarOptions::from_env(&offline_http, &env, Some(&replica_b_dir)).with_db(Some(&db));
+        assert!(format!("{replica_b_opts:?}").contains("has_db: true"));
+        match lookup_patch(
+            &offline_http,
+            &replica_b_opts,
+            lat,
+            lon,
+            half_m,
+            Duration::from_secs(5),
+        )
+        .await
+        {
+            LidarLookup::Patch(hit) => {
+                assert_eq!(hit.project, project);
+                assert_eq!(hit.points.len(), 500);
+            }
+            other => panic!("expected DB cache hit on stateless replica B, got {other:?}"),
+        }
+
+        // Stateless pod with no data_dir at all (None) also hits the shared DB blob cache.
+        let stateless_opts = LidarOptions::from_env(&offline_http, &env, None).with_db(Some(&db));
+        match lookup_patch(
+            &offline_http,
+            &stateless_opts,
+            lat,
+            lon,
+            half_m,
+            Duration::from_secs(5),
+        )
+        .await
+        {
+            LidarLookup::Patch(hit) => {
+                assert_eq!(hit.project, project);
+                assert_eq!(hit.points.len(), 500);
+            }
+            other => panic!("expected DB cache hit with data_dir=None, got {other:?}"),
+        }
+
+        // When no DB is attached (`db: None`), Replica A seamlessly falls back to local disk cache.
+        let disk_only_opts = LidarOptions::from_env(&offline_http, &env, Some(&replica_a_dir));
+        match lookup_patch(
+            &offline_http,
+            &disk_only_opts,
+            lat,
+            lon,
+            half_m,
+            Duration::from_secs(5),
+        )
+        .await
+        {
+            LidarLookup::Patch(hit) => {
+                assert_eq!(hit.project, project);
+                assert_eq!(hit.points.len(), 500);
+            }
+            other => panic!("expected local disk fallback cache hit on replica A, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&replica_a_dir);
+        let _ = std::fs::remove_dir_all(&replica_b_dir);
     }
 }

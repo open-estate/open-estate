@@ -10,8 +10,9 @@
 
   var Core = window.OpenEstateCore || null;
   var THREE_CDN_URLS = (Core && Array.isArray(Core.THREE_URLS)) ? Core.THREE_URLS.slice() : [
-    'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js',
-    'https://unpkg.com/three@0.170.0/build/three.module.min.js'
+    '/vendor/three.module.js',
+    'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js',
+    'https://unpkg.com/three@0.187.0/build/three.module.js'
   ];
 
   /* ------------------------------------------------------------------ core helpers */
@@ -201,12 +202,13 @@
   /* ------------------------------------------------------------------ state */
   var st = {
     slug: '',
-    heroMode: 'maps',         // 'maps' | 'photos' | 'walkin'
+    heroMode: 'maps',         // 'maps' | 'photos' | 'walkin' | 'floorplan'
     subMode: 'pano',          // 'pano' | 'tour'
     manifestLoaded: false,
     items: [],
     panos: [],
     tours: [],
+    floorPlans: [],
     activePanoId: '',
     activeTourIdx: 0,
     showTourInputBar: false,
@@ -218,8 +220,10 @@
     stageRoot: null,          // persistent #heroWalkinStage element
     uploadModalEl: null,
     uploadQueue: [],          // [{ file, dataUrl, width, height, autoPano, isPano360, roomTag, category, caption, status, err }]
+    uploadDefaultCat: '',
     uploading: false,
     enhancing: false,
+    manifestListeners: [],
     viewer: null              // Three.js 360° spherical panorama controller
   };
 
@@ -330,7 +334,7 @@
     '.wk-msg.ok{background:#f0fdf4;color:#166534}',
     '.wk-msg.err{background:#fef2f2;color:#b91c1c}',
     '.wk-viewport{position:relative;width:100%;aspect-ratio:16 / 10;min-height:360px;max-height:500px;background:linear-gradient(180deg,#f1f5f9 0%,#e2e8f0 100%);overflow:hidden;user-select:none;touch-action:none}',
-    '.wk-stage-shell:fullscreen .wk-viewport,.wk-viewport:fullscreen{max-height:none;height:100vh}',
+    '.wk-stage-shell:fullscreen .wk-viewport,.wk-viewport:fullscreen{max-height:none;height:100vh;height:100dvh}',
     '.wk-viewport.link-cursor{cursor:crosshair}',
     '.wk-viewport.drag-cursor{cursor:grab}',
     '.wk-viewport.dragging{cursor:grabbing}',
@@ -378,7 +382,7 @@
     /* Upload sheet modal — light frosted wash matching light mode, dark frosted wash in dark mode */
     '.wk-modal-bg{position:fixed;inset:0;z-index:3600;background:rgba(241,245,249,.76);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);display:grid;place-items:center;padding:16px}',
     '.wk-modal-bg[hidden]{display:none!important}',
-    '.wk-modal-dialog{background:#fff;border:1px solid #cbd5e1;border-radius:18px;width:min(680px,100%);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 28px 70px -16px rgba(15,23,42,.22)}',
+    '.wk-modal-dialog{background:#fff;border:1px solid #cbd5e1;border-radius:18px;width:min(680px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 28px 70px -16px rgba(15,23,42,.22)}',
     '.wk-modal-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 18px;background:#f8fafc;border-bottom:1px solid #e2e8f0}',
     '.wk-modal-hdr h3{margin:0;font:800 16.5px var(--font,Inter,system-ui,sans-serif);color:#0f172a}',
     '.wk-modal-body{padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}',
@@ -399,6 +403,9 @@
     '.wk-auto360-pill{display:inline-flex;align-items:center;gap:4px;background:#ccfbf1;color:#0f766e;border:1px solid #99f6e4;border-radius:999px;padding:2px 8px;font:800 10.6px var(--font,Inter,system-ui,sans-serif)}',
     '.wk-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px;background:#f8fafc;border-top:1px solid #e2e8f0}',
     '@media (max-width:720px){.wk-viewport{aspect-ratio:4 / 3;min-height:260px}.wk-hud-hint{display:none}.wk-q-item{grid-template-columns:60px 1fr}}',
+    '.wk-stage-shell :is(button,input,select):focus-visible,.wk-modal-dialog :is(button,input,select):focus-visible,.bento-pano-chip:focus-visible{outline:2px solid #0f766e;outline-offset:2px}',
+    '@media (prefers-reduced-motion: reduce){.wk-upload-pill,.wk-seg-btn,.wk-hotspot-pill,.wk-fade-veil,.wk-room-card,.wk-dropzone{transition:none}.wk-hotspot-pill:hover{transform:translate(-50%,-50%)}}',
+    '@media (forced-colors: active){.wk-stage-shell,.wk-modal-dialog,.wk-link-popover,.wk-hud-controls,.wk-hotspot-pill,.wk-empty-card{border:1px solid CanvasText}.wk-seg-btn.on,.wk-room-card.on,.wk-pri-btn{border:2px solid Highlight}.wk-stage-shell :is(button,input,select):focus-visible,.wk-modal-dialog :is(button,input,select):focus-visible,.bento-pano-chip:focus-visible{outline:2px solid Highlight;outline-offset:2px}}',
     scopeDarkCss(WALKIN_DARK_RULES)
   ].join('\n');
 
@@ -427,16 +434,18 @@
         if (u && urls.indexOf(u) === -1) urls.push(u);
       });
     }
-    function tryIdx(idx) {
-      if (idx >= urls.length) return Promise.reject(new Error('3D engine unavailable'));
+    function tryIdx(idx, lastErr) {
+      if (idx >= urls.length) {
+        return Promise.reject(new Error('3D engine unavailable', lastErr ? { cause: lastErr } : undefined));
+      }
       return import(urls[idx]).then(function (mod) {
         var resolved = (mod && mod.WebGLRenderer) ? mod : (mod && mod.default && mod.default.WebGLRenderer ? mod.default : mod);
         if (!window.THREE && resolved && resolved.WebGLRenderer) {
           try { window.THREE = resolved; } catch (e) {}
         }
         return resolved;
-      }, function () {
-        return tryIdx(idx + 1);
+      }, function (err) {
+        return tryIdx(idx + 1, err);
       });
     }
     _threePromise = tryIdx(0).catch(function (err) {
@@ -834,6 +843,9 @@
       ? manifest.panos
       : st.items.filter(function (it) { return Boolean(it && it.isPano360); });
     st.tours = Array.isArray(manifest.tours) ? manifest.tours : [];
+    if (Array.isArray(manifest.floorPlans)) {
+      st.floorPlans = manifest.floorPlans;
+    }
 
     if (st.panos.length && (!st.activePanoId || !st.panos.some(function (p) { return p.id === st.activePanoId; }))) {
       st.activePanoId = st.panos[0].id;
@@ -851,6 +863,9 @@
       }
       if (st.items.length) {
         rep.propertyMedia.items = st.items.slice();
+      }
+      if (st.floorPlans && st.floorPlans.length) {
+        rep.propertyMedia.floorPlans = st.floorPlans.slice();
       }
       if (typeof manifest.hasSalePhotos === 'boolean') {
         rep.propertyMedia.hasSalePhotos = manifest.hasSalePhotos;
@@ -880,6 +895,9 @@
       }
       if (rep.modules && rep.modules.propertyMedia && rep.modules.propertyMedia.data) {
         rep.modules.propertyMedia.data.items = rep.propertyMedia.items;
+        if (st.floorPlans && st.floorPlans.length) {
+          rep.modules.propertyMedia.data.floorPlans = st.floorPlans.slice();
+        }
       }
       window.__REPORT_DATA__ = rep;
     }
@@ -887,6 +905,14 @@
     refreshWorkspacePreservingHeroMode();
     if (st.heroMode === 'walkin') {
       renderWalkinStageContent();
+    }
+    (st.manifestListeners || []).slice().forEach(function (fn) {
+      try { fn(manifest); } catch (e) {}
+    });
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('oe:media-manifest', { detail: manifest }));
+      } catch (e2) {}
     }
   }
 
@@ -925,18 +951,20 @@
   }
 
   function applyHeroModeClasses(mode) {
-    st.heroMode = (mode === 'walkin' || mode === 'photos' || mode === 'maps') ? mode : 'maps';
+    st.heroMode = (mode === 'walkin' || mode === 'photos' || mode === 'maps' || mode === 'floorplan') ? mode : 'maps';
     var gal = byId('gallery');
     var bento = byId('photoBentoGrid');
     var walkin = ensureStageRoot();
+    var fpStage = byId('heroFloorplanStage');
 
     if (gal && gal.classList) gal.classList.toggle('hero-parked', st.heroMode !== 'maps');
     if (bento && bento.classList) bento.classList.toggle('hero-parked', st.heroMode !== 'photos');
     if (walkin && walkin.classList) walkin.classList.toggle('hero-parked', st.heroMode !== 'walkin');
+    if (fpStage && fpStage.classList) fpStage.classList.toggle('hero-parked', st.heroMode !== 'floorplan');
 
     qAll('#heroMediaSwitcher [data-media-mode]').forEach(function (btn) {
       var bm = btn.getAttribute('data-media-mode');
-      if (bm === 'maps' || bm === 'photos' || bm === 'walkin') {
+      if (bm === 'maps' || bm === 'photos' || bm === 'walkin' || bm === 'floorplan') {
         btn.classList.toggle('on', bm === st.heroMode);
       }
     });
@@ -946,6 +974,11 @@
       if (st.viewer) {
         setTimeout(function () { if (st.viewer) st.viewer.resize(); }, 30);
       }
+    }
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('oe:hero-media-mode', { detail: { mode: st.heroMode } }));
+      } catch (e) {}
     }
   }
 
@@ -1010,10 +1043,7 @@
           sib._wkBound = true;
           sib.addEventListener('click', function () {
             var targetMode = sib.getAttribute('data-media-mode') === 'photos' ? 'photos' : 'maps';
-            st.heroMode = targetMode;
-            var walkStage = ensureStageRoot();
-            if (walkStage && walkStage.classList) walkStage.classList.add('hero-parked');
-            walkBtn.classList.remove('on');
+            applyHeroModeClasses(targetMode);
           });
         });
       } else if (byId('mediaTabWalkin')) {
@@ -1241,7 +1271,7 @@
           ? L3(hsCnt + ' link' + (hsCnt > 1 ? 's' : ''), hsCnt + ' 个房间跳转', hsCnt + ' enlace' + (hsCnt > 1 ? 's' : ''))
           : '360°';
         return '<button type="button" class="wk-room-card' + (isOn ? ' on' : '') + '" data-wk-room="' + esc(p.id) + '">' +
-          '<img src="' + esc(p.thumbUrl || p.url) + '" alt="' + esc(p.roomTag) + '">' +
+          '<img src="' + esc(p.thumbUrl || p.url) + '" alt="' + esc(p.roomTag || '360° room thumbnail') + '" loading="lazy" decoding="async">' +
           '<span class="wk-rc-meta">' +
             '<span class="wk-rc-name">' + esc(p.roomTag || '360° Room') + '</span>' +
             '<span class="wk-rc-sub">' + esc(subTxt) + '</span>' +
@@ -1259,13 +1289,15 @@
     }
     var bannerSlot = byId('walkinLinkBannerSlot');
     if (bannerSlot) {
-      bannerSlot.innerHTML = st.linkMode
-        ? '<div class="wk-link-banner">🎯 ' + span3('Click anywhere in the 360° view to place a room-to-room arrow', '点击 360° 画面任意位置以放置通往其他房间的跳转箭头', 'Haga clic en cualquier punto de la vista 360° para añadir una flecha a otra sala') + '</div>'
-        : '';
+      if (st.linkMode) {
+        bannerSlot.innerHTML = '<div class="wk-link-banner">🎯 ' + span3('Click anywhere in the 360° view to place a room-to-room arrow', '点击 360° 画面任意位置以放置通往其他房间的跳转箭头', 'Haga clic en cualquier punto de la vista 360° para añadir una flecha a otra sala') + '</div>';
+      } else {
+        bannerSlot.replaceChildren();
+      }
     }
     if (!st.linkMode) {
       var popSlot = byId('walkinPopoverSlot');
-      if (popSlot) popSlot.innerHTML = '';
+      if (popSlot) popSlot.replaceChildren();
       st.pendingLinkCoords = null;
     }
     if (curPano) {
@@ -1299,7 +1331,7 @@
     }).catch(function () {
       var lb = byId('walkinLoadingBox');
       if (lb) {
-        lb.innerHTML = '<span>' + span3('WebGL 360° renderer could not initialize in this browser.', '当前浏览器环境未能启动 WebGL 360° 渲染器。', 'No se pudo iniciar el visor WebGL 360° en este navegador.') + '</span>';
+        lb.innerHTML = '<span>' + span3('Interactive 360° viewer is not supported in this browser.', '当前浏览器环境暂不支持 360° 全景漫游。', 'El visor 360° interactivo no es compatible con este navegador.') + '</span>';
       }
     });
   }
@@ -1346,7 +1378,7 @@
     var cancelBtn = byId('walkinLinkCancelBtn');
     if (cancelBtn) {
       cancelBtn.addEventListener('click', function () {
-        slot.innerHTML = '';
+        slot.replaceChildren();
         st.pendingLinkCoords = null;
       });
     }
@@ -1384,7 +1416,7 @@
           st.panos.forEach(function (p) { if (p.id === fromId) p.hotspots = saved; });
           st.items.forEach(function (it) { if (it.id === fromId) it.hotspots = saved; });
           var popSlot = byId('walkinPopoverSlot');
-          if (popSlot) popSlot.innerHTML = '';
+          if (popSlot) popSlot.replaceChildren();
           st.pendingLinkCoords = null;
           if (st.viewer && st.activePanoId === fromId) {
             st.viewer.setHotspots(saved);
@@ -1595,9 +1627,10 @@
     return modal;
   }
 
-  function openUploadModal() {
+  function openUploadModal(opts) {
     var modal = ensureUploadModal();
     st.uploadQueue = [];
+    st.uploadDefaultCat = (opts && opts.defaultCategory) ? String(opts.defaultCategory) : '';
     st.uploading = false;
     modal.hidden = false;
     renderUploadModal();
@@ -1606,7 +1639,8 @@
   function closeUploadModal() {
     if (!st.uploadModalEl) return;
     st.uploadModalEl.hidden = true;
-    st.uploadModalEl.innerHTML = '';
+    st.uploadModalEl.replaceChildren();
+    st.uploadDefaultCat = '';
   }
 
   function inspectAndQueueFiles(fileList) {
@@ -1623,15 +1657,23 @@
           var ratio = h > 0 ? w / h : 0;
           var auto360 = w >= 1600 && ratio >= 1.90 && ratio <= 2.10;
           var stem = String(file.name || 'Room').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          var isFpHint = !auto360 && (
+            st.uploadDefaultCat === 'floorplan' ||
+            /floor[\s_-]*plan|blueprint|layout|\bplat\b|户型|plano/i.test(String(file.name || ''))
+          );
+          var defaultCat = auto360 ? 'staging' : (isFpHint ? 'floorplan' : 'staging');
+          var defaultTag = isFpHint
+            ? L3('Floor Plan', '户型平面图', 'Plano de Planta')
+            : (stem ? stem.slice(0, 48) : (auto360 ? L3('Living Room', '客厅', 'Sala') : L3('Property Photo', '实拍照片', 'Foto de Propiedad')));
           st.uploadQueue.push({
             file: file,
             dataUrl: dataUrl,
             width: w,
             height: h,
             autoPano: auto360,
-            isPano360: auto360 ? true : null,
-            roomTag: stem ? stem.slice(0, 48) : (auto360 ? L3('Living Room', '客厅', 'Sala') : L3('Property Photo', '实拍照片', 'Foto de Propiedad')),
-            category: auto360 ? 'staging' : 'exterior',
+            isPano360: auto360 ? true : (isFpHint ? false : null),
+            roomTag: defaultTag,
+            category: defaultCat,
             status: 'ready',
             err: ''
           });
@@ -1655,12 +1697,13 @@
     var queueHtml = st.uploadQueue.map(function (q, idx) {
       var is360 = q.isPano360 === true || (q.isPano360 === null && q.autoPano);
       return '<div class="wk-q-item">' +
-        '<img src="' + esc(q.dataUrl) + '" alt="">' +
+        '<img src="' + esc(q.dataUrl) + '" alt="' + esc(q.roomTag || 'Upload preview') + '" decoding="async">' +
         '<div>' +
           '<div class="wk-q-fields">' +
             '<input type="text" data-q-room="' + idx + '" value="' + esc(q.roomTag) + '" placeholder="' + esc(L3('Room tag (e.g. Kitchen)', '房间名称（如：厨房）', 'Etiqueta (ej. Cocina)')) + '">' +
             '<select data-q-cat="' + idx + '">' +
               '<option value="staging"' + (q.category === 'staging' ? ' selected' : '') + '>' + esc(L3('Interior / Room', '室内 / 房间', 'Interior / Sala')) + '</option>' +
+              '<option value="floorplan"' + (q.category === 'floorplan' ? ' selected' : '') + '>' + esc(L3('Floor Plan / Layout', '户型平面图', 'Plano de Planta')) + '</option>' +
               '<option value="exterior"' + (q.category === 'exterior' ? ' selected' : '') + '>' + esc(L3('Exterior / Yard', '外立面 / 庭院', 'Exterior / Patio')) + '</option>' +
             '</select>' +
             '<label class="wk-q-chk">' +
@@ -1766,6 +1809,7 @@
     renderUploadModal();
 
     var uploadedAnyPanoId = '';
+    var uploadedAnyFloorplanId = '';
     var idx = 0;
 
     function next() {
@@ -1775,7 +1819,13 @@
         fetchManifest().then(function () {
           if (!hasErr) {
             closeUploadModal();
-            if (uploadedAnyPanoId) {
+            if (uploadedAnyFloorplanId) {
+              if (window.OpenEstateFloorplan && typeof window.OpenEstateFloorplan.onFloorplanUploaded === 'function') {
+                window.OpenEstateFloorplan.onFloorplanUploaded(uploadedAnyFloorplanId);
+              } else {
+                applyHeroModeClasses('floorplan');
+              }
+            } else if (uploadedAnyPanoId) {
               st.activePanoId = uploadedAnyPanoId;
               st.subMode = 'pano';
               applyHeroModeClasses('walkin');
@@ -1808,6 +1858,9 @@
           if (res.ok && res.body && res.body.ok && res.body.item) {
             cur.err = '';
             if (res.body.item.isPano360) uploadedAnyPanoId = res.body.item.id;
+            if (cur.category === 'floorplan' || res.body.item.category === 'floorplan') {
+              uploadedAnyFloorplanId = res.body.item.id;
+            }
           } else {
             cur.err = (res.body && res.body.error) || L3('Upload failed', '上传失败', 'Error al subir');
           }
@@ -1862,13 +1915,56 @@
     fetchManifest();
   }
 
+  function resolveCurrentPhotos() {
+    if (st.items && st.items.length) return st.items.slice();
+    var rep = getRep();
+    var pm = (rep && rep.propertyMedia && Array.isArray(rep.propertyMedia.items)) ? rep.propertyMedia.items : [];
+    return pm.slice();
+  }
+
+  function openLightboxForMediaId(mediaId) {
+    var items = resolveCurrentPhotos();
+    var foundIdx = -1;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && items[i].id === mediaId) { foundIdx = i; break; }
+    }
+    if (foundIdx >= 0 && window.OpenEstateWorkspace && typeof window.OpenEstateWorkspace.openLightbox === 'function') {
+      window.OpenEstateWorkspace.openLightbox(foundIdx);
+      return true;
+    }
+    return false;
+  }
+
   window.OpenEstateWalkinMedia = {
     openWalkin: function (panoId) {
       if (panoId) st.activePanoId = panoId;
       applyHeroModeClasses('walkin');
     },
+    setHeroMode: applyHeroModeClasses,
+    getHeroMode: function () { return st.heroMode; },
     openUpload: openUploadModal,
     refreshManifest: fetchManifest,
+    ensureThree: loadThreeEngine,
+    getManifestState: function () {
+      return {
+        slug: st.slug || resolveSlug(),
+        loaded: st.manifestLoaded,
+        items: resolveCurrentPhotos(),
+        panos: (st.panos || []).slice(),
+        tours: combinedTours(),
+        floorPlans: (st.floorPlans || []).slice()
+      };
+    },
+    getPhotos: resolveCurrentPhotos,
+    openLightboxForMediaId: openLightboxForMediaId,
+    onManifestUpdate: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      st.manifestListeners.push(fn);
+      return function () {
+        var k = st.manifestListeners.indexOf(fn);
+        if (k >= 0) st.manifestListeners.splice(k, 1);
+      };
+    },
     parseSupportedTourUrl: parseSupportedTourUrl
   };
 

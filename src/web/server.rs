@@ -17,9 +17,10 @@ use crate::db::{
     ReportSectionEnvelopeProto, ReportSectionKind, SqlParam,
 };
 use crate::guardrails::{
-    apply_security_headers, enforce_allowed_body_keys, enforce_request_envelope_sanity,
-    is_automated_scraper_ua, is_direct_llm_route, validate_slug_param, validate_street_address_input,
-    validate_zip_list, verify_same_origin, DefensePermit, GuardrailError, HttpDefenseShield,
+    apply_hsts_header_if_https, apply_security_headers, enforce_allowed_body_keys,
+    enforce_request_envelope_sanity, is_automated_scraper_ua, is_direct_llm_route,
+    validate_slug_param, validate_street_address_input, validate_zip_list, verify_same_origin,
+    DefensePermit, GuardrailError, HttpDefenseShield,
 };
 // [feat/insurance-risk]
 use crate::property::{
@@ -79,7 +80,8 @@ use crate::web::{
     internal_auth::{
         attach_optional_set_cookie, has_valid_cron_or_internal_key, has_valid_internal_api_key,
         has_valid_internal_credential_for_report_page, internal_auth_middleware,
-        internal_auth_required, prepare_oe_session_for_html, resolve_trusted_client_id,
+        internal_auth_required, is_https_request, prepare_oe_session_for_html,
+        resolve_trusted_client_id,
     },
     match_api::{
         handle_house_photos, handle_match_areas, handle_match_catalog, handle_match_geocode,
@@ -87,15 +89,18 @@ use crate::web::{
         handle_match_score,
     },
     media_api::{
-        handle_media_file_get, handle_media_hotspots_post, handle_media_manifest_get,
-        handle_media_tour_post, handle_media_upload_post,
+        handle_media_file_get, handle_media_floorplan_analyze_post,
+        handle_media_floorplan_delete, handle_media_floorplan_put, handle_media_hotspots_post,
+        handle_media_manifest_get, handle_media_tour_post, handle_media_upload_post,
     },
     orchestrator::{ActiveJobHandle, DbLlmCache, OsrmRecoveryCoordinator, ReportJobManager},
     profile_api::{handle_get_my_profile, handle_post_match_feedback, handle_put_my_profile},
     render::{
-        apply_runtime_module_filter, localize_i18n_json_for_brand,
-        localize_report_value_for_brand, normalize_stored_report, render_report_html_with_brand,
-        BUYER_COPILOT_JS, I18NEXT_JS, I18N_EN_JSON, I18N_ES_JSON, I18N_ZH_JSON,
+        apply_renter_overrides_to_report, apply_runtime_module_filter,
+        encode_renter_overrides_query_string, extract_renter_overrides_from_value,
+        localize_i18n_json_for_brand, localize_report_value_for_brand, normalize_stored_report,
+        parse_renter_overrides_from_query, render_report_html_with_brand, BUYER_COPILOT_JS,
+        I18NEXT_JS, I18N_EN_JSON, I18N_ES_JSON, I18N_ZH_JSON,
     },
     ui::{
         render_home_html_with_options, render_job_html_with_brand,
@@ -442,8 +447,19 @@ impl AppState {
         // [feat/deed-title-marketplace]
         let marketplace_clicks =
             Arc::new(crate::modules::deed_title_marketplace::MarketplaceClickStore::default());
+        let area_forsale_max_bytes = crate::memory_guard::cache_budget_bytes(
+            "AREA_FORSALE_CACHE_MAX_BYTES",
+            16 * 1024 * 1024,
+            512 * 1024,
+            128 * 1024 * 1024,
+        );
         let area_forsale_cache = moka::future::Cache::builder()
-            .max_capacity(1024)
+            .weigher(|k: &String, v: &Value| {
+                crate::memory_guard::weigh_bytes(
+                    k.len() + crate::memory_guard::estimate_json_value_bytes(v) + 64,
+                )
+            })
+            .max_capacity(area_forsale_max_bytes)
             .time_to_live(Duration::from_secs(600))
             .build();
         let osrm_recovery = Arc::new(OsrmRecoveryCoordinator::new());
@@ -562,11 +578,42 @@ impl LiveZipListingProvider for AppState {
                 .hooks
                 .fetch_area_forsale_listings(self, Some(zip), None, None, limit)
                 .await?;
+            // Only populate `report_slug` for listings that actually have a cached report (exact
+            // or canonical alias) — never copy an uncached raw address slug into `listings.report_slug`,
+            // which otherwise turns UI/alert links into dead `/r/<uncached-slug>/` 404s.
+            let mut lookup_slugs: Vec<String> = Vec::with_capacity(rows.len() * 3);
+            for r in &rows {
+                let clean = crate::web::slug_resolve::sanitize_slug(&r.slug);
+                if !clean.is_empty() {
+                    lookup_slugs.push(clean.clone());
+                    lookup_slugs.extend(
+                        crate::web::slug_resolve::generate_slug_alias_candidates(&clean)
+                            .into_iter()
+                            .take(4),
+                    );
+                }
+            }
+            let cached_headers = self
+                .db
+                .get_report_headers_batch(&lookup_slugs)
+                .await
+                .unwrap_or_default();
             let items = rows
                 .into_iter()
                 .map(|r| {
                     let is_active =
                         r.status.trim().is_empty() || r.status.eq_ignore_ascii_case("active");
+                    let clean_slug = crate::web::slug_resolve::sanitize_slug(&r.slug);
+                    let verified_report_slug = if clean_slug.is_empty() {
+                        None
+                    } else if let Some(hdr) = cached_headers.get(&clean_slug) {
+                        Some(hdr.slug.clone())
+                    } else {
+                        crate::web::slug_resolve::generate_slug_alias_candidates(&clean_slug)
+                            .into_iter()
+                            .take(4)
+                            .find_map(|cand| cached_headers.get(&cand).map(|h| h.slug.clone()))
+                    };
                     crate::search::sync::ListingInput {
                         address: r.address,
                         street: (!r.street.trim().is_empty()).then_some(r.street),
@@ -595,7 +642,7 @@ impl LiveZipListingProvider for AppState {
                             r.source
                         }),
                         url: (!r.report_url.trim().is_empty()).then_some(r.report_url),
-                        report_slug: (!r.slug.trim().is_empty()).then_some(r.slug),
+                        report_slug: verified_report_slug,
                         ..Default::default()
                     }
                 })
@@ -646,6 +693,7 @@ async fn edge_defense_middleware(
 
     let path = req.uri().path().to_string();
     let req_headers = req.headers().clone();
+    let is_https = is_https_request(&state.env, &req_headers);
     if is_direct_llm_route(&path) {
         let lang = resolve_lang(None, &req_headers);
         let mut resp = (
@@ -658,6 +706,7 @@ async fn edge_defense_middleware(
         )
             .into_response();
         apply_security_headers(resp.headers_mut());
+        apply_hsts_header_if_https(resp.headers_mut(), is_https);
         return resp;
     }
 
@@ -684,6 +733,7 @@ async fn edge_defense_middleware(
         }
         // [/feat/chrome-extension]
         apply_security_headers(resp.headers_mut());
+        apply_hsts_header_if_https(resp.headers_mut(), is_https);
         return resp;
     }
 
@@ -701,6 +751,7 @@ async fn edge_defense_middleware(
                 if is_extension_cors_route_or_origin(&path, &req_headers, &state.env) {
                     apply_extension_cors_headers(&req_headers, err_resp.headers_mut(), &state.env);
                 }
+                apply_hsts_header_if_https(err_resp.headers_mut(), is_https);
                 return err_resp;
                 // [/feat/chrome-extension]
             }
@@ -714,6 +765,7 @@ async fn edge_defense_middleware(
     }
     // [/feat/chrome-extension]
     apply_security_headers(resp.headers_mut());
+    apply_hsts_header_if_https(resp.headers_mut(), is_https);
     resp
 }
 
@@ -732,8 +784,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/vendor/pdf.min.mjs", get(handle_vendor_pdfjs))
         .route("/vendor/pdf.worker.min.mjs", get(handle_vendor_pdfjs_worker))
         .route("/vendor/pdf_viewer.min.css", get(handle_vendor_pdfjs_css))
+        .route("/vendor/three.module.js", get(handle_vendor_three_module))
+        .route("/vendor/three.core.js", get(handle_vendor_three_core))
         .route("/vendor/buyer_copilot.js", get(handle_vendor_buyer_copilot))
         .route("/vendor/pdf_studio.js", get(handle_vendor_pdf_studio))
+        .route("/static/:filename", get(handle_static_asset_get))
+        .route("/api/session/bootstrap", get(handle_session_bootstrap))
         .route("/api/i18n/:lang", get(handle_i18n_bundle))
         .route("/healthz", get(handle_probe))
         .route("/readyz", get(handle_probe))
@@ -805,6 +861,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/house3d/:slug", get(handle_house3d_get))
         .route("/api/solar/:slug", get(handle_solar_get))
+        .route("/api/media/:slug", get(handle_media_manifest_get))
         .route("/api/media/:slug/manifest", get(handle_media_manifest_get))
         .route("/api/media/:slug/file/:id", get(handle_media_file_get))
         .route(
@@ -902,6 +959,15 @@ pub fn build_router(state: AppState) -> Router {
             get(handle_hoa_review_get).post(handle_hoa_review_post),
         )
         .route(
+            "/api/lease-review",
+            get(crate::web::ai_routes::handle_lease_review_get)
+                .post(crate::web::ai_routes::handle_lease_review_post),
+        )
+        .route(
+            "/api/renter-intel/recalc",
+            post(crate::web::ai_routes::handle_renter_intel_recalc_post),
+        )
+        .route(
             "/api/packet-review",
             get(handle_packet_review_get).post(handle_packet_review_post),
         )
@@ -916,6 +982,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/match/score", post(handle_match_score))
         .route("/api/house/photos", post(handle_house_photos))
         .route("/api/media/:slug/upload", post(handle_media_upload_post))
+        .route(
+            "/api/media/:slug/floorplan/analyze",
+            post(handle_media_floorplan_analyze_post),
+        )
+        .route(
+            "/api/media/:slug/floorplan/:fp_id",
+            axum::routing::put(handle_media_floorplan_put).delete(handle_media_floorplan_delete),
+        )
         .merge(extra_large_routes)
         .layer(DefaultBodyLimit::max(48 * 1024 * 1024));
 
@@ -934,10 +1008,99 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             edge_defense_middleware,
         ))
+        .layer(middleware::from_fn(request_timeout_middleware))
+        .layer(middleware::from_fn(catch_panic_middleware))
         .layer(middleware::from_fn(
             crate::web::ops_dashboard::ops_telemetry_middleware,
         ))
         .with_state(state)
+}
+
+async fn catch_panic_middleware(
+    req: axum::http::Request<axum::body::Body>,
+    next: middleware::Next,
+) -> Response {
+    use futures::FutureExt as _;
+    let path = req.uri().path().to_string();
+    match std::panic::AssertUnwindSafe(next.run(req))
+        .catch_unwind()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(panic_payload) => {
+            let msg = panic_payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            tracing::error!(path = %path, panic = %msg, "Recovered from handler panic");
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "ok": false,
+                    "code": "INTERNAL_SERVER_ERROR",
+                    "error": "An unexpected internal error occurred.",
+                }),
+            )
+        }
+    }
+}
+
+async fn request_timeout_middleware(
+    req: axum::http::Request<axum::body::Body>,
+    next: middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    // Skip hard HTTP timeout on long-lived SSE / streaming report generation routes.
+    let is_streaming = path.contains("/stream")
+        || path.starts_with("/api/report")
+        || path.starts_with("/api/analyze")
+        || path.starts_with("/api/ask")
+        || path.starts_with("/api/packet-review")
+        || path.starts_with("/api/copilot/disclosures");
+    if is_streaming {
+        return next.run(req).await;
+    }
+    let timeout_secs = std::env::var("HTTP_REQUEST_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| (5..=600).contains(&s))
+        .unwrap_or(120);
+    match tokio::time::timeout(Duration::from_secs(timeout_secs), next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => json_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            json!({
+                "ok": false,
+                "code": "REQUEST_TIMEOUT",
+                "error": "Request exceeded server processing timeout.",
+            }),
+        ),
+    }
+}
+
+/// Graceful shutdown signal future handling both `SIGINT` (`Ctrl+C`) and Unix `SIGTERM`.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => { tracing::info!("Received SIGINT; draining in-flight HTTP requests"); }
+        _ = terminate => { tracing::info!("Received SIGTERM; draining in-flight HTTP requests"); }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,7 +1142,64 @@ pub fn build_probe_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Controls whether host applications with an external DB-backed scheduler (`SchedulerRunner`)
+/// already manage periodic background jobs like watched-ZIP sync and OSRM health recovery.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StartupBackgroundOptions {
+    /// When `true`, legacy `tokio::time::interval` loops for watched-ZIP sync and OSRM recovery
+    /// are skipped so they never run in duplicate alongside an external DB-backed scheduler.
+    pub external_scheduler_owns_periodic_jobs: bool,
+}
+
+/// Returns `true` when the built-in `open_estate` legacy watched-ZIP interval loop should spawn.
+pub fn should_spawn_legacy_sync_loop(
+    env: &EnvConfig,
+    run_mode: RunMode,
+    opts: StartupBackgroundOptions,
+) -> bool {
+    if opts.external_scheduler_owns_periodic_jobs || run_mode == RunMode::Web {
+        return false;
+    }
+    let auto_sync_enabled = match env.get("AUTO_SYNC_ENABLED") {
+        Some(raw) => is_truthy_flag(raw),
+        None => run_mode == RunMode::Scanner,
+    };
+    let sync_min: u64 = env
+        .get("SYNC_INTERVAL_MIN")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    auto_sync_enabled && sync_min > 0
+}
+
+/// Returns `true` when the built-in `open_estate` legacy OSRM health/recovery interval loop should spawn.
+///
+/// Standalone `open_estate` (`external_scheduler_owns_periodic_jobs == false`) keeps this lightweight
+/// header-only watcher enabled in all modes (including `RunMode::Web`), whereas host deployments with
+/// an external DB-backed scheduler skip it to avoid duplicate polling.
+pub fn should_spawn_legacy_osrm_loop(
+    env: &EnvConfig,
+    _run_mode: RunMode,
+    opts: StartupBackgroundOptions,
+) -> bool {
+    if opts.external_scheduler_owns_periodic_jobs {
+        return false;
+    }
+    crate::modules::commute::RoutingConfig::from_env(env).is_enabled()
+}
+
 pub fn spawn_startup_background_tasks(state: &AppState, default_port: u16) {
+    spawn_startup_background_tasks_with_options(
+        state,
+        default_port,
+        StartupBackgroundOptions::default(),
+    );
+}
+
+pub fn spawn_startup_background_tasks_with_options(
+    state: &AppState,
+    default_port: u16,
+    opts: StartupBackgroundOptions,
+) {
     let run_mode = RunMode::from_env(&state.env).unwrap_or(RunMode::All);
     if let Some(pool) = state.http.proxy_pool().cloned() {
         pool.start();
@@ -1118,10 +1338,6 @@ pub fn spawn_startup_background_tasks(state: &AppState, default_port: u16) {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("http://127.0.0.1:{default_port}"));
-    let auto_sync_enabled = match state.env.get("AUTO_SYNC_ENABLED") {
-        Some(raw) => is_truthy_flag(raw),
-        None => run_mode == RunMode::Scanner,
-    };
     let sync_min: u64 = state
         .env
         .get("SYNC_INTERVAL_MIN")
@@ -1132,7 +1348,7 @@ pub fn spawn_startup_background_tasks(state: &AppState, default_port: u16) {
         .get("SYNC_MAX_ZIPS_PER_TICK")
         .and_then(|s| s.trim().parse::<usize>().ok())
         .unwrap_or(5);
-    if run_mode != RunMode::Web && auto_sync_enabled && sync_min > 0 {
+    if should_spawn_legacy_sync_loop(&state.env, run_mode, opts) {
         let sync_state = state.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs((sync_min * 60).max(60)));
@@ -1153,7 +1369,7 @@ pub fn spawn_startup_background_tasks(state: &AppState, default_port: u16) {
         });
     }
 
-    if crate::modules::commute::RoutingConfig::from_env(&state.env).is_enabled() {
+    if should_spawn_legacy_osrm_loop(&state.env, run_mode, opts) {
         let poll_secs: u64 = state
             .env
             .get("OSRM_HEALTH_POLL_SECS")
@@ -1257,6 +1473,7 @@ pub async fn serve_http_with_hooks(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await
     .context("Axum HTTP server error")?;
     Ok(())
@@ -1310,6 +1527,7 @@ fn hold_permit_until_job_done(
 pub(crate) enum ReportResolution {
     Cached(CachedReportRecord),
     InFlight(Arc<ActiveJobHandle>),
+    RemoteInFlight(Box<crate::web::orchestrator::JobSnapshot>),
     Spawned(Arc<ActiveJobHandle>),
     RefreshLimited(crate::db::ReportRefreshStatus), // [feat/report-ux-likes]
 }
@@ -1376,6 +1594,7 @@ pub(crate) async fn resolve_or_spawn_detached(
         .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn resolve_or_spawn_detached_with_coords(
     state: &AppState,
     ip: &str,
@@ -1576,6 +1795,34 @@ pub(crate) async fn resolve_or_spawn_detached_with_facts_and_coords(
                     }
                 }
             }
+            // Cross-replica deduplication: if another live replica (different `worker_id`) is
+            // actively building this slug with a fresh heartbeat (`<= 45s`), join its DB-backed
+            // job instead of spawning a duplicate build that resets `report_build_queue`.
+            let my_worker = crate::shared::process_worker_id();
+            for check_slug in [canon_slug.as_str(), raw_slug.as_str()] {
+                if check_slug.is_empty() {
+                    continue;
+                }
+                if let Ok(Some(remote_job)) = st
+                    .db
+                    .get_active_build_queue_job_by_slug(check_slug, 45)
+                    .await
+                {
+                    let owned_by_other = remote_job
+                        .worker_id
+                        .as_deref()
+                        .map(|w| !w.is_empty() && w != my_worker)
+                        .unwrap_or(false);
+                    if owned_by_other && remote_job.status == "building" {
+                        let snap = crate::web::orchestrator::JobSnapshot::from_build_queue_job(
+                            remote_job,
+                            Some(raw_slug.clone()),
+                        );
+                        let _ = tx.send(Ok(ReportResolution::RemoteInFlight(Box::new(snap))));
+                        return;
+                    }
+                }
+            }
         }
 
         // Brand-new uncached build (or refresh=true): enforce `acquire_report_miss`
@@ -1629,6 +1876,44 @@ async fn wait_for_job_report(
     ReportJobManager::wait_on_handle(db, handle, wait_for_ai).await
 }
 
+async fn wait_for_remote_job_report(
+    state: &AppState,
+    snap: &crate::web::orchestrator::JobSnapshot,
+    wait_for_ai: bool,
+) -> Result<Value> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut lookup_slug = snap.slug.clone();
+    loop {
+        if let Some(rec) = get_cached_or_disk_report(state, &lookup_slug).await {
+            let ai_pend = rec
+                .report
+                .pointer("/meta/aiPending")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !wait_for_ai || !ai_pend {
+                return Ok(rec.report);
+            }
+        }
+        if let Some(cur) = state.job_mgr.resolve_job_status(&state.db, &snap.id).await {
+            if !cur.slug.is_empty() {
+                lookup_slug = cur.slug.clone();
+            }
+            if let Some(err) = cur.error {
+                return Ok(json!({ "error": err }));
+            }
+            if cur.done || (cur.ready && !wait_for_ai) {
+                if let Some(rec) = get_cached_or_disk_report(state, &lookup_slug).await {
+                    return Ok(rec.report);
+                }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(anyhow::anyhow!("Timed out waiting for remote report build"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 pub(crate) async fn get_cached_or_disk_report(
     state: &AppState,
     slug: &str,
@@ -1658,6 +1943,13 @@ pub(crate) async fn get_cached_or_disk_report(
                 return Some(rec);
             }
         }
+    }
+
+    if let Some(mut rec) =
+        crate::web::slug_resolve::get_cached_or_disk_report_by_alias(state, &clean).await
+    {
+        normalize_stored_report(&mut rec.report);
+        return Some(rec);
     }
     None
 }
@@ -1801,6 +2093,22 @@ async fn handle_vendor_pdfjs_css() -> Response {
     static_vendor_response(
         crate::web::render::PDFJS_VIEWER_MIN_CSS,
         "text/css; charset=utf-8",
+        86400,
+    )
+}
+
+async fn handle_vendor_three_module() -> Response {
+    static_vendor_response(
+        crate::web::render::THREE_MODULE_JS,
+        "application/javascript; charset=utf-8",
+        86400,
+    )
+}
+
+async fn handle_vendor_three_core() -> Response {
+    static_vendor_response(
+        crate::web::render::THREE_CORE_JS,
+        "application/javascript; charset=utf-8",
         86400,
     )
 }
@@ -2628,7 +2936,47 @@ async fn handle_report_enqueue(
     }
     // [/feat/chrome-extension]
     let body = parse_json_body(raw_body, 12, 2_000)?;
-    enforce_allowed_body_keys(&body, &["address", "refresh", "ai"]).map_err(map_guardrail)?;
+    enforce_allowed_body_keys(
+        &body,
+        &[
+            "address",
+            "refresh",
+            "ai",
+            "mode",
+            "rentalInputs",
+            "rental_inputs",
+            "askingRent",
+            "asking_rent",
+            "deposit",
+            "securityDeposit",
+            "security_deposit",
+            "leaseMonths",
+            "lease_months",
+            "petRent",
+            "pet_rent",
+            "parkingFee",
+            "parking_fee",
+            "otherFees",
+            "other_fees",
+            "petDeposit",
+            "pet_deposit",
+            "adminAppFees",
+            "admin_app_fees",
+            "lastMonthRequired",
+            "last_month_required",
+            "concessionMonthsFree",
+            "concession_months_free",
+            "includedUtilities",
+            "included_utilities",
+            "unitSqft",
+            "unit_sqft",
+            "unitBeds",
+            "unit_beds",
+            "unitBaths",
+            "unit_baths",
+        ],
+    )
+    .map_err(map_guardrail)?;
 
     let raw_addr = body.get("address").and_then(|v| v.as_str()).unwrap_or("");
     let address = validate_street_address_input(raw_addr).map_err(map_guardrail)?;
@@ -2637,11 +2985,16 @@ async fn handle_report_enqueue(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let run_ai = body.get("ai").and_then(|v| v.as_bool()).unwrap_or(true);
+    let rental_overrides = extract_renter_overrides_from_value(&body);
+    let given_facts = rental_overrides
+        .as_ref()
+        .and_then(|ov| serde_json::to_value(ov).ok())
+        .map(|v| json!({ "rentalInputs": v }));
     let ip = resolve_client_ip_from_req(&state, &headers, &extensions);
     let create_vid = !is_browser_extension_origin(&headers, &state.env);
     let raw_slug_hint = slugify(&address);
 
-    match resolve_or_spawn_detached(&state, &ip, &address, run_ai, refresh)
+    match resolve_or_spawn_detached_with_facts(&state, &ip, &address, given_facts, run_ai, refresh)
         .await
         .map_err(map_guardrail)?
     {
@@ -2696,7 +3049,52 @@ async fn handle_report_enqueue(
                     "cached": false,
                     "slug": snap.slug,
                     "jobId": snap.id,
+                    "step": snap.step,
+                    "progressPct": snap.progress_pct,
+                    "completedStages": snap.completed_stages,
+                    "totalStages": snap.total_stages,
+                    "activeStages": snap.active_stages,
+                    "stages": snap.stages,
+                    "seq": snap.seq,
                 }),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
+            );
+            apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
+            Ok(resp)
+        }
+        ReportResolution::RemoteInFlight(snap) => {
+            let new_vid = record_search_for_request(
+                &state,
+                &headers,
+                create_vid,
+                &snap.slug,
+                Some(&snap.raw_slug),
+                Some(&snap.address),
+            )
+            .await;
+            let mut resp = json_response(
+                StatusCode::ACCEPTED,
+                json!({
+                    "ok": true,
+                    "status": "building",
+                    "cached": false,
+                    "slug": snap.slug,
+                    "jobId": snap.id,
+                    "step": snap.step,
+                    "progressPct": snap.progress_pct,
+                    "completedStages": snap.completed_stages,
+                    "totalStages": snap.total_stages,
+                    "activeStages": snap.active_stages,
+                    "stages": snap.stages,
+                    "seq": snap.seq,
+                }),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
             );
             apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
             Ok(resp)
@@ -2720,7 +3118,18 @@ async fn handle_report_enqueue(
                     "cached": false,
                     "slug": snap.slug,
                     "jobId": snap.id,
+                    "step": snap.step,
+                    "progressPct": snap.progress_pct,
+                    "completedStages": snap.completed_stages,
+                    "totalStages": snap.total_stages,
+                    "activeStages": snap.active_stages,
+                    "stages": snap.stages,
+                    "seq": snap.seq,
                 }),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
             );
             apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
             Ok(resp)
@@ -2747,9 +3156,19 @@ async fn handle_report_page(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     Query(q): Query<ReportPageQuery>,
 ) -> ApiResult {
     let raw_addr = q.address.unwrap_or_default();
+    let rental_overrides = parse_renter_overrides_from_query(raw_query.as_deref().unwrap_or(""));
+    let rental_qs = rental_overrides
+        .as_ref()
+        .map(encode_renter_overrides_query_string)
+        .filter(|s| !s.is_empty());
+    let given_facts = rental_overrides
+        .as_ref()
+        .and_then(|ov| serde_json::to_value(ov).ok())
+        .map(|v| json!({ "rentalInputs": v }));
     if raw_addr.trim().is_empty() {
         let mut resp = StatusCode::FOUND.into_response();
         resp.headers_mut()
@@ -2819,7 +3238,10 @@ async fn handle_report_page(
                     .authorize_report(&state, &rec_slug, Some(rec), &headers, "", wants_html)
                     .await?
                     .record;
-                let loc = format!("/r/{}/", urlencoding::encode(&rec.slug));
+                let loc = match rental_qs.as_deref() {
+                    Some(qs) => format!("/r/{}/?{qs}", urlencoding::encode(&rec.slug)),
+                    None => format!("/r/{}/", urlencoding::encode(&rec.slug)),
+                };
                 let mut resp = StatusCode::FOUND.into_response();
                 if let Ok(hv) = HeaderValue::from_str(&loc) {
                     resp.headers_mut().insert(header::LOCATION, hv);
@@ -2847,14 +3269,29 @@ async fn handle_report_page(
         let safe_brand = html_escape::encode_text(&brand_name);
         let brand_wordmark = format_brand_wordmark_html(&brand_name);
         let safe_addr = html_escape::encode_text(&address);
-        let payload_json = serde_json::to_string(&json!({
+        let mut enqueue_payload = json!({
             "address": address,
             "refresh": refresh,
             "ai": run_ai,
-        }))
-        .unwrap_or_else(|_| "{}".to_string());
+        });
+        if let Some(ref ov) = rental_overrides {
+            if let Ok(ov_val) = serde_json::to_value(ov) {
+                if let Some(obj) = enqueue_payload.as_object_mut() {
+                    obj.insert("rentalInputs".into(), ov_val);
+                }
+            }
+        }
+        let payload_json = serde_json::to_string(&enqueue_payload)
+            .unwrap_or_else(|_| "{}".to_string());
+        let rental_qs_suffix_json = serde_json::to_string(
+            &rental_qs
+                .as_deref()
+                .map(|qs| format!("?{qs}"))
+                .unwrap_or_default(),
+        )
+        .unwrap_or_else(|_| "\"\"".to_string());
         let shell_html = format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{safe_brand} — Preparing Report</title>{fav}<style>:root,html[data-theme="light"]{{color-scheme:light;--bg:#f5f6f8;--surface:#ffffff;--ink:#111827;--ink2:#374151;--muted:#6b7280;--line:#e5e7eb;--brand:#0f766e;--link:#0f766e;--step-bg:#effcf8;--step-bd:#c7efe4;--step-fg:#0f766e;--spin-track:#99f6e4;--err-bg:#fef2f2;--err-bd:#fecaca;--err-fg:#b91c1c;--shadow:0 12px 32px -18px rgba(17,24,39,.18)}}@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--ink2:#cbd5e1;--muted:#94a3b8;--line:#334155;--brand:#14b8a6;--link:#5eead4;--step-bg:rgba(20,184,166,.15);--step-bd:rgba(45,212,191,.35);--step-fg:#5eead4;--spin-track:rgba(45,212,191,.28);--err-bg:rgba(220,38,38,.18);--err-bd:rgba(248,113,113,.4);--err-fg:#fecaca;--shadow:0 16px 36px -16px rgba(0,0,0,.68)}}}}html[data-theme="dark"]{{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--ink2:#cbd5e1;--muted:#94a3b8;--line:#334155;--brand:#14b8a6;--link:#5eead4;--step-bg:rgba(20,184,166,.15);--step-bd:rgba(45,212,191,.35);--step-fg:#5eead4;--spin-track:rgba(45,212,191,.28);--err-bg:rgba(220,38,38,.18);--err-bd:rgba(248,113,113,.4);--err-fg:#fecaca;--shadow:0 16px 36px -16px rgba(0,0,0,.68)}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;padding:20px}}.card{{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:540px;width:100%;box-shadow:var(--shadow)}}.logo{{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:19px;margin-bottom:16px;color:var(--ink);text-decoration:none}}.logo .logo-mark{{width:32px;height:32px;flex:0 0 32px;display:block}}.logo b{{color:var(--brand)}}h1{{font-size:21px;margin:0 0 8px}}.step{{margin-top:14px;padding:12px 14px;background:var(--step-bg);border:1px solid var(--step-bd);border-radius:10px;color:var(--step-fg);font-size:14px;font-weight:600;display:flex;align-items:center;gap:10px}}.step p{{margin:0}}.step strong{{color:var(--ink)}}.step.err{{background:var(--err-bg);border-color:var(--err-bd);color:var(--err-fg)}}.spin{{width:15px;height:15px;border-radius:50%;border:2.2px solid var(--spin-track);border-top-color:var(--brand);animation:sp .8s linear infinite;flex:0 0 auto}}.step.err .spin{{display:none}}@keyframes sp{{to{{transform:rotate(360deg)}}}}.hint{{margin:14px 0 0;font-size:13.5px;color:var(--muted)}}.hint a{{color:var(--link);font-weight:700;text-decoration:none}}.hint a:hover{{text-decoration:underline}}</style></head><body><main class="card" id="preparingReportCard"><a class="logo" href="/">{mark}<span>{brand_wordmark}</span></a><h1>Preparing report</h1><div class="step" id="oeStepBox"><span class="spin" aria-hidden="true"></span><p id="oeStatus">Initializing report build for <strong>{safe_addr}</strong>…</p></div><noscript><p class="hint">JavaScript is required to initialize an interactive report build. <a href="/">Return home</a>.</p></noscript></main><script>(async()=>{{const st=document.getElementById('oeStatus');const box=document.getElementById('oeStepBox');const showErr=(m)=>{{if(box)box.classList.add('err');if(st)st.textContent=m;}};try{{const p={payload_json};const r=await fetch('/api/report/enqueue',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(p)}});const j=await r.json();if(j&&j.slug&&(j.status==='cached'||r.status===200)){{location.replace('/r/'+encodeURIComponent(j.slug)+'/');return;}}if(j&&j.jobId){{const poll=async()=>{{const sr=await fetch('/api/job/'+encodeURIComponent(j.jobId));const sj=await sr.json();if(sj&&sj.done&&sj.slug){{location.replace('/r/'+encodeURIComponent(sj.slug)+'/');return;}}if(sj&&sj.error){{showErr(sj.error);return;}}setTimeout(poll,1200);}};poll();return;}}showErr((j&&j.error)||'Unable to enqueue report.');}}catch(e){{showErr('Request failed.');}}}})();</script></body></html>"#,
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>{safe_brand} — Preparing Report</title>{fav}<style>:root,html[data-theme="light"]{{color-scheme:light;--bg:#f5f6f8;--surface:#ffffff;--ink:#111827;--ink2:#374151;--muted:#6b7280;--line:#e5e7eb;--brand:#0f766e;--link:#0f766e;--step-bg:#effcf8;--step-bd:#c7efe4;--step-fg:#0f766e;--spin-track:#99f6e4;--err-bg:#fef2f2;--err-bd:#fecaca;--err-fg:#b91c1c;--shadow:0 12px 32px -18px rgba(17,24,39,.18)}}@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--ink2:#cbd5e1;--muted:#94a3b8;--line:#334155;--brand:#14b8a6;--link:#5eead4;--step-bg:rgba(20,184,166,.15);--step-bd:rgba(45,212,191,.35);--step-fg:#5eead4;--spin-track:rgba(45,212,191,.28);--err-bg:rgba(220,38,38,.18);--err-bd:rgba(248,113,113,.4);--err-fg:#fecaca;--shadow:0 16px 36px -16px rgba(0,0,0,.68)}}}}html[data-theme="dark"]{{color-scheme:dark;--bg:#0b1120;--surface:#111827;--ink:#f1f5f9;--ink2:#cbd5e1;--muted:#94a3b8;--line:#334155;--brand:#14b8a6;--link:#5eead4;--step-bg:rgba(20,184,166,.15);--step-bd:rgba(45,212,191,.35);--step-fg:#5eead4;--spin-track:rgba(45,212,191,.28);--err-bg:rgba(220,38,38,.18);--err-bd:rgba(248,113,113,.4);--err-fg:#fecaca;--shadow:0 16px 36px -16px rgba(0,0,0,.68)}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;padding:20px}}.card{{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px 32px;max-width:540px;width:100%;box-shadow:var(--shadow)}}.logo{{display:inline-flex;align-items:center;gap:9px;font-weight:800;font-size:19px;margin-bottom:16px;color:var(--ink);text-decoration:none}}.logo .logo-mark{{width:32px;height:32px;flex:0 0 32px;display:block}}.logo b{{color:var(--brand)}}h1{{font-size:21px;margin:0 0 8px}}.step{{margin-top:14px;padding:12px 14px;background:var(--step-bg);border:1px solid var(--step-bd);border-radius:10px;color:var(--step-fg);font-size:14px;font-weight:600;display:flex;align-items:center;gap:10px}}.step p{{margin:0}}.step strong{{color:var(--ink)}}.step.err{{background:var(--err-bg);border-color:var(--err-bd);color:var(--err-fg)}}.spin{{width:15px;height:15px;border-radius:50%;border:2.2px solid var(--spin-track);border-top-color:var(--brand);animation:sp .8s linear infinite;flex:0 0 auto}}.step.err .spin{{display:none}}@keyframes sp{{to{{transform:rotate(360deg)}}}}.hint{{margin:14px 0 0;font-size:13.5px;color:var(--muted)}}.hint a{{color:var(--link);font-weight:700;text-decoration:none}}.hint a:hover{{text-decoration:underline}}</style></head><body><main class="card" id="preparingReportCard"><a class="logo" href="/">{mark}<span>{brand_wordmark}</span></a><h1>Preparing report</h1><div class="step" id="oeStepBox"><span class="spin" aria-hidden="true"></span><p id="oeStatus">Initializing report build for <strong>{safe_addr}</strong>…</p></div><noscript><p class="hint">JavaScript is required to initialize an interactive report build. <a href="/">Return home</a>.</p></noscript></main><script>(async()=>{{const st=document.getElementById('oeStatus');const box=document.getElementById('oeStepBox');let lastSeq=0;const showErr=(m)=>{{if(box)box.classList.add('err');if(st)st.textContent=m;}};const applyStatus=(sj)=>{{if(!sj||!st)return;const sq=Number(sj.seq)||0;if(sq>0&&sq<lastSeq&&!sj.ready&&!sj.done&&!sj.error)return;if(sq>lastSeq)lastSeq=sq;if(sj.step){{const pct=Number(sj.progressPct)||0;st.textContent=pct>0&&pct<100?(pct+'% · '+sj.step):sj.step;}}}};try{{const p={payload_json};const qsSuffix={rental_qs_suffix_json};const r=await fetch('/api/report/enqueue',{{method:'POST',cache:'no-store',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(p)}});const j=await r.json();if(j&&j.slug&&(j.status==='cached'||r.status===200)){{location.replace('/r/'+encodeURIComponent(j.slug)+'/'+qsSuffix);return;}}if(j&&j.jobId){{applyStatus(j);const poll=async()=>{{try{{const sr=await fetch('/api/job/'+encodeURIComponent(j.jobId)+'?t='+Date.now(),{{cache:'no-store'}});if(sr.ok){{const sj=await sr.json();if(sj&&sj.error){{showErr(sj.error);return;}}applyStatus(sj);if(sj&&(sj.ready||sj.done)&&sj.slug){{location.replace('/r/'+encodeURIComponent(sj.slug)+'/'+qsSuffix);return;}}}}}}catch{{}}setTimeout(poll,850);}};poll();return;}}showErr((j&&j.error)||'Unable to enqueue report.');}}catch(e){{showErr('Request failed.');}}}})();</script></body></html>"#,
             fav = crate::web::favicon::FAVICON_HEAD_TAGS.as_str(),
             mark = crate::web::favicon::logo_mark_img(32),
         );
@@ -2869,7 +3306,15 @@ async fn handle_report_page(
         return Ok(resp);
     }
 
-    match resolve_or_spawn_detached_with_coords(&state, &ip, &address, coord_hint, run_ai, refresh)
+    match resolve_or_spawn_detached_with_facts_and_coords(
+        &state,
+        &ip,
+        &address,
+        given_facts,
+        coord_hint,
+        run_ai,
+        refresh,
+    )
         .await
         .map_err(map_guardrail)?
     {
@@ -2897,7 +3342,10 @@ async fn handle_report_page(
                 Some(&rec.display_address),
             )
             .await;
-            let loc = format!("/r/{}/", urlencoding::encode(&rec.slug));
+            let loc = match rental_qs.as_deref() {
+                Some(qs) => format!("/r/{}/?{qs}", urlencoding::encode(&rec.slug)),
+                None => format!("/r/{}/", urlencoding::encode(&rec.slug)),
+            };
             let mut resp = StatusCode::FOUND.into_response();
             if let Ok(hv) = HeaderValue::from_str(&loc) {
                 resp.headers_mut().insert(header::LOCATION, hv);
@@ -2933,6 +3381,40 @@ async fn handle_report_page(
             let html = inject_script_before_body_end(html, state.hooks.extra_client_script());
             let (html, oe_cookie) = prepare_oe_session_for_html(&state.env, &headers, html);
             let mut resp = html_response(StatusCode::ACCEPTED, html);
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
+            );
+            attach_optional_set_cookie(&mut resp, oe_cookie);
+            apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
+            Ok(resp)
+        }
+        ReportResolution::RemoteInFlight(snap) => {
+            let new_vid = record_search_for_request(
+                &state,
+                &headers,
+                true,
+                &snap.slug,
+                Some(&snap.raw_slug),
+                Some(&snap.address),
+            )
+            .await;
+            let html = render_job_html_with_brand(
+                &snap.id,
+                &snap.address,
+                &snap.slug,
+                &snap.raw_slug,
+                &snap.step,
+                &lang.to_string(),
+                &state.env.brand_name(),
+            );
+            let html = inject_script_before_body_end(html, state.hooks.extra_client_script());
+            let (html, oe_cookie) = prepare_oe_session_for_html(&state.env, &headers, html);
+            let mut resp = html_response(StatusCode::ACCEPTED, html);
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
+            );
             attach_optional_set_cookie(&mut resp, oe_cookie);
             apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
             Ok(resp)
@@ -2952,10 +3434,22 @@ async fn handle_job_status(
     match state.job_mgr.resolve_job_status(&state.db, &id).await {
         Some(snap) => {
             let mut resp = (StatusCode::OK, Json(snap)).into_response();
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
+            );
             apply_security_headers(resp.headers_mut());
             resp
         }
-        None => json_response(StatusCode::NOT_FOUND, json!({ "error": "job_not_found" })),
+        None => {
+            let mut resp =
+                json_response(StatusCode::NOT_FOUND, json!({ "error": "job_not_found" }));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, max-age=0"),
+            );
+            resp
+        }
     }
 }
 
@@ -2971,10 +3465,19 @@ async fn handle_job_step(
             }
         }
         let mut resp = (StatusCode::OK, Json(snap)).into_response();
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, max-age=0"),
+        );
         apply_security_headers(resp.headers_mut());
         resp
     } else {
-        json_response(StatusCode::NOT_FOUND, json!({ "error": "job_not_found" }))
+        let mut resp = json_response(StatusCode::NOT_FOUND, json!({ "error": "job_not_found" }));
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, max-age=0"),
+        );
+        resp
     }
 }
 
@@ -3001,10 +3504,21 @@ async fn attach_live_report_ux_fields(
     db: &DbStore,
     env: &EnvConfig,
     slug: &str,
-    cached_hint: Option<&CachedReportRecord>,
+    updated_at_hint: Option<&str>,
     report: &mut Value,
 ) {
-    if let Ok(rs) = db.get_report_refresh_status(slug, cached_hint).await {
+    let generated_at_hint = report
+        .pointer("/meta/generatedAt")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    if let Ok(rs) = db
+        .get_report_refresh_status_with_timestamps(
+            slug,
+            generated_at_hint.as_deref(),
+            updated_at_hint,
+        )
+        .await
+    {
         if let Some(mobj) = report.get_mut("meta").and_then(Value::as_object_mut) {
             if let Some(lr) = rs.last_refreshed_at {
                 mobj.insert("lastRefreshedAt".into(), json!(lr));
@@ -3157,6 +3671,136 @@ async fn ensure_report_parcel_outlines(state: &AppState, slug: &str, report: &mu
     }
 }
 
+/// Serves content-hashed static report bundles (`report-shell.<hash>.css`, `report-app.<hash>.js`,
+/// `report-widgets.<hash>.js`, `i18next.<hash>.js`, `i18n-res.<hash>.js`, and extension bundles such
+/// as `commercial-ui.<hash>.js`) with 1-year immutable CDN caching as a local fallback when
+/// Cloudflare Workers Static Assets is not fronting the origin.
+async fn handle_static_asset_get(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+) -> Response {
+    let resolved = crate::web::render::resolve_embedded_static_asset(&filename)
+        .or_else(|| state.hooks.resolve_static_asset(&filename));
+    let Some((content_type, bytes)) = resolved else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "ok": false, "code": "NOT_FOUND", "error": "Static asset not found." }),
+        );
+    };
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    if let Ok(ct) = HeaderValue::from_str(content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-site"),
+    );
+    apply_security_headers(resp.headers_mut());
+    resp
+}
+
+/// Asynchronous `oe_session` / CSRF bootstrap endpoint so anonymous HTML report pages can remain
+/// CDN-cacheable without emitting `Set-Cookie` on `GET /r/:slug`.
+async fn handle_session_bootstrap(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("cross-site"))
+    {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "ok": false,
+                "code": "CSRF_CROSS_SITE_REJECTED",
+                "error": "Cross-site session bootstrap requests are not permitted.",
+            }),
+        );
+    }
+    let (csrf_token, set_cookie) =
+        crate::web::internal_auth::mint_or_resolve_oe_session_bootstrap(&state.env, &headers);
+    let mut resp = json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "csrfToken": csrf_token,
+        }),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store, max-age=0"),
+    );
+    attach_optional_set_cookie(&mut resp, set_cookie);
+    resp
+}
+
+fn should_use_external_static_assets(env: &EnvConfig, headers: &HeaderMap) -> Option<String> {
+    let header_external = headers
+        .get("x-openestate-static-assets-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().eq_ignore_ascii_case("external"))
+        .unwrap_or(false);
+    let env_external = env
+        .get("OPEN_ESTATE_EXTERNALIZE_ASSETS")
+        .or_else(|| env.get("CLOUDFLARE_STATIC_ASSETS"))
+        .map(is_truthy_flag)
+        .unwrap_or(false);
+    // Security: NEVER accept an external script/stylesheet origin from untrusted HTTP request
+    // headers (`x-openestate-static-assets-base`). Only server-side `STATIC_ASSETS_BASE_URL`
+    // may specify a cross-origin static assets base URL; otherwise use same-origin `/static/...`.
+    let env_base = env
+        .get("STATIC_ASSETS_BASE_URL")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if header_external || env_external || env_base.is_some() {
+        Some(env_base.unwrap_or("").trim_end_matches('/').to_string())
+    } else {
+        None
+    }
+}
+
+fn request_has_viewer_auth_credentials(
+    headers: &HeaderMap,
+    raw_query: &str,
+    hooks: &dyn crate::web::hooks::ServerExtensionHooks,
+) -> bool {
+    for hdr in [
+        "authorization",
+        "x-api-key",
+        "x-openestate-ops-token",
+        "x-openestate-admin-token",
+        "x-openestate-session-token",
+        "x-proxy-auth-secret",
+        "x-openestate-internal-key",
+    ] {
+        if headers.contains_key(hdr) {
+            return true;
+        }
+    }
+    if raw_query_has_share_or_api_key(raw_query) {
+        return true;
+    }
+    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        if cookie.contains("oe_copilot_session=") || cookie.contains("open_estate_admin=") {
+            return true;
+        }
+    }
+    hooks.has_viewer_auth_credentials(headers, raw_query)
+}
+
+fn anonymous_edge_cache_opt_in(env: &EnvConfig) -> bool {
+    env.get("PUBLIC_ANONYMOUS_EDGE_CACHE")
+        .map(is_truthy_flag)
+        .unwrap_or(false)
+}
+
 fn enforce_private_no_store_headers(headers: &mut HeaderMap) {
     headers.insert(
         header::CACHE_CONTROL,
@@ -3177,10 +3821,35 @@ async fn handle_rendered_report(
     RawQuery(raw_query): RawQuery,
 ) -> Response {
     let raw_q_str = raw_query.as_deref().unwrap_or("");
+    let clean_req_slug = crate::web::slug_resolve::sanitize_slug(&slug);
     let mut auth = match authorize_cached_report(&state, &slug, &headers, raw_q_str, true).await {
         Ok(auth) => auth,
-        Err(resp) => return resp,
+        Err(resp) => {
+            if resp.status() == StatusCode::NOT_FOUND && !raw_query_has_share_or_api_key(raw_q_str) {
+                if let Some(redirect_resp) =
+                    crate::web::slug_resolve::resolve_uncached_report_slug_redirect(
+                        &state,
+                        &clean_req_slug,
+                        raw_q_str,
+                    )
+                    .await
+                {
+                    return redirect_resp;
+                }
+            }
+            return resp;
+        }
     };
+    if !clean_req_slug.is_empty()
+        && auth.record.slug != clean_req_slug
+        && !auth.is_shared_visit
+        && !raw_query_has_share_or_api_key(raw_q_str)
+    {
+        return crate::web::slug_resolve::canonical_report_slug_redirect(
+            &auth.record.slug,
+            raw_q_str,
+        );
+    }
     maybe_resume_ai_in_bg(&state, &auth.record.slug, &auth.record.report);
     let private_reports = state
         .env
@@ -3190,31 +3859,57 @@ async fn handle_rendered_report(
     let is_shared_visit = auth.is_shared_visit || raw_query_has_share_or_api_key(raw_q_str);
     let ai_pending = report_ai_pending(&auth.record.report);
     let reg_snap = state.extension_hub.snapshot();
+    let external_static_base = should_use_external_static_assets(&state.env, &headers);
+    let html_variant = if external_static_base.is_some() {
+        "html-ext"
+    } else {
+        "html"
+    };
     let policy = evaluate_report_cache_policy(
         &auth.record.slug,
         &auth.record.updated_at,
         &reg_snap,
-        "html",
+        html_variant,
         private_reports,
         is_shared_visit,
         ai_pending,
     );
+    let rental_overrides = parse_renter_overrides_from_query(raw_q_str);
+    let has_rental_overrides = rental_overrides.is_some();
     let internal_auth = internal_auth_required(&state.env);
+    let viewer_has_creds =
+        request_has_viewer_auth_credentials(&headers, raw_q_str, state.hooks.as_ref());
+    let allow_anon_edge =
+        anonymous_edge_cache_opt_in(&state.env) && !viewer_has_creds && !private_reports && !has_rental_overrides;
+    let can_early_304 = policy.public_cacheable
+        && !viewer_has_creds
+        && !has_rental_overrides
+        && (allow_anon_edge || (!internal_auth && state.hooks.extra_client_script().is_none()));
+    if can_early_304 {
+        if let Some(ref etag) = policy.etag {
+            if if_none_match_matches(&headers, etag) {
+                return not_modified_response(&policy);
+            }
+        }
+    }
     let _ = state
         .extension_hub
         .enqueue_lazy_for_report(&state.db, &auth.record.slug, &auth.record.report, "first_visit", None)
         .await;
     let _ = crate::lazy::merge_ready_artifacts_into_report(&state.db, &mut auth.record.report).await;
-    let hint = auth.record.clone();
+    let updated_at_hint = auth.record.updated_at.clone();
     attach_live_report_ux_fields(
         &state.db,
         &state.env,
         &auth.record.slug,
-        Some(&hint),
+        Some(updated_at_hint.as_str()),
         &mut auth.record.report,
     )
     .await;
     ensure_report_parcel_outlines(&state, &auth.record.slug, &mut auth.record.report).await;
+    if let Some(ref ov) = rental_overrides {
+        apply_renter_overrides_to_report(&mut auth.record.report, ov);
+    }
     apply_runtime_module_filter(&mut auth.record.report, &reg_snap);
     let redaction = state
         .hooks
@@ -3226,7 +3921,15 @@ async fn handle_rendered_report(
             &mut auth.record.report,
         )
         .await;
-    let force_private = internal_auth || redaction.redacted || redaction.private_cache;
+    let force_private = if allow_anon_edge && !redaction.private_cache {
+        false
+    } else {
+        viewer_has_creds
+            || internal_auth
+            || has_rental_overrides
+            || redaction.redacted
+            || redaction.private_cache
+    };
     let is_public_cache = policy.public_cacheable && !force_private;
     if is_public_cache {
         if let Some(ref etag) = policy.etag {
@@ -3235,16 +3938,37 @@ async fn handle_rendered_report(
             }
         }
     }
-    let html = render_report_html_with_brand(
-        &auth.record.report,
-        &state.env.brand_name(),
-        &state.env.brand_domain(),
-    );
-    let html = inject_script_before_body_end(html, state.hooks.extra_client_script());
+    let html = if let Some(ref static_base) = external_static_base {
+        let extra_src = state.hooks.extra_client_script_static_url(static_base);
+        let rendered = crate::web::render::render_report_html_externalized(
+            &auth.record.report,
+            &state.env.brand_name(),
+            &state.env.brand_domain(),
+            static_base,
+            extra_src.as_deref(),
+        );
+        if extra_src.is_some() {
+            rendered
+        } else {
+            inject_script_before_body_end(rendered, state.hooks.extra_client_script())
+        }
+    } else {
+        let rendered = render_report_html_with_brand(
+            &auth.record.report,
+            &state.env.brand_name(),
+            &state.env.brand_domain(),
+        );
+        inject_script_before_body_end(rendered, state.hooks.extra_client_script())
+    };
     let html = state.hooks.customize_report_html(&state, &auth, html).await;
     let personalize_session = !is_public_cache;
     let (html, oe_cookie) = if personalize_session {
         prepare_oe_session_for_html(&state.env, &headers, html)
+    } else if internal_auth {
+        (
+            crate::web::internal_auth::inject_anonymous_csrf_bootstrap_wrapper(html),
+            None,
+        )
     } else {
         (html, None)
     };
@@ -3322,22 +4046,56 @@ async fn handle_report_json(
         is_shared_visit,
         ai_pending,
     );
+    let rental_overrides = parse_renter_overrides_from_query(raw_q_str);
+    let has_rental_overrides = rental_overrides.is_some();
     let internal_auth = internal_auth_required(&state.env);
+    let viewer_has_creds =
+        request_has_viewer_auth_credentials(&headers, raw_q_str, state.hooks.as_ref());
+    let allow_anon_edge =
+        anonymous_edge_cache_opt_in(&state.env) && !viewer_has_creds && !private_reports && !has_rental_overrides;
+    let can_early_304 = policy.public_cacheable
+        && !viewer_has_creds
+        && !has_rental_overrides
+        && (allow_anon_edge || (!internal_auth && state.hooks.extra_client_script().is_none()));
+    if can_early_304 {
+        if let Some(ref etag) = policy.etag {
+            if if_none_match_matches(&headers, etag) {
+                return not_modified_response(&policy);
+            }
+        }
+    }
     let _ = state
         .extension_hub
         .enqueue_lazy_for_report(&state.db, &rec.slug, &rec.report, "first_visit", None)
         .await;
     let _ = crate::lazy::merge_ready_artifacts_into_report(&state.db, &mut rec.report).await;
-    let hint = rec.clone();
-    attach_live_report_ux_fields(&state.db, &state.env, &rec.slug, Some(&hint), &mut rec.report)
-        .await;
+    let updated_at_hint = rec.updated_at.clone();
+    attach_live_report_ux_fields(
+        &state.db,
+        &state.env,
+        &rec.slug,
+        Some(updated_at_hint.as_str()),
+        &mut rec.report,
+    )
+    .await;
     ensure_report_parcel_outlines(&state, &rec.slug, &mut rec.report).await;
+    if let Some(ref ov) = rental_overrides {
+        apply_renter_overrides_to_report(&mut rec.report, ov);
+    }
     apply_runtime_module_filter(&mut rec.report, &reg_snap);
     let redaction = state
         .hooks
         .redact_report_for_viewer(&state, &headers, raw_q_str, &rec.slug, &mut rec.report)
         .await;
-    let force_private = internal_auth || redaction.redacted || redaction.private_cache;
+    let force_private = if allow_anon_edge && !redaction.private_cache {
+        false
+    } else {
+        viewer_has_creds
+            || internal_auth
+            || has_rental_overrides
+            || redaction.redacted
+            || redaction.private_cache
+    };
     if policy.public_cacheable && !force_private {
         if let Some(ref etag) = policy.etag {
             if if_none_match_matches(&headers, etag) {
@@ -3673,7 +4431,7 @@ async fn handle_api_report_post(
     let req_host = req_host_str(&headers);
     verify_same_origin(&headers, req_host, &state.env).map_err(map_guardrail)?;
     let body = parse_json_body(raw_body, 12, 2_000)?;
-    // [feat/cre-mode] allows mode, cre, asset_class, assetClass
+    // [feat/cre-mode] allows mode, cre, asset_class, assetClass + rental overrides
     enforce_allowed_body_keys(
         &body,
         &[
@@ -3688,6 +4446,37 @@ async fn handle_api_report_post(
             "assetClass",
             "lat",
             "lon",
+            "rentalInputs",
+            "rental_inputs",
+            "askingRent",
+            "asking_rent",
+            "deposit",
+            "securityDeposit",
+            "security_deposit",
+            "leaseMonths",
+            "lease_months",
+            "petRent",
+            "pet_rent",
+            "parkingFee",
+            "parking_fee",
+            "otherFees",
+            "other_fees",
+            "petDeposit",
+            "pet_deposit",
+            "adminAppFees",
+            "admin_app_fees",
+            "lastMonthRequired",
+            "last_month_required",
+            "concessionMonthsFree",
+            "concession_months_free",
+            "includedUtilities",
+            "included_utilities",
+            "unitSqft",
+            "unit_sqft",
+            "unitBeds",
+            "unit_beds",
+            "unitBaths",
+            "unit_baths",
         ],
     )
     .map_err(map_guardrail)?;
@@ -3763,6 +4552,12 @@ async fn execute_api_report(
         .to_ascii_lowercase();
 
     let ip = resolve_client_ip_from_req(state, headers, extensions);
+    let rental_overrides = extract_renter_overrides_from_value(&body)
+        .or_else(|| parse_renter_overrides_from_query(raw_query));
+    let rental_given_facts = rental_overrides
+        .as_ref()
+        .and_then(|ov| serde_json::to_value(ov).ok())
+        .map(|v| json!({ "rentalInputs": v }));
 
     let (mut report, final_slug, cache_hit) = if !req_slug.is_empty() && address.is_empty() {
         if let Some(rec_raw) = get_cached_or_disk_report(state, &req_slug).await {
@@ -3842,6 +4637,30 @@ async fn execute_api_report(
                             .unwrap_or_else(|| handle.snapshot().slug);
                         (rep, sl, false)
                     }
+                    ReportResolution::RemoteInFlight(snap) => {
+                        let wait_ai = run_ai && state.env.llm_configured();
+                        let rep = Box::pin(wait_for_remote_job_report(state, &snap, wait_ai))
+                            .await
+                            .map_err(map_anyhow)?;
+                        if let Some(err_code) = rep.get("error").and_then(|v| v.as_str()) {
+                            return Ok(json_response(
+                                StatusCode::NOT_FOUND,
+                                json!({
+                                    "ok": false,
+                                    "code": err_code,
+                                    "error": err_code,
+                                    "warnings": rep.get("warnings").cloned().unwrap_or_else(|| json!([])),
+                                }),
+                            ));
+                        }
+                        let sl = rep
+                            .pointer("/meta/slug")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| snap.slug.clone());
+                        (rep, sl, false)
+                    }
                     ReportResolution::RefreshLimited(st) => {
                         return Ok(daily_refresh_limit_response(
                             st.next_refresh_at.as_deref(),
@@ -3861,8 +4680,14 @@ async fn execute_api_report(
             q.lat.or_else(|| body.get("lat").and_then(|v| v.as_f64())),
             q.lon.or_else(|| body.get("lon").and_then(|v| v.as_f64())),
         );
-        match resolve_or_spawn_detached_with_coords(
-            state, &ip, &address, coord_hint, run_ai, refresh,
+        match resolve_or_spawn_detached_with_facts_and_coords(
+            state,
+            &ip,
+            &address,
+            rental_given_facts,
+            coord_hint,
+            run_ai,
+            refresh,
         )
         .await
         .map_err(map_guardrail)?
@@ -3903,6 +4728,30 @@ async fn execute_api_report(
                     .unwrap_or_else(|| handle.snapshot().slug);
                 (rep, sl, false)
             }
+            ReportResolution::RemoteInFlight(snap) => {
+                let wait_ai = run_ai && state.env.llm_configured();
+                let rep = Box::pin(wait_for_remote_job_report(state, &snap, wait_ai))
+                    .await
+                    .map_err(map_anyhow)?;
+                if let Some(err_code) = rep.get("error").and_then(|v| v.as_str()) {
+                    return Ok(json_response(
+                        StatusCode::NOT_FOUND,
+                        json!({
+                            "ok": false,
+                            "code": err_code,
+                            "error": err_code,
+                            "warnings": rep.get("warnings").cloned().unwrap_or_else(|| json!([])),
+                        }),
+                    ));
+                }
+                let sl = rep
+                    .pointer("/meta/slug")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| snap.slug.clone());
+                (rep, sl, false)
+            }
             // [feat/report-ux-likes]
             ReportResolution::RefreshLimited(st) => {
                 return Ok(daily_refresh_limit_response(
@@ -3919,6 +4768,9 @@ async fn execute_api_report(
         .await;
     let _ = crate::lazy::merge_ready_artifacts_into_report(&state.db, &mut report).await;
     attach_live_report_ux_fields(&state.db, &state.env, &final_slug, None, &mut report).await;
+    if let Some(ref ov) = rental_overrides {
+        apply_renter_overrides_to_report(&mut report, ov);
+    }
 
     if !lang.is_empty() && lang != "en" {
         let target_key = crate::ai::resolve_lang(&lang)
@@ -4019,7 +4871,11 @@ async fn execute_api_report(
         }),
         cache_hit,
     );
-    if internal_auth_required(&state.env) || redaction.redacted || redaction.private_cache {
+    if internal_auth_required(&state.env)
+        || rental_overrides.is_some()
+        || redaction.redacted
+        || redaction.private_cache
+    {
         enforce_private_no_store_headers(resp.headers_mut());
     }
     apply_visitor_cookie_if_needed(&mut resp, new_vid.as_deref());
@@ -4266,7 +5122,7 @@ async fn handle_ask(
     let _ai_permit = state.shield.acquire_ai(&ip, "ask").map_err(map_guardrail)?;
 
     let cid_opt = resolve_trusted_client_id(&state, &headers).await;
-    let (saved_insp, saved_title, saved_hoa) = if let Some(ref cid) = cid_opt {
+    let (saved_insp, saved_title, saved_hoa, saved_lease) = if let Some(ref cid) = cid_opt {
         let insp = state
             .db
             .get_client_doc_review("inspect", &rec.slug, cid)
@@ -4285,9 +5141,15 @@ async fn handle_ask(
             .await
             .ok()
             .flatten();
-        (insp, title, hoa)
+        let lease = state
+            .db
+            .get_client_doc_review("lease", &rec.slug, cid)
+            .await
+            .ok()
+            .flatten();
+        (insp, title, hoa, lease)
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
     let saved_packet = crate::web::copilot_api::resolve_disclosure_packet_for_ask(
         &state,
@@ -4298,7 +5160,7 @@ async fn handle_ask(
     .await;
 
     let report_for_ask: std::borrow::Cow<'_, Value> =
-        if saved_packet.is_some() || saved_hoa.is_some() {
+        if saved_packet.is_some() || saved_hoa.is_some() || saved_lease.is_some() {
             let mut cloned = rec.report.clone();
             if let Some(obj) = cloned.as_object_mut() {
                 if let Some(pkt) = saved_packet {
@@ -4306,6 +5168,9 @@ async fn handle_ask(
                 }
                 if let Some(hoa) = saved_hoa {
                     obj.insert("hoaReview".to_string(), hoa);
+                }
+                if let Some(lease) = saved_lease {
+                    obj.insert("leaseReview".to_string(), lease);
                 }
             }
             std::borrow::Cow::Owned(cloned)
@@ -4434,6 +5299,7 @@ async fn handle_move_in_quote_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
     let req_host = req_host_str(&headers);
@@ -4468,9 +5334,25 @@ async fn handle_move_in_quote_post(
             ))
         })?;
 
-    let base_report = if let Some(raw_slug) = req.slug.as_deref().filter(|s| !s.trim().is_empty()) {
-        let clean_slug = validate_slug_param(raw_slug).map_err(map_guardrail)?;
-        match authorize_cached_report(&state, &clean_slug, &headers, "", false).await {
+    let gate_slug = if let Some(raw_slug) = req.slug.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(validate_slug_param(raw_slug).map_err(map_guardrail)?)
+    } else {
+        None
+    };
+
+    state
+        .hooks
+        .authorize_paid_action(
+            &state,
+            &headers,
+            raw_query.as_deref().unwrap_or(""),
+            gate_slug.as_deref(),
+            "move_in_quote",
+        )
+        .await?;
+
+    let base_report = if let Some(clean_slug) = gate_slug.as_deref() {
+        match authorize_cached_report(&state, clean_slug, &headers, "", false).await {
             Ok(auth) => auth.record.report,
             Err(err_resp) if err_resp.status() != StatusCode::NOT_FOUND => return Ok(err_resp),
             Err(_) if body.get("geo").is_some() || body.get("facts").is_some() => json!({
@@ -4583,18 +5465,36 @@ async fn handle_inspect_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
-    handle_doc_review_post(&state, &headers, &extensions, raw_body, "inspect").await
+    handle_doc_review_post(
+        &state,
+        &headers,
+        &extensions,
+        raw_query.as_deref().unwrap_or(""),
+        raw_body,
+        "inspect",
+    )
+    .await
 }
 
 async fn handle_title_review_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
-    handle_doc_review_post(&state, &headers, &extensions, raw_body, "title").await
+    handle_doc_review_post(
+        &state,
+        &headers,
+        &extensions,
+        raw_query.as_deref().unwrap_or(""),
+        raw_body,
+        "title",
+    )
+    .await
 }
 
 async fn handle_condition_score(
@@ -4716,24 +5616,43 @@ async fn handle_hoa_review_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
-    handle_doc_review_post(&state, &headers, &extensions, raw_body, "hoa").await
+    handle_doc_review_post(
+        &state,
+        &headers,
+        &extensions,
+        raw_query.as_deref().unwrap_or(""),
+        raw_body,
+        "hoa",
+    )
+    .await
 }
 
 async fn handle_packet_review_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
-    handle_doc_review_post(&state, &headers, &extensions, raw_body, "packet").await
+    handle_doc_review_post(
+        &state,
+        &headers,
+        &extensions,
+        raw_query.as_deref().unwrap_or(""),
+        raw_body,
+        "packet",
+    )
+    .await
 }
 
 async fn handle_doc_review_post(
     state: &AppState,
     headers: &HeaderMap,
     extensions: &Extensions,
+    raw_query: &str,
     raw_body: std::result::Result<Bytes, BytesRejection>,
     doc_type: &str,
 ) -> ApiResult {
@@ -4752,6 +5671,17 @@ async fn handle_doc_review_post(
 
     let slug = validate_slug_param(body.get("slug").and_then(|v| v.as_str()).unwrap_or(""))
         .map_err(map_guardrail)?;
+    let action = match doc_type {
+        "title" => "title_review",
+        "hoa" => "hoa_review",
+        "packet" => "packet_review",
+        _ => "inspect",
+    };
+    state
+        .hooks
+        .authorize_paid_action(state, headers, raw_query, Some(&slug), action)
+        .await?;
+
     let docs = parse_uploaded_docs(&body).map_err(map_guardrail)?;
     let regional_mult = body.get("regionalMultiplier").and_then(|v| v.as_f64());
     drop(body);
@@ -4836,6 +5766,7 @@ async fn handle_repair_addendum_post(
     State(state): State<AppState>,
     headers: HeaderMap,
     extensions: Extensions,
+    RawQuery(raw_query): RawQuery,
     raw_body: std::result::Result<Bytes, BytesRejection>,
 ) -> ApiResult {
     let req_host = req_host_str(&headers);
@@ -4859,6 +5790,17 @@ async fn handle_repair_addendum_post(
 
     let slug = validate_slug_param(body.get("slug").and_then(|v| v.as_str()).unwrap_or(""))
         .map_err(map_guardrail)?;
+
+    state
+        .hooks
+        .authorize_paid_action(
+            &state,
+            &headers,
+            raw_query.as_deref().unwrap_or(""),
+            Some(&slug),
+            "repair_addendum",
+        )
+        .await?;
 
     let rec = authorize_cached_report(&state, &slug, &headers, "", false)
         .await?
@@ -7835,7 +8777,10 @@ mod tests {
     fn resolve_public_street_view_embed_key_rejects_server_api_key_reuse() {
         let mut same = HashMap::new();
         same.insert("GOOGLE_MAPS_API_KEY".into(), "shared-maps-secret-key".into());
-        same.insert("GOOGLE_MAPS_EMBED_KEY".into(), " shared-maps-secret-key ".into());
+        same.insert(
+            "GOOGLE_MAPS_EMBED_KEY".into(),
+            " shared-maps-secret-key ".into(),
+        );
         assert_eq!(
             resolve_public_street_view_embed_key(&EnvConfig::from_map(same)),
             None
@@ -7843,7 +8788,10 @@ mod tests {
 
         let mut distinct = HashMap::new();
         distinct.insert("GOOGLE_MAPS_API_KEY".into(), "server-only-maps-key".into());
-        distinct.insert("GOOGLE_MAPS_EMBED_KEY".into(), "browser-embed-restricted".into());
+        distinct.insert(
+            "GOOGLE_MAPS_EMBED_KEY".into(),
+            "browser-embed-restricted".into(),
+        );
         assert_eq!(
             resolve_public_street_view_embed_key(&EnvConfig::from_map(distinct)),
             Some("browser-embed-restricted")

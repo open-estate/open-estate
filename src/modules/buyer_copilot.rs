@@ -34,18 +34,45 @@ pub const COPILOT_STANDING_DISCLAIMER: &str = "Informational research only — n
 
 pub const OFFER_SUMMARY_DISCLAIMER: &str = "INFORMATIONAL OFFER SUMMARY FOR BUYER & AGENT REVIEW ONLY — THIS IS NOT A SIGNED OR BINDING PURCHASE CONTRACT, LEGAL ADVICE, OR A LICENSED APPRAISAL.";
 
+pub const RENTER_NEGOTIATION_DISCLAIMER: &str = "INFORMATIONAL RENT & LEASE NEGOTIATION DRAFT FOR RENTER REVIEW ONLY — THIS IS NOT A SIGNED OR BINDING LEASE CONTRACT, LEGAL ADVICE, OR TENANT-COUNSEL REPRESENTATION. VERIFY ALL TERMS, LOCAL RENT-CONTROL ORDINANCES, AND STATUTORY DISCLOSURES IN WRITING BEFORE SIGNING.";
+
 pub const POST_NAR_BUYER_BROKER_NOTICE: &str = "Post-NAR Settlement Notice: Buyer-broker compensation is 100% negotiable, is never fixed by law or any MLS/association, and MLS-participating agents working with a buyer generally require a written Buyer-Broker Representation Agreement specifying compensation terms before touring a home. Any seller-paid buyer-broker compensation or concession must be explicitly negotiated in the purchase contract.";
 
 pub const TRANSFER_TAX_CUSTOMARINESS_DISCLAIMER: &str = "State, County & City Transfer-Tax Customariness Disclaimer: Pre-filled transfer-tax schedules and buyer/seller closing-fee splits reflect general regional custom for informational modeling only, not statutory mandates. Actual documentary/conveyance tax rates (including tiered municipal measures and exemptions) and fee allocations are negotiable in the purchase contract and must be verified with your escrow officer, licensed broker, or real-estate/tax attorney.";
 
-/// Normalizes an optional assistant role into `"buyer"`, `"seller"`, `"agent"`, or `"unset"`.
+/// Normalizes an optional assistant role into `"buyer"`, `"renter"`, `"seller"`, `"agent"`, or `"unset"`.
 pub fn normalize_copilot_role(raw: Option<&str>) -> &'static str {
     match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "buyer" => "buyer",
+        "renter" | "tenant" | "lessee" => "renter",
         "seller" => "seller",
         "agent" | "broker" | "realtor" => "agent",
         _ => "unset",
     }
+}
+
+/// Returns the 3-item renter quick-action menu mirroring the buyer Copilot action menu.
+pub fn build_renter_action_menu() -> Value {
+    json!([
+        {
+            "id": "renter_fair_rent",
+            "number": 1,
+            "title": "Fair-Rent & Comps Check",
+            "subtitle": "Compare asking rent vs. local comps, net-effective rent, true all-in monthly burn & scam check"
+        },
+        {
+            "id": "renter_lease_habitability",
+            "number": 2,
+            "title": "Lease & Habitability Reader",
+            "subtitle": "Uploaded lease red flags + public-record rent control, foreclosure, code & noise checks"
+        },
+        {
+            "id": "renter_tour_negotiation",
+            "number": 3,
+            "title": "Tour Checklist & Rent Negotiation",
+            "subtitle": "Property-grounded in-person tour checklist & editable non-binding rent/concession draft"
+        }
+    ])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2398,6 +2425,1913 @@ pub fn build_offer_evaluation(
     })
 }
 
+// =================================================================================================
+// Renter Copilot Workflows (Functions 1–3 for `role = "renter"`)
+// =================================================================================================
+
+fn report_module<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
+    report
+        .pointer(&format!("/modules/{key}/data"))
+        .filter(|v| v.is_object())
+        .or_else(|| report.get(key).filter(|v| v.is_object()))
+}
+
+fn quantile_sorted_f64(sorted: &[f64], q: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    if sorted.len() == 1 {
+        return Some(sorted[0]);
+    }
+    let pos = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        Some(sorted[lo])
+    } else {
+        let frac = pos - lo as f64;
+        Some(sorted[lo] * (1.0 - frac) + sorted[hi] * frac)
+    }
+}
+
+fn parse_ac_cooling_warning(hab: Option<&Value>) -> (bool, Option<String>) {
+    match hab.and_then(|h| h.get("acCoolingWarning")) {
+        Some(Value::Bool(true)) => (true, None),
+        Some(Value::String(s)) => {
+            let clean = s.trim();
+            if clean.is_empty() {
+                (false, None)
+            } else {
+                (true, Some(clean.to_string()))
+            }
+        }
+        _ => (false, None),
+    }
+}
+
+fn resolve_fiber_available(
+    report: Option<&Value>,
+    hab: Option<&Value>,
+    diligence: Option<&Value>,
+) -> Option<bool> {
+    hab.and_then(|h| h.pointer("/wfhInternetSummary/hasFiber"))
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            diligence.and_then(|d| {
+                d.pointer("/connectivity/fiberConfirmedAddress")
+                    .or_else(|| d.pointer("/connectivity/fcc/fiberAvailable"))
+                    .or_else(|| d.pointer("/connectivity/broadbandCatalog/fiberAvailable"))
+                    .or_else(|| d.pointer("/broadband/fiberAvailable"))
+                    .and_then(Value::as_bool)
+            })
+        })
+        .or_else(|| {
+            report
+                .and_then(|r| report_module(r, "broadband"))
+                .and_then(|b| {
+                    b.get("fiberConfirmedAddress")
+                        .or_else(|| b.get("fiberAvailable"))
+                        .and_then(Value::as_bool)
+                })
+        })
+}
+
+fn resolve_renter_address(geo: &Value, facts: &Value, slug: &str) -> String {
+    geo.get("displayAddress")
+        .or_else(|| geo.get("matchedAddress"))
+        .or_else(|| facts.get("address"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(slug)
+        .to_string()
+}
+
+fn extract_grounded_rental_comps(valuation: Option<&Value>) -> (Vec<Value>, Vec<f64>) {
+    let Some(val) = valuation else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut raw_list: Vec<&Value> = Vec::new();
+    for ptr in [
+        "/rentResearch/comps",
+        "/rentalResearch/comps",
+        "/investorMetrics/rentalResearch/comps",
+        "/rentResearch/examples",
+        "/rentalComps",
+    ] {
+        if let Some(arr) = val.pointer(ptr).and_then(Value::as_array) {
+            if !arr.is_empty() {
+                raw_list.extend(arr.iter().filter(|v| v.is_object()));
+                break;
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut rents = Vec::new();
+    for item in raw_list.into_iter().take(15) {
+        if is_synthetic_comp_value(item) {
+            continue;
+        }
+        let rent = opt_f64(
+            item.get("monthlyRent")
+                .or_else(|| item.get("rent"))
+                .or_else(|| item.get("adjustedRent"))
+                .or_else(|| item.get("price")),
+        )
+        .filter(|&r| r > 0.0);
+        let Some(r_val) = rent else {
+            continue;
+        };
+        let label = item
+            .get("address")
+            .or_else(|| item.get("title"))
+            .or_else(|| item.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("Local Rental Comp");
+        let raw_rent = opt_f64(item.get("rawMonthlyRent")).filter(|&r| r > 0.0).unwrap_or(r_val);
+        let adj_rent = opt_f64(item.get("adjustedMonthlyRent").or_else(|| item.get("adjustedRent")))
+            .filter(|&r| r > 0.0)
+            .unwrap_or(r_val);
+        rents.push(r_val);
+        out.push(json!({
+            "title": label,
+            "address": label,
+            "monthlyRent": r_val.round() as i64,
+            "rawMonthlyRent": raw_rent.round() as i64,
+            "adjustedMonthlyRent": adj_rent.round() as i64,
+            "beds": opt_f64(item.get("beds")).filter(|&b| b >= 0.0),
+            "baths": opt_f64(item.get("baths")).filter(|&b| b > 0.0),
+            "sqft": opt_pos_i64(item.get("sqft")),
+            "distanceMi": opt_f64(item.get("distanceMi")).map(|d| round_n(d, 2)),
+            "kind": item.get("kind").or_else(|| item.get("exampleKind")).and_then(Value::as_str).unwrap_or("home"),
+        }));
+    }
+    rents.sort_by(f64::total_cmp);
+    (out, rents)
+}
+
+/// Renter Function 1 — Fair-Rent & Comps Check.
+///
+/// Pulls from `valuation.rentResearch` + `modules.renterIntel.data` (`fairRent`, `monthlyCost`,
+/// `moveInCash`) to summarize asking rent vs. local comp median/P25/P75, net-effective rent,
+/// true all-in monthly burn (utilities + fees + HO-4), and any suspiciously-low scam flag.
+/// Never invents asking rent or missing comps (Data Honesty).
+pub fn compute_renter_fair_rent_check(
+    slug: &str,
+    geo: &Value,
+    facts: &Value,
+    report: Option<&Value>,
+    asking_rent_override: Option<f64>,
+) -> Value {
+    let matched_address = resolve_renter_address(geo, facts, slug);
+    let renter_intel = report.and_then(|r| report_module(r, "renterIntel"));
+    let valuation = report.and_then(|r| report_module(r, "valuation"));
+    let rent_research = valuation
+        .and_then(|v| v.get("rentResearch"))
+        .filter(|v| v.is_object());
+    let rental_research = valuation
+        .and_then(|v| {
+            v.get("rentalResearch")
+                .or_else(|| v.pointer("/investorMetrics/rentalResearch"))
+        })
+        .filter(|v| v.is_object());
+    let rental_summary = valuation
+        .and_then(|v| v.get("rentalSummary"))
+        .filter(|v| v.is_object());
+
+    let ri_asking = renter_intel
+        .and_then(|r| {
+            opt_f64(r.pointer("/monthlyCost/askingRent"))
+                .or_else(|| opt_f64(r.pointer("/inputs/askingRent")))
+        })
+        .filter(|&v| v > 0.0);
+    let override_clean = asking_rent_override.filter(|v| v.is_finite() && *v > 0.0);
+    let asking_rent = override_clean
+        .or(ri_asking)
+        .or_else(|| report.and_then(|r| opt_f64(r.pointer("/rentalInputs/askingRent"))).filter(|&v| v > 0.0));
+    let asking_overridden = match (override_clean, ri_asking) {
+        (Some(ov), Some(ri)) => (ov - ri).abs() > 1e-6,
+        (Some(_), None) => true,
+        _ => false,
+    };
+
+    let lease_months = renter_intel
+        .and_then(|r| opt_pos_i64(r.pointer("/inputs/leaseMonths")))
+        .or_else(|| report.and_then(|r| opt_pos_i64(r.pointer("/rentalInputs/leaseMonths"))))
+        .map(|m| m.clamp(1, 36) as u16);
+    let concession_months_free = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/inputs/concessionMonthsFree")))
+        .or_else(|| report.and_then(|r| opt_f64(r.pointer("/rentalInputs/concessionMonthsFree"))))
+        .filter(|&c| c >= 0.0);
+
+    let net_effective_rent = if !asking_overridden {
+        renter_intel
+            .and_then(|r| opt_f64(r.pointer("/monthlyCost/netEffectiveRent")))
+            .filter(|&v| v > 0.0)
+            .or(asking_rent)
+    } else {
+        asking_rent.map(|ask| {
+            let term = f64::from(lease_months.unwrap_or(12));
+            let free = concession_months_free.unwrap_or(0.0).min(term * 0.5);
+            if free > 0.0 && term > 0.0 {
+                round_n(ask * (term - free) / term, 2)
+            } else {
+                ask
+            }
+        })
+    };
+
+    let modeled_utilities = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/modeledUtilitiesTotal")))
+        .filter(|&v| v >= 0.0);
+    let tenant_paid_utilities = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/tenantPaidUtilitiesTotal")))
+        .filter(|&v| v >= 0.0);
+    let included_utilities_savings = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/landlordIncludedUtilitiesSavings")))
+        .filter(|&v| v >= 0.0);
+    let recurring_fees = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/recurringFeesTotal")))
+        .filter(|&v| v >= 0.0);
+    let ho4_monthly = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/ho4InsuranceMonthly")))
+        .filter(|&v| v >= 0.0);
+    let ho4_gap_warnings: Vec<String> = renter_intel
+        .and_then(|r| r.pointer("/monthlyCost/ho4GapWarnings"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let utilities_breakdown = renter_intel
+        .and_then(|r| r.pointer("/monthlyCost/utilitiesBreakdown"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    let true_all_in_monthly = if !asking_overridden {
+        renter_intel
+            .and_then(|r| opt_f64(r.pointer("/monthlyCost/trueAllInMonthly")))
+            .filter(|&v| v > 0.0)
+    } else if let (Some(ner), Some(_)) = (net_effective_rent, renter_intel) {
+        Some(round_n(
+            ner + tenant_paid_utilities.unwrap_or(0.0)
+                + recurring_fees.unwrap_or(0.0)
+                + ho4_monthly.unwrap_or(0.0),
+            2,
+        ))
+    } else {
+        None
+    };
+
+    let move_in_cash = if let Some(mic) = renter_intel.and_then(|r| r.get("moveInCash")).filter(|v| v.is_object()) {
+        mic.clone()
+    } else {
+        json!({
+            "firstMonth": asking_rent,
+            "securityDeposit": Value::Null,
+            "depositExceedsStateCap": Value::Null,
+            "depositCapMaxUsd": Value::Null,
+            "lastMonth": Value::Null,
+            "petDeposit": Value::Null,
+            "adminAppFees": Value::Null,
+            "estimatedTotalMoveInCash": Value::Null,
+        })
+    };
+
+    // Local rental comps & distribution
+    let (comps, comp_rents) = extract_grounded_rental_comps(valuation);
+    let comp_median = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/fairRent/compMedianMonthly")))
+        .filter(|&v| v > 0.0)
+        .or_else(|| {
+            rent_research
+                .and_then(|rr| {
+                    opt_f64(rr.get("wholeHomeMonthly"))
+                        .or_else(|| opt_f64(rr.get("adjustedMedianMonthly")))
+                        .or_else(|| opt_f64(rr.get("rawMedianMonthly")))
+                        .or_else(|| opt_f64(rr.get("recommendedMonthlyRent")))
+                })
+                .filter(|&v| v > 0.0)
+        })
+        .or_else(|| {
+            rental_research
+                .and_then(|rr| opt_f64(rr.get("wholeHomeMonthly")))
+                .filter(|&v| v > 0.0)
+        })
+        .or_else(|| {
+            rental_summary
+                .and_then(|rs| {
+                    opt_f64(rs.get("medianRent"))
+                        .or_else(|| opt_f64(rs.get("recommendedMonthlyRent")))
+                        .or_else(|| opt_f64(rs.get("subjectEstRent")))
+                })
+                .filter(|&v| v > 0.0)
+        })
+        .or_else(|| quantile_sorted_f64(&comp_rents, 0.50));
+
+    let comp_p25 = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/fairRent/compP25Monthly")))
+        .filter(|&v| v > 0.0)
+        .or_else(|| rent_research.and_then(|rr| opt_f64(rr.get("lowMonthly"))).filter(|&v| v > 0.0))
+        .or_else(|| if comp_rents.len() >= 2 { quantile_sorted_f64(&comp_rents, 0.25) } else { None });
+
+    let comp_p75 = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/fairRent/compP75Monthly")))
+        .filter(|&v| v > 0.0)
+        .or_else(|| rent_research.and_then(|rr| opt_f64(rr.get("highMonthly"))).filter(|&v| v > 0.0))
+        .or_else(|| if comp_rents.len() >= 2 { quantile_sorted_f64(&comp_rents, 0.75) } else { None });
+
+    let comp_count = renter_intel
+        .and_then(|r| opt_i64(r.pointer("/fairRent/compCount")))
+        .filter(|&c| c >= 0)
+        .map(|c| c as usize)
+        .or_else(|| {
+            rent_research
+                .and_then(|rr| opt_i64(rr.get("sampleCount")))
+                .filter(|&c| c >= 0)
+                .map(|c| c as usize)
+        })
+        .unwrap_or(comps.len());
+
+    let bucket_kind = renter_intel
+        .and_then(|r| non_empty_str_ptr(r, "/fairRent/bucketKind"))
+        .unwrap_or("whole_home");
+
+    let compare_rent = net_effective_rent.or(asking_rent);
+    let delta_pct = match (compare_rent, comp_median) {
+        (Some(ask), Some(med)) if med > 0.0 => Some(round_n(((ask / med) - 1.0) * 100.0, 1)),
+        _ => None,
+    };
+
+    let (verdict, scam_risk_flag, scam_risk_reason) = if !asking_overridden {
+        if let Some(ri_verdict) = renter_intel.and_then(|r| non_empty_str_ptr(r, "/fairRent/verdict")) {
+            let scam = renter_intel
+                .and_then(|r| r.pointer("/fairRent/scamRiskFlag"))
+                .and_then(Value::as_bool)
+                .unwrap_or(ri_verdict == "suspiciously_low");
+            let reason = renter_intel
+                .and_then(|r| non_empty_str_ptr(r, "/fairRent/scamRiskReason"))
+                .map(str::to_string)
+                .or_else(|| {
+                    scam.then(|| {
+                        "Asking rent is >35% below the local comp median — verify deed ownership, tour the interior in person, and never wire funds or pay deposits sight unseen.".to_string()
+                    })
+                });
+            (ri_verdict.to_string(), scam, reason)
+        } else {
+            classify_fair_rent_verdict(delta_pct, comp_count)
+        }
+    } else {
+        classify_fair_rent_verdict(delta_pct, comp_count)
+    };
+
+    let mut takeaways: Vec<String> = Vec::new();
+    match (asking_rent, comp_median, delta_pct) {
+        (Some(ask), Some(med), Some(d)) => {
+            let dir = if d > 0.0 {
+                format!("{d:.1}% above")
+            } else if d < 0.0 {
+                format!("{:.1}% below", d.abs())
+            } else {
+                "right in line with".to_string()
+            };
+            takeaways.push(format!(
+                "Asking rent ({}/mo) is {} the local comparable median ({}/mo across {} comp(s)).",
+                fmt_usd(ask),
+                dir,
+                fmt_usd(med),
+                comp_count
+            ));
+        }
+        (Some(ask), None, _) => {
+            takeaways.push(format!(
+                "Asking rent is {}/mo, but insufficient local rental comps are loaded to benchmark fair-market percentile.",
+                fmt_usd(ask)
+            ));
+        }
+        (None, Some(med), _) => {
+            takeaways.push(format!(
+                "No asking rent entered yet; local comparable median is {}/mo (P25 {} – P75 {}). Enter the listing's asking rent to compute fair-rent delta and true monthly burn.",
+                fmt_usd(med),
+                comp_p25.map(fmt_usd).unwrap_or_else(|| "n/a".to_string()),
+                comp_p75.map(fmt_usd).unwrap_or_else(|| "n/a".to_string())
+            ));
+        }
+        _ => {
+            takeaways.push("No asking rent or local rental comps are present yet; enter asking rent to evaluate monthly cost.".to_string());
+        }
+    }
+
+    if let (Some(ask), Some(ner)) = (asking_rent, net_effective_rent) {
+        if (ask - ner).abs() >= 1.0 {
+            takeaways.push(format!(
+                "Net-effective monthly rent after concessions is {}/mo (vs. {}/mo face rent).",
+                fmt_usd(ner),
+                fmt_usd(ask)
+            ));
+        }
+    }
+    if let Some(burn) = true_all_in_monthly {
+        takeaways.push(format!(
+            "Estimated true all-in monthly burn (rent + tenant-paid utilities + recurring fees + HO-4 renter's insurance): {}/mo.",
+            fmt_usd(burn)
+        ));
+    }
+    if scam_risk_flag {
+        takeaways.push(
+            scam_risk_reason
+                .clone()
+                .unwrap_or_else(|| "Suspiciously low asking rent flagged — verify ownership and tour in person before sending any funds.".to_string()),
+        );
+    }
+    if move_in_cash
+        .get("depositExceedsStateCap")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        let dep_txt = opt_f64(move_in_cash.get("securityDeposit"))
+            .map(fmt_usd)
+            .unwrap_or_else(|| "Entered deposit".to_string());
+        let cap_txt = opt_f64(move_in_cash.get("depositCapMaxUsd"))
+            .map(fmt_usd)
+            .unwrap_or_else(|| "statutory cap".to_string());
+        takeaways.push(format!(
+            "Security deposit warning: {dep_txt} exceeds the state statutory cap baseline ({cap_txt})."
+        ));
+    }
+
+    let summary = if scam_risk_flag {
+        format!(
+            "Potential below-market outlier / scam alert for {matched_address}: asking rent is {}% below local comp median — verify landlord ownership before sharing personal documents or deposits.",
+            delta_pct.map(|d| d.abs()).unwrap_or(0.0)
+        )
+    } else if let (Some(ask), Some(med)) = (asking_rent, comp_median) {
+        let burn_part = true_all_in_monthly
+            .map(|b| format!(" True all-in monthly burn is estimated at {}/mo.", fmt_usd(b)))
+            .unwrap_or_default();
+        format!(
+            "{matched_address}: asking {}/mo vs. local comp median {}/mo (verdict: {}).{}",
+            fmt_usd(ask),
+            fmt_usd(med),
+            verdict.replace('_', " "),
+            burn_part
+        )
+    } else if let Some(med) = comp_median {
+        format!(
+            "{matched_address}: local rental comp median is {}/mo. Enter an asking rent to benchmark fairness and calculate true all-in monthly burn.",
+            fmt_usd(med)
+        )
+    } else {
+        format!(
+            "{matched_address}: enter an asking rent and refresh local rental comps to evaluate fair rent and true monthly burn."
+        )
+    };
+
+    let multi_unit_guard = renter_intel
+        .and_then(|r| r.get("multiUnitGuard"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    json!({
+        "function": "renter_fair_rent",
+        "role": "renter",
+        "slug": slug,
+        "matchedAddress": matched_address,
+        "monthlyCost": {
+            "askingRent": asking_rent,
+            "netEffectiveRent": net_effective_rent,
+            "concessionMonthsFree": concession_months_free,
+            "leaseMonths": lease_months,
+            "modeledUtilitiesTotal": modeled_utilities,
+            "tenantPaidUtilitiesTotal": tenant_paid_utilities,
+            "landlordIncludedUtilitiesSavings": included_utilities_savings,
+            "recurringFeesTotal": recurring_fees,
+            "ho4InsuranceMonthly": ho4_monthly,
+            "ho4GapWarnings": ho4_gap_warnings,
+            "trueAllInMonthly": true_all_in_monthly,
+            "utilitiesBreakdown": utilities_breakdown,
+        },
+        "moveInCash": move_in_cash,
+        "fairRent": {
+            "compMedianMonthly": comp_median.map(|v| v.round() as i64),
+            "compP25Monthly": comp_p25.map(|v| v.round() as i64),
+            "compP75Monthly": comp_p75.map(|v| v.round() as i64),
+            "compCount": comp_count,
+            "bucketKind": bucket_kind,
+            "deltaPct": delta_pct,
+            "verdict": verdict,
+            "scamRiskFlag": scam_risk_flag,
+            "scamRiskReason": scam_risk_reason,
+        },
+        "comps": comps,
+        "multiUnitGuard": multi_unit_guard,
+        "summary": summary,
+        "keyTakeaways": takeaways,
+        "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
+    })
+}
+
+fn classify_fair_rent_verdict(
+    delta_pct: Option<f64>,
+    comp_count: usize,
+) -> (String, bool, Option<String>) {
+    let Some(d) = delta_pct else {
+        return ("insufficient_data".to_string(), false, None);
+    };
+    if d < -35.0 && comp_count >= 3 {
+        (
+            "suspiciously_low".to_string(),
+            true,
+            Some("Asking rent is more than 35% below the local comparable median across at least 3 comps — verify landlord ownership via county records, tour the interior in person, and never wire deposits sight unseen.".to_string()),
+        )
+    } else if d < -10.0 {
+        ("below_market".to_string(), false, None)
+    } else if d > 10.0 {
+        ("above_market".to_string(), false, None)
+    } else {
+        ("fair".to_string(), false, None)
+    }
+}
+
+/// Renter Function 2 — Lease & Habitability Priority Reader.
+///
+/// Synthesizes `report.leaseReview` (if uploaded, citing exact red flags & public-record
+/// cross-checks) PLUS always-available public-record tenant checks (`renterIntel.tenantProtections`
+/// rent-control/deposit-cap rules, `titleLegalRadar` pre-foreclosure/NOD warning,
+/// `permitsAndCondition` open code-enforcement violations, pre-1978 lead paint, day/night noise
+/// & nearby construction). Explicitly reports when no lease PDF has been uploaded yet and prompts
+/// the user to upload it.
+pub fn build_renter_lease_and_habitability_reader(
+    slug: &str,
+    geo: &Value,
+    facts: &Value,
+    report: Option<&Value>,
+    lease_review_override: Option<&Value>,
+) -> Value {
+    let matched_address = resolve_renter_address(geo, facts, slug);
+    let renter_intel = report.and_then(|r| report_module(r, "renterIntel"));
+    let title_radar = report.and_then(|r| report_module(r, "titleLegalRadar"));
+    let permits_cond = report.and_then(|r| {
+        report_module(r, "permitsAndCondition").or_else(|| report_module(r, "condition"))
+    });
+    let living_intel = report.and_then(|r| report_module(r, "buyerLivingIntel"));
+    let hazards = report.and_then(|r| report_module(r, "hazards"));
+    let environment = report.and_then(|r| report_module(r, "environment"));
+    let diligence = report.and_then(|r| report_module(r, "buyerDiligence"));
+
+    let lease_review = lease_review_override
+        .filter(|v| v.is_object() && !v.as_object().map_or(true, |m| m.is_empty()))
+        .or_else(|| {
+            report.and_then(|r| {
+                r.get("leaseReview")
+                    .or_else(|| r.pointer("/modules/leaseReview/data"))
+                    .filter(|v| v.is_object() && !v.as_object().map_or(true, |m| m.is_empty()))
+            })
+        });
+
+    let has_uploaded_lease = lease_review.is_some();
+    let lease_red_flags: Vec<Value> = lease_review
+        .and_then(|lr| lr.get("redFlags"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let lease_cross_checks: Vec<Value> = lease_review
+        .and_then(|lr| lr.get("publicRecordCrossChecks"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let lease_financial_terms = lease_review
+        .and_then(|lr| lr.get("financialTerms"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let lease_neg_questions: Vec<String> = lease_review
+        .and_then(|lr| lr.get("negotiationQuestions"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let high_lease_flags = lease_red_flags
+        .iter()
+        .filter(|rf| rf.get("severity").and_then(Value::as_str) == Some("high"))
+        .count();
+    let state_law_conflicts = lease_red_flags
+        .iter()
+        .filter(|rf| rf.get("stateLawConflict").and_then(Value::as_bool) == Some(true))
+        .count();
+
+    let upload_prompt = if has_uploaded_lease {
+        Value::Null
+    } else {
+        json!("No lease agreement PDF or text has been uploaded yet. Upload your draft lease in the AI Lease Review Studio to screen for excessive deposits, auto-renewal traps, junk fees, unlawful waivers, and mismatches against public property records.")
+    };
+
+    let hab = renter_intel.and_then(|r| r.get("habitabilityAndRisk"));
+    let protections = renter_intel
+        .and_then(|r| r.get("tenantProtections"))
+        .filter(|v| v.is_object());
+
+    let mut priority_alerts: Vec<Value> = Vec::new();
+    for rf in &lease_red_flags {
+        priority_alerts.push(json!({
+            "source": "uploaded_lease",
+            "severity": rf.get("severity").and_then(Value::as_str).unwrap_or("medium"),
+            "category": rf.get("category").and_then(Value::as_str).unwrap_or("lease_clause"),
+            "title": rf.get("title").and_then(Value::as_str).unwrap_or("Lease Clause Flag"),
+            "detail": rf.get("detail").and_then(Value::as_str).unwrap_or(""),
+            "stateLawConflict": rf.get("stateLawConflict").and_then(Value::as_bool).unwrap_or(false),
+            "citation": rf.get("citation").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    for cc in &lease_cross_checks {
+        if cc.get("status").and_then(Value::as_str) == Some("clear") {
+            continue;
+        }
+        priority_alerts.push(json!({
+            "source": "lease_public_record_cross_check",
+            "severity": cc.get("severity").and_then(Value::as_str).unwrap_or("high"),
+            "status": cc.get("status").and_then(Value::as_str).unwrap_or("warning"),
+            "category": cc
+                .get("code")
+                .or_else(|| cc.get("category"))
+                .and_then(Value::as_str)
+                .unwrap_or("public_record_mismatch"),
+            "title": cc.get("title").and_then(Value::as_str).unwrap_or("Public-Record Cross-Check"),
+            "detail": cc.get("detail").and_then(Value::as_str).unwrap_or(""),
+            "publicRecordEvidence": cc.get("publicRecordEvidence").cloned().unwrap_or(Value::Null),
+            "citation": cc.get("citation").cloned().unwrap_or(Value::Null),
+        }));
+    }
+
+    // Priority 1: Rent Control, Deposit Cap & Tenant Protections
+    let (tp_status, tp_severity, tp_summary, tp_highlights) = if let Some(tp) = protections {
+        let rc_status = non_empty_str_ptr(tp, "/rentControlStatus").unwrap_or("unknown");
+        let rc_prog = non_empty_str_ptr(tp, "/rentControlProgram");
+        let cap_mo = opt_f64(tp.get("securityDepositCapMonths"));
+        let ret_days = opt_i64(tp.get("depositReturnDays"));
+        let entry_hrs = opt_i64(tp.get("entryNoticeHours"));
+        let mut hl = Vec::new();
+        if let Some(prog) = rc_prog {
+            hl.push(format!("Rent-control program: {prog} (status: {rc_status})"));
+        } else {
+            hl.push(format!("Rent-control status: {rc_status}"));
+        }
+        if let Some(formula) = non_empty_str_ptr(tp, "/annualCapFormula") {
+            hl.push(format!("Annual cap formula: {formula}"));
+        }
+        if let Some(cm) = cap_mo {
+            hl.push(format!("State security deposit cap baseline: {cm:.1} month(s)"));
+        } else if let Some(note) = non_empty_str_ptr(tp, "/depositCapNote") {
+            hl.push(format!("Deposit rule: {note}"));
+        }
+        if let Some(d) = ret_days {
+            hl.push(format!("Deposit return deadline: {d} days"));
+        }
+        if let Some(h) = entry_hrs {
+            hl.push(format!("Non-emergency entry notice: {h} hours"));
+        }
+        let dep_exceeds = renter_intel
+            .and_then(|r| r.pointer("/moveInCash/depositExceedsStateCap"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sev = if dep_exceeds {
+            priority_alerts.push(json!({
+                "source": "public_record",
+                "severity": "high",
+                "category": "deposit_cap",
+                "title": "Security deposit exceeds state statutory cap baseline",
+                "detail": non_empty_str_ptr(tp, "/depositCapNote").unwrap_or("Entered security deposit exceeds state statutory maximum."),
+                "citation": Value::Null,
+            }));
+            "high"
+        } else {
+            "info"
+        };
+        ("available", sev, hl.join(" · "), hl)
+    } else {
+        let st = geo.get("state").and_then(Value::as_str).unwrap_or("").trim();
+        let msg = if st.is_empty() {
+            "Tenant protection baseline is not loaded yet — refresh Renter Intel to check state deposit caps, entry notice, and local rent-control coverage.".to_string()
+        } else {
+            format!("Tenant protection profile for {st} is not attached yet — refresh Renter Intel to load statutory deposit caps, return windows, and rent-control rules.")
+        };
+        ("pending_renter_intel", "info", msg, Vec::new())
+    };
+
+    // Priority 2: Landlord Distress & Pre-Foreclosure / NOD Warning (`titleLegalRadar`)
+    let fc_flag_ri = hab
+        .and_then(|h| h.get("preForeclosureOrDistressFlag"))
+        .and_then(Value::as_bool);
+    let fc_stage = title_radar
+        .and_then(|t| non_empty_str_ptr(t, "/foreclosureAndDistress/distressStage"))
+        .or_else(|| non_empty_str_ptr(facts, "/foreclosure/status"));
+    let fc_active_radar = title_radar
+        .and_then(|t| {
+            t.pointer("/foreclosureAndDistress/isActivelyDistressed")
+                .or_else(|| t.pointer("/foreclosureAndDistress/activeDistress"))
+        })
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || fc_stage.map_or(false, |s| {
+            let lc = s.to_ascii_lowercase();
+            lc.contains("nod")
+                || lc.contains("nts")
+                || lc.contains("preforeclos")
+                || lc.contains("pre_foreclos")
+                || lc.contains("default")
+                || lc.contains("foreclos")
+                || lc.contains("tax_lien")
+        });
+    let distress_active = fc_flag_ri.unwrap_or(false) || fc_active_radar;
+    let mut distress_signals: Vec<String> = hab
+        .and_then(|h| h.get("distressSignals"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if distress_signals.is_empty() {
+        if let Some(stage) = fc_stage.filter(|_| distress_active) {
+            distress_signals.push(format!("Public-record foreclosure/distress stage: {stage}"));
+        }
+    }
+    let (fc_status, fc_severity, fc_summary) = if distress_active {
+        let detail = format!(
+            "Active pre-foreclosure / NOD or landlord distress signal detected ({}). Confirm owner-of-record, mortgage standing, and federal/state post-foreclosure tenant protections before paying any deposit.",
+            if distress_signals.is_empty() {
+                "public recorder alert".to_string()
+            } else {
+                distress_signals.join("; ")
+            }
+        );
+        priority_alerts.push(json!({
+            "source": "public_record",
+            "severity": "high",
+            "category": "landlord_distress",
+            "title": "Pre-foreclosure / NOD landlord distress warning",
+            "detail": detail,
+            "citation": Value::Null,
+        }));
+        ("flagged", "high", detail)
+    } else if title_radar.is_some() || fc_flag_ri.is_some() {
+        (
+            "clear",
+            "clear",
+            "No active pre-foreclosure NOD, NTS, or tax-default filing surfaced in available public records.".to_string(),
+        )
+    } else {
+        (
+            "pending_full_report",
+            "info",
+            "Title & Legal Radar has not been run yet — open the full report to screen for landlord pre-foreclosure/NOD or tax liens.".to_string(),
+        )
+    };
+
+    // Priority 3: Open Code-Enforcement Violations (`permitsAndCondition` + `titleLegalRadar`)
+    let open_code_count = hab
+        .and_then(|h| opt_i64(h.get("openCodeViolationsCount")))
+        .or_else(|| {
+            title_radar.and_then(|t| opt_i64(t.pointer("/litigationAndDockets/codeEnforcement/openCount")))
+        })
+        .or_else(|| {
+            permits_cond.and_then(|p| {
+                opt_i64(p.pointer("/codeEnforcement/openCount"))
+                    .or_else(|| opt_i64(p.get("openCodeViolationsCount")))
+                    .or_else(|| {
+                        p.pointer("/codeEnforcement/openViolations")
+                            .or_else(|| p.get("openViolations"))
+                            .and_then(Value::as_array)
+                            .map(|a| a.len() as i64)
+                    })
+                    .or_else(|| {
+                        (p.pointer("/codeEnforcement/hasOpenViolation")
+                            .and_then(Value::as_bool)
+                            == Some(true))
+                        .then_some(1)
+                    })
+            })
+        });
+    let code_flags: Vec<String> = hab
+        .and_then(|h| h.get("codeEnforcementFlags"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let (ce_status, ce_severity, ce_summary) = match open_code_count {
+        Some(n) if n > 0 => {
+            let detail = format!(
+                "{n} open municipal code-enforcement violation(s) detected in public records{}. Request written proof of permit sign-off / abatement prior to move-in.",
+                if code_flags.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", code_flags.join("; "))
+                }
+            );
+            priority_alerts.push(json!({
+                "source": "public_record",
+                "severity": "high",
+                "category": "code_enforcement",
+                "title": format!("{n} open code-enforcement violation(s) on parcel"),
+                "detail": detail,
+                "citation": Value::Null,
+            }));
+            ("flagged", "high", detail)
+        }
+        Some(_) => (
+            "clear",
+            "clear",
+            "0 open code-enforcement violations returned in available municipal records.".to_string(),
+        ),
+        None => (
+            "pending_full_report",
+            "info",
+            "Municipal code-enforcement records were not present in this lookup — verify open complaints or unpermitted unit status with the local building department.".to_string(),
+        ),
+    };
+
+    // Priority 4: Pre-1978 Lead-Based Paint & Flood Disclosure / Hazards
+    let year_built = opt_pos_i64(facts.get("yearBuilt")).filter(|&y| y > 1700);
+    let lead_pre_1978 = hab
+        .and_then(|h| h.get("leadPaintPre1978"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| year_built.map_or(false, |y| y < 1978));
+    let sfha_flood = hazards
+        .and_then(|hz| hz.pointer("/flood/sfha"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let flood_zone = hazards.and_then(|hz| non_empty_str_ptr(hz, "/flood/zone"));
+    let mut lead_hazard_highlights = Vec::new();
+    let mut lead_hazard_sev = "clear";
+    if lead_pre_1978 {
+        lead_hazard_sev = "medium";
+        let yb_lbl = year_built
+            .map(|y| format!("Built {y}"))
+            .unwrap_or_else(|| "Pre-1978 structure".to_string());
+        let note = format!("{yb_lbl} — Federal law (42 U.S.C. § 4852d) requires a signed Lead-Based Paint Disclosure and EPA pamphlet before lease execution.");
+        lead_hazard_highlights.push(note.clone());
+        priority_alerts.push(json!({
+            "source": "public_record",
+            "severity": "medium",
+            "category": "lead_paint",
+            "title": "Pre-1978 Federal Lead-Based Paint Disclosure Required",
+            "detail": note,
+            "citation": Value::Null,
+        }));
+    }
+    if sfha_flood {
+        lead_hazard_sev = "high";
+        let fz_lbl = flood_zone.unwrap_or("SFHA");
+        let note = format!("FEMA High-Risk Flood Zone ({fz_lbl}) — verify landlord flood disclosure compliance and note that standard HO-4 renter's insurance excludes flood damage to personal belongings.");
+        lead_hazard_highlights.push(note.clone());
+        priority_alerts.push(json!({
+            "source": "public_record",
+            "severity": "high",
+            "category": "flood_hazard",
+            "title": format!("FEMA High-Risk Flood Zone ({fz_lbl})"),
+            "detail": note,
+            "citation": Value::Null,
+        }));
+    }
+    if let Some(aging) = hab
+        .and_then(|h| h.get("agingSystemsFlags"))
+        .and_then(Value::as_array)
+    {
+        for item in aging.iter().filter_map(Value::as_str).take(4) {
+            lead_hazard_highlights.push(item.to_string());
+        }
+    }
+    let lead_hazard_summary = if !lead_hazard_highlights.is_empty() {
+        lead_hazard_highlights.join(" · ")
+    } else if let Some(yb) = year_built {
+        format!("Built {yb} (post-1978 federal lead-paint cutoff); no FEMA SFHA flood flag surfaced.")
+    } else {
+        "Year built and FEMA flood-zone records not yet loaded; verify build year and hazard disclosures before signing.".to_string()
+    };
+
+    // Priority 5: Day/Night Noise & Nearby Construction Radar
+    let nighttime_db = hab
+        .and_then(|h| opt_f64(h.get("nighttimeNoiseDb")))
+        .or_else(|| living_intel.and_then(|l| opt_f64(l.pointer("/timeOfDayNoise/nighttimeDb"))))
+        .or_else(|| environment.and_then(|e| opt_f64(e.pointer("/noise/atProperty/all/highDb"))));
+    let construction_count = hab
+        .and_then(|h| opt_i64(h.get("nearbyConstructionCount")))
+        .or_else(|| {
+            living_intel
+                .and_then(|l| l.pointer("/futureChangeRadar/mappedProjects"))
+                .and_then(Value::as_array)
+                .map(|a| a.len() as i64)
+        });
+    let mut noise_highlights: Vec<String> = hab
+        .and_then(|h| h.get("noiseAlerts"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(db) = nighttime_db {
+        noise_highlights.insert(0, format!("Modeled nighttime / ambient noise: {:.0} dB", db));
+    }
+    if let Some(cc) = construction_count.filter(|&c| c > 0) {
+        let cs = hab
+            .and_then(|h| non_empty_str_ptr(h, "/constructionSummary"))
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
+        noise_highlights.push(format!("{cc} nearby construction / infill project(s) mapped{cs}"));
+    }
+    let noise_sev = if nighttime_db.map_or(false, |db| db >= 60.0) {
+        priority_alerts.push(json!({
+            "source": "public_record",
+            "severity": "medium",
+            "category": "noise",
+            "title": format!("Elevated nighttime noise ({:.0} dB)", nighttime_db.unwrap_or(60.0)),
+            "detail": "Modeled noise exceeds quiet residential thresholds; test bedroom windows closed and visit during evening hours before signing.",
+            "citation": Value::Null,
+        }));
+        "medium"
+    } else if construction_count.map_or(false, |c| c > 0)
+        || nighttime_db.map_or(false, |db| db >= 55.0)
+    {
+        "medium"
+    } else {
+        "info"
+    };
+    let noise_summary = if !noise_highlights.is_empty() {
+        noise_highlights.join(" · ")
+    } else {
+        "Acoustic & nearby construction layers not loaded yet — check highway, rail, flight-path, and adjacent construction noise during an evening visit.".to_string()
+    };
+
+    // Priority 6: WFH Broadband / 5G & Cooling Habitability
+    let has_fiber = resolve_fiber_available(report, hab, diligence);
+    let max_dl = hab
+        .and_then(|h| opt_i64(h.pointer("/wfhInternetSummary/maxDownloadMbps")));
+    let cdd = hab
+        .and_then(|h| opt_i64(h.get("coolingDegreeDays")))
+        .or_else(|| diligence.and_then(|d| opt_i64(d.pointer("/utilities/estimatedCdd"))));
+    let (ac_warn, ac_warn_note) = parse_ac_cooling_warning(hab);
+    let mut wfh_highlights = Vec::new();
+    if let Some(fib) = has_fiber {
+        wfh_highlights.push(if fib {
+            "Fiber broadband flagged available in area".to_string()
+        } else {
+            "Fiber broadband not confirmed — verify cable/5G upload speeds for video calls".to_string()
+        });
+    }
+    if let Some(dl) = max_dl.filter(|&v| v > 0) {
+        wfh_highlights.push(format!("Max advertised download: {dl} Mbps"));
+    }
+    if ac_warn || cdd.map_or(false, |c| c >= 1000) {
+        if let Some(ref note) = ac_warn_note {
+            wfh_highlights.push(note.clone());
+        } else {
+            wfh_highlights.push(format!(
+                "High summer cooling demand{} — verify central or mini-split A/C performance",
+                cdd.map(|c| format!(" ({c} CDD65)")).unwrap_or_default()
+            ));
+        }
+    }
+    let wfh_summary = if !wfh_highlights.is_empty() {
+        wfh_highlights.join(" · ")
+    } else {
+        "Verify unit-level fiber/cable wall jacks, indoor 5G signal, and A/C cooling during your tour.".to_string()
+    };
+
+    // Sort alerts: high -> medium -> info
+    priority_alerts.sort_by_key(|a| match a.get("severity").and_then(Value::as_str) {
+        Some("high") => 0_u8,
+        Some("medium") => 1_u8,
+        _ => 2_u8,
+    });
+
+    let public_record_checks = json!([
+        {
+            "priority": 1,
+            "id": "tenant_protections",
+            "title": "Rent Control, Deposit Cap & Tenant Protections",
+            "status": tp_status,
+            "severity": tp_severity,
+            "summary": tp_summary,
+            "highlights": tp_highlights,
+            "data": protections.cloned().unwrap_or(Value::Null),
+        },
+        {
+            "priority": 2,
+            "id": "landlord_distress",
+            "title": "Pre-Foreclosure / NOD & Landlord Distress Radar",
+            "status": fc_status,
+            "severity": fc_severity,
+            "summary": fc_summary,
+            "signals": distress_signals,
+        },
+        {
+            "priority": 3,
+            "id": "code_enforcement",
+            "title": "Open Code-Enforcement Violations & Building Records",
+            "status": ce_status,
+            "severity": ce_severity,
+            "summary": ce_summary,
+            "openCount": open_code_count,
+            "flags": code_flags,
+        },
+        {
+            "priority": 4,
+            "id": "lead_paint_and_hazards",
+            "title": "Pre-1978 Lead Paint, Aging Systems & Flood Disclosure",
+            "status": if year_built.is_some() || hazards.is_some() { "available" } else { "partial" },
+            "severity": lead_hazard_sev,
+            "summary": lead_hazard_summary,
+            "leadPaintPre1978": lead_pre_1978,
+            "sfhaFlood": sfha_flood,
+            "floodZone": flood_zone,
+            "highlights": lead_hazard_highlights,
+        },
+        {
+            "priority": 5,
+            "id": "noise_and_construction",
+            "title": "Day/Night Noise Profile & Nearby Construction Radar",
+            "status": if nighttime_db.is_some() || construction_count.is_some() { "available" } else { "pending_full_report" },
+            "severity": noise_sev,
+            "summary": noise_summary,
+            "nighttimeNoiseDb": nighttime_db,
+            "nearbyConstructionCount": construction_count,
+            "highlights": noise_highlights,
+        },
+        {
+            "priority": 6,
+            "id": "wfh_and_climate",
+            "title": "WFH Broadband / 5G & Cooling Habitability",
+            "status": if has_fiber.is_some() || cdd.is_some() { "available" } else { "partial" },
+            "severity": if ac_warn { "medium" } else { "info" },
+            "summary": wfh_summary,
+            "hasFiber": has_fiber,
+            "maxDownloadMbps": max_dl,
+            "coolingDegreeDays": cdd,
+            "acCoolingWarning": ac_warn,
+            "acCoolingWarningNote": ac_warn_note,
+            "highlights": wfh_highlights,
+        },
+    ]);
+
+    let summary = if has_uploaded_lease {
+        format!(
+            "{matched_address}: uploaded lease analyzed ({} red flag(s), {} high-severity, {} state-law conflict(s), {} public-record cross-check(s)) alongside 6 public-record habitability checks.",
+            lease_red_flags.len(),
+            high_lease_flags,
+            state_law_conflicts,
+            lease_cross_checks.len()
+        )
+    } else {
+        format!(
+            "{matched_address}: no lease PDF uploaded yet — showing 6 public-record tenant & habitability checks ({} active alert(s)). Upload your draft lease to screen clauses and cross-check against public records.",
+            priority_alerts.len()
+        )
+    };
+
+    json!({
+        "function": "renter_lease_habitability",
+        "role": "renter",
+        "slug": slug,
+        "matchedAddress": matched_address,
+        "hasUploadedLease": has_uploaded_lease,
+        "leaseStatus": if has_uploaded_lease { "analyzed" } else { "not_uploaded" },
+        "uploadPrompt": upload_prompt,
+        "leaseSummary": {
+            "financialTerms": lease_financial_terms,
+            "redFlags": lease_red_flags,
+            "highSeverityCount": high_lease_flags,
+            "stateLawConflictCount": state_law_conflicts,
+            "publicRecordCrossChecks": lease_cross_checks,
+            "negotiationQuestions": lease_neg_questions,
+        },
+        "publicRecordChecks": public_record_checks,
+        "priorityAlerts": priority_alerts,
+        "summary": summary,
+        "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
+    })
+}
+
+/// Editable draft inputs for Renter Function 3 (Guided Rent-Negotiation / Concession Script Builder).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RenterNegotiationDraft {
+    pub slug: String,
+    pub property_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking_rent_monthly: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_rent_monthly: Option<i64>,
+    pub lease_term_months: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_move_in_date: Option<String>,
+    pub request_free_months: f64,
+    pub request_waive_pet_fee: bool,
+    pub request_waive_parking_fee: bool,
+    pub request_waive_admin_fee: bool,
+    #[serde(default)]
+    pub request_included_utilities: Vec<String>,
+    #[serde(default)]
+    pub custom_requests: String,
+    #[serde(default)]
+    pub applicant_strengths: String,
+    /// `"collaborative"` | `"data_driven"` | `"firm"`
+    pub tone: String,
+}
+
+/// Initializes a grounded [`RenterNegotiationDraft`] from report & renter-intel context without
+/// inventing missing asking rent or comps.
+pub fn init_renter_negotiation_draft(
+    slug: &str,
+    geo: &Value,
+    facts: &Value,
+    report: Option<&Value>,
+) -> RenterNegotiationDraft {
+    let property_address = resolve_renter_address(geo, facts, slug);
+    let renter_intel = report.and_then(|r| report_module(r, "renterIntel"));
+    let valuation = report.and_then(|r| report_module(r, "valuation"));
+
+    let asking_rent = renter_intel
+        .and_then(|r| {
+            opt_pos_i64(r.pointer("/monthlyCost/askingRent"))
+                .or_else(|| opt_pos_i64(r.pointer("/inputs/askingRent")))
+        })
+        .or_else(|| report.and_then(|r| opt_pos_i64(r.pointer("/rentalInputs/askingRent"))));
+
+    let comp_median = renter_intel
+        .and_then(|r| opt_pos_i64(r.pointer("/fairRent/compMedianMonthly")))
+        .or_else(|| {
+            valuation.and_then(|v| {
+                opt_pos_i64(v.pointer("/rentResearch/wholeHomeMonthly"))
+                    .or_else(|| opt_pos_i64(v.pointer("/rentResearch/adjustedMedianMonthly")))
+                    .or_else(|| opt_pos_i64(v.pointer("/rentResearch/recommendedMonthlyRent")))
+            })
+        });
+
+    let proposed_rent = match (asking_rent, comp_median) {
+        (Some(ask), Some(med)) if ask > med => Some(med),
+        (Some(ask), _) => Some(ask),
+        (None, _) => None,
+    };
+
+    let lease_term_months = renter_intel
+        .and_then(|r| opt_pos_i64(r.pointer("/inputs/leaseMonths")))
+        .or_else(|| report.and_then(|r| opt_pos_i64(r.pointer("/rentalInputs/leaseMonths"))))
+        .map(|m| m.clamp(1, 36) as u16)
+        .unwrap_or(12);
+
+    RenterNegotiationDraft {
+        slug: slug.to_string(),
+        property_address,
+        asking_rent_monthly: asking_rent,
+        proposed_rent_monthly: proposed_rent,
+        lease_term_months,
+        target_move_in_date: None,
+        request_free_months: 0.0,
+        request_waive_pet_fee: false,
+        request_waive_parking_fee: false,
+        request_waive_admin_fee: false,
+        request_included_utilities: Vec::new(),
+        custom_requests: String::new(),
+        applicant_strengths: String::new(),
+        tone: "collaborative".to_string(),
+    }
+}
+
+/// Applies validated inline edits onto a [`RenterNegotiationDraft`].
+pub fn apply_renter_negotiation_patch(draft: &mut RenterNegotiationDraft, patch: &Value) {
+    if let Some(v) = patch.get("askingRentMonthly") {
+        if v.is_null() {
+            draft.asking_rent_monthly = None;
+        } else if let Some(n) = opt_pos_i64(Some(v)) {
+            draft.asking_rent_monthly = Some(n.clamp(200, 250_000));
+        }
+    }
+    if let Some(v) = patch.get("proposedRentMonthly") {
+        if v.is_null() {
+            draft.proposed_rent_monthly = None;
+        } else if let Some(n) = opt_pos_i64(Some(v)) {
+            draft.proposed_rent_monthly = Some(n.clamp(200, 250_000));
+        }
+    }
+    if let Some(m) = opt_i64(patch.get("leaseTermMonths")) {
+        draft.lease_term_months = m.clamp(1, 36) as u16;
+    }
+    if let Some(d) = patch.get("targetMoveInDate") {
+        if d.is_null() {
+            draft.target_move_in_date = None;
+        } else if let Some(s) = d.as_str() {
+            draft.target_move_in_date = clean_plain_text(Some(s), 32);
+        }
+    }
+    if let Some(fm) = opt_f64(patch.get("requestFreeMonths")) {
+        draft.request_free_months = round_n(fm.clamp(0.0, 6.0), 2);
+    }
+    if let Some(b) = patch.get("requestWaivePetFee").and_then(Value::as_bool) {
+        draft.request_waive_pet_fee = b;
+    }
+    if let Some(b) = patch.get("requestWaiveParkingFee").and_then(Value::as_bool) {
+        draft.request_waive_parking_fee = b;
+    }
+    if let Some(b) = patch.get("requestWaiveAdminFee").and_then(Value::as_bool) {
+        draft.request_waive_admin_fee = b;
+    }
+    if let Some(arr) = patch
+        .get("requestIncludedUtilities")
+        .and_then(Value::as_array)
+    {
+        draft.request_included_utilities = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|s| clean_plain_text(Some(s), 32))
+            .take(8)
+            .collect();
+    }
+    if let Some(s) = patch.get("customRequests").and_then(Value::as_str) {
+        draft.custom_requests = clean_plain_text(Some(s), 800).unwrap_or_default();
+    }
+    if let Some(s) = patch.get("applicantStrengths").and_then(Value::as_str) {
+        draft.applicant_strengths = clean_plain_text(Some(s), 400).unwrap_or_default();
+    }
+    if let Some(t) = patch.get("tone").and_then(Value::as_str) {
+        let low = t.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "collaborative" | "data_driven" | "firm") {
+            draft.tone = low;
+        }
+    }
+}
+
+/// Builds a property-grounded **In-Person Tour Checklist** triggered directly by report facts
+/// (indoor cell signal for weak carriers, A/C under high cooling degree-days, windows/noise
+/// facing highway/rail/flight paths, pre-1975 plumbing, pre-1978 lead paint, parking/EV/laundry,
+/// RUBS/junk fees & written rent-control status, landlord distress, and code violations).
+pub fn build_renter_tour_checklist(geo: &Value, facts: &Value, report: Option<&Value>) -> Value {
+    let renter_intel = report.and_then(|r| report_module(r, "renterIntel"));
+    let living_intel = report.and_then(|r| report_module(r, "buyerLivingIntel"));
+    let amenities = report.and_then(|r| report_module(r, "amenities"));
+    let environment = report.and_then(|r| report_module(r, "environment"));
+    let hazards = report.and_then(|r| report_module(r, "hazards"));
+    let diligence = report.and_then(|r| report_module(r, "buyerDiligence"));
+    let ev_mod = report.and_then(|r| report_module(r, "evElectrification"));
+    let hoa_profile = report.and_then(|r| report_module(r, "hoaProfile"));
+    let hab = renter_intel.and_then(|r| r.get("habitabilityAndRisk"));
+    let protections = renter_intel.and_then(|r| r.get("tenantProtections"));
+
+    let mut items: Vec<Value> = Vec::new();
+
+    // 1. Indoor Cell Signal & WFH Broadband
+    let mut weak_carriers: Vec<String> = Vec::new();
+    let mut carriers_5g_count: Option<i64> = living_intel
+        .and_then(|l| opt_i64(l.pointer("/mobile5gCoverage/carriers5g35x3Count")));
+    if let Some(arr) = living_intel
+        .and_then(|l| l.pointer("/mobile5gCoverage/carriers"))
+        .and_then(Value::as_array)
+    {
+        for c in arr {
+            let name = c
+                .get("carrierName")
+                .or_else(|| c.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("Carrier");
+            let outdoor_5g_str = c
+                .get("outdoor5gNr35x3")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase());
+            let outdoor_5g_weak = outdoor_5g_str.as_deref().map_or(false, |s| {
+                s.contains("not_reported")
+                    || s.contains("unavailable")
+                    || s == "none"
+                    || s == "false"
+                    || (s.contains("7_1") && !s.contains("35_3"))
+            });
+            let has_5g_35 = c
+                .pointer("/nr35x3/covered")
+                .or_else(|| c.get("has5g35x3"))
+                .and_then(Value::as_bool);
+            let indoor_ok = c
+                .pointer("/nr35x3/inVehicleMobile")
+                .or_else(|| c.get("indoorStrong"))
+                .and_then(Value::as_bool);
+            if outdoor_5g_weak || has_5g_35 == Some(false) || indoor_ok == Some(false) {
+                weak_carriers.push(name.to_string());
+            }
+        }
+    }
+    if carriers_5g_count.is_none() {
+        carriers_5g_count = hab
+            .and_then(|h| h.pointer("/wfhInternetSummary/carriers5g"))
+            .and_then(|v| {
+                opt_i64(Some(v)).or_else(|| v.as_array().map(|a| a.len() as i64))
+            });
+    }
+    let has_fiber = resolve_fiber_available(report, hab, diligence);
+
+    if !weak_carriers.is_empty() || carriers_5g_count.map_or(false, |n| n < 3) || has_fiber == Some(false) {
+        let trigger = if !weak_carriers.is_empty() {
+            format!("Weak/partial 5G coverage reported for: {}", weak_carriers.join(", "))
+        } else if let Some(n) = carriers_5g_count.filter(|&n| n < 3) {
+            format!("Only {n}/3 major carriers show 5G-NR 35/3 coverage outdoors")
+        } else {
+            "Fiber broadband is not confirmed at this address".to_string()
+        };
+        items.push(json!({
+            "id": "cell_and_broadband",
+            "category": "connectivity_wfh",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": trigger,
+            "item": "Test indoor cell signal & verify active broadband jack",
+            "whatToCheck": "Place a live voice/video test call inside the bedroom and home-office area on your carrier, and locate the fiber ONT or coax wall jack.",
+            "questionToAsk": "Which fixed internet providers are already wired to this exact unit, and is Wi-Fi calling needed indoors?",
+        }));
+    } else {
+        items.push(json!({
+            "id": "cell_and_broadband",
+            "category": "connectivity_wfh",
+            "priority": "standard",
+            "triggered": false,
+            "triggeredBy": "Standard WFH & connectivity verification",
+            "item": "Confirm unit-level internet drop & indoor cell reception",
+            "whatToCheck": "Verify router/ONT placement and check indoor cellular bars in interior rooms.",
+            "questionToAsk": "Are fiber or high-speed cable lines already activated in this unit, and are there any landlord-mandated bulk internet fees?",
+        }));
+    }
+
+    // 2. A/C & High Cooling Degree-Days
+    let cdd = hab
+        .and_then(|h| opt_i64(h.get("coolingDegreeDays")))
+        .or_else(|| diligence.and_then(|d| opt_i64(d.pointer("/utilities/estimatedCdd"))))
+        .or_else(|| ev_mod.and_then(|e| opt_i64(e.pointer("/climateAndThermalLoad/cdd65"))));
+    let (ac_warn, ac_warn_note) = parse_ac_cooling_warning(hab);
+    let cooling_raw = facts.get("cooling").and_then(Value::as_str).unwrap_or("");
+    let no_central_ac = !cooling_raw.is_empty()
+        && (cooling_raw.to_ascii_lowercase().contains("none")
+            || cooling_raw.to_ascii_lowercase().contains("window")
+            || cooling_raw.to_ascii_lowercase().contains("evap"));
+    if ac_warn || cdd.map_or(false, |c| c >= 800) || no_central_ac {
+        let trigger = if let Some(ref note) = ac_warn_note {
+            note.clone()
+        } else if let Some(c) = cdd.filter(|&c| c >= 800) {
+            format!("High local cooling demand ({c} annual CDD65)")
+        } else if ac_warn {
+            "Cooling / A/C adequacy alert flagged in Renter Intel".to_string()
+        } else {
+            format!("Property facts report cooling as '{cooling_raw}'")
+        };
+        items.push(json!({
+            "id": "ac_cooling",
+            "category": "climate_hvac",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": trigger,
+            "item": "Test A/C cooling output & inspect condenser/filters",
+            "whatToCheck": "Run the A/C for 10+ minutes, confirm cold airflow in every bedroom (especially upstairs/west-facing rooms), and check thermostat responsiveness.",
+            "questionToAsk": "When was the A/C last serviced, who pays for HVAC repairs/filters, and what are typical peak-summer electric bills?",
+        }));
+    }
+
+    // 3. Windows & Acoustic Insulation (Freeway / Rail / Airport / Nighttime Noise)
+    let fwy_m = amenities.and_then(|a| opt_f64(a.pointer("/proximity/freeway/distM")));
+    let rail_m = living_intel
+        .and_then(|l| opt_f64(l.pointer("/timeOfDayNoise/railHornExposure/nearestRailM")))
+        .or_else(|| amenities.and_then(|a| opt_f64(a.pointer("/proximity/rail/distM"))));
+    let rail_horn = living_intel
+        .and_then(|l| {
+            l.pointer("/timeOfDayNoise/railHornExposure/withinHornZone1000Ft")
+                .or_else(|| l.pointer("/timeOfDayNoise/railHornExposure/inHornZone1000ft"))
+        })
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let air_risk = living_intel
+        .and_then(|l| non_empty_str_ptr(l, "/timeOfDayNoise/aviationCorridor/corridorRisk"))
+        .unwrap_or("");
+    let air_mi = living_intel
+        .and_then(|l| opt_f64(l.pointer("/timeOfDayNoise/aviationCorridor/distanceMiles")));
+    let night_db = hab
+        .and_then(|h| opt_f64(h.get("nighttimeNoiseDb")))
+        .or_else(|| living_intel.and_then(|l| opt_f64(l.pointer("/timeOfDayNoise/nighttimeDb"))))
+        .or_else(|| environment.and_then(|e| opt_f64(e.pointer("/noise/atProperty/all/highDb"))));
+
+    let mut noise_triggers = Vec::new();
+    if let Some(m) = fwy_m.filter(|&m| m <= 500.0) {
+        noise_triggers.push(format!("freeway {:.0} ft away", m * 3.28084));
+    }
+    if rail_horn || rail_m.map_or(false, |m| m <= 500.0) {
+        noise_triggers.push("nearby rail / horn corridor".to_string());
+    }
+    if air_risk.contains("high") || air_risk.contains("moderate") || air_mi.map_or(false, |mi| mi <= 6.0) {
+        noise_triggers.push("airport approach / flight-path contour".to_string());
+    }
+    if let Some(db) = night_db.filter(|&db| db >= 55.0) {
+        noise_triggers.push(format!("modeled nighttime noise {:.0} dB", db));
+    }
+    if !noise_triggers.is_empty() {
+        items.push(json!({
+            "id": "windows_and_noise",
+            "category": "noise_acoustics",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": format!("Acoustic exposure: {}", noise_triggers.join(", ")),
+            "item": "Check window glazing & street/corridor noise isolation",
+            "whatToCheck": "Stand silently in bedrooms with windows closed (and open) facing the highway, rail, or flight corridor; verify double-pane seals and bedroom orientation.",
+            "questionToAsk": "Are the windows dual-pane acoustic glass, and can I visit briefly during evening rush hour or after 8 PM?",
+        }));
+    }
+
+    // 4. Nearby Construction
+    let constr_cnt = hab
+        .and_then(|h| opt_i64(h.get("nearbyConstructionCount")))
+        .or_else(|| {
+            living_intel
+                .and_then(|l| l.pointer("/futureChangeRadar/mappedProjects"))
+                .and_then(Value::as_array)
+                .map(|a| a.len() as i64)
+        })
+        .unwrap_or(0);
+    if constr_cnt > 0 {
+        items.push(json!({
+            "id": "nearby_construction",
+            "category": "noise_acoustics",
+            "priority": "medium",
+            "triggered": true,
+            "triggeredBy": format!("{constr_cnt} nearby active construction / infill project(s) mapped"),
+            "item": "Walk the block for active construction noise, dust & parking impact",
+            "whatToCheck": "Look at adjacent parcels for scaffolding, grading, or staging trucks that could disrupt daytime WFH calls or street parking.",
+            "questionToAsk": "Are any major building repairs, exterior painting, or neighboring construction projects scheduled during the lease term?",
+        }));
+    }
+
+    // 5. Pre-1975 Plumbing & Pre-1978 Lead Paint
+    let year_built = opt_pos_i64(facts.get("yearBuilt")).filter(|&y| y > 1700);
+    if let Some(yb) = year_built.filter(|&y| y <= 1975) {
+        items.push(json!({
+            "id": "pre_1975_plumbing",
+            "category": "plumbing_electrical",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": format!("Pre-1975 structure (built {yb})"),
+            "item": "Test water pressure, hot-water recovery, drainage & grounded outlets",
+            "whatToCheck": "Run the shower, run the bathroom sink, and flush the toilet simultaneously to check for galvanized-pipe pressure drops or slow drains; check for GFCI outlets in kitchen/baths and under-sink leaks.",
+            "questionToAsk": "Have supply plumbing lines and the electrical panel been updated, and how quickly are urgent plumbing/electrical maintenance tickets resolved?",
+        }));
+    }
+    if let Some(yb) = year_built.filter(|&y| y < 1978) {
+        items.push(json!({
+            "id": "pre_1978_lead_paint",
+            "category": "habitability_disclosures",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": format!("Pre-1978 build year ({yb}) — federal Lead-Based Paint Disclosure applies"),
+            "item": "Inspect painted sills/trim & confirm mandatory Lead Paint disclosure",
+            "whatToCheck": "Check window frames, friction surfaces, and baseboards for chipping or peeling paint.",
+            "questionToAsk": "Will the signed federal Lead-Based Paint Disclosure and EPA pamphlet be provided prior to lease signing?",
+        }));
+    }
+
+    // 6. Parking, EV Charging & Laundry (Always included, grounded in property facts)
+    let parking_spaces = opt_f64(facts.get("parkingSpaces").or_else(|| facts.get("garageSpaces")));
+    let multi_unit = renter_intel
+        .and_then(|r| r.pointer("/multiUnitGuard/isMultiUnitBuildingParcel"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let parking_trigger = if multi_unit {
+        "Multi-unit building parcel — confirm unit-specific parking & laundry rather than building-wide totals".to_string()
+    } else if let Some(pk) = parking_spaces {
+        format!("Public/listing records list {:.0} parking/garage space(s)", pk)
+    } else {
+        "Essential daily-living logistics check".to_string()
+    };
+    items.push(json!({
+        "id": "parking_ev_laundry",
+        "category": "amenities_logistics",
+        "priority": if multi_unit { "high" } else { "standard" },
+        "triggered": multi_unit,
+        "triggeredBy": parking_trigger,
+        "item": "Confirm assigned parking stall/EV policy & test laundry access",
+        "whatToCheck": "Inspect the exact assigned stall or garage (tandem vs. independent, clearance, EV outlet/charger access) and test in-unit or shared washer/dryer machines.",
+        "questionToAsk": "Is the exact parking stall number written into the lease, is there a monthly parking or EV charging fee, and is laundry in-unit or shared?",
+    }));
+
+    // 7. RUBS / Mandatory Junk Fees & Written Rent-Control / Deposit Status (Always included)
+    let rc_prog = protections.and_then(|tp| non_empty_str_ptr(tp, "/rentControlProgram"));
+    let rc_status = protections.and_then(|tp| non_empty_str_ptr(tp, "/rentControlStatus"));
+    let recurring_fees = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/monthlyCost/recurringFeesTotal")))
+        .filter(|&v| v > 0.0);
+    let has_hoa = hoa_profile
+        .and_then(|h| h.get("hasHoa"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || opt_f64(facts.get("hoaMonthly")).unwrap_or(0.0) > 0.0;
+    let mut fee_triggers = Vec::new();
+    if let Some(prog) = rc_prog {
+        fee_triggers.push(format!("Jurisdiction program: {prog} ({})", rc_status.unwrap_or("verify")));
+    }
+    if let Some(rf) = recurring_fees {
+        fee_triggers.push(format!("{} /mo recurring fees modeled", fmt_usd(rf)));
+    }
+    if has_hoa {
+        fee_triggers.push("HOA governance detected (verify HOA tenant rules & move-in fees)".to_string());
+    }
+    items.push(json!({
+        "id": "rubs_fees_and_rent_control",
+        "category": "lease_fees_protections",
+        "priority": "high",
+        "triggered": !fee_triggers.is_empty(),
+        "triggeredBy": if fee_triggers.is_empty() {
+            "Core renter cost & statutory protection verification".to_string()
+        } else {
+            fee_triggers.join(" · ")
+        },
+        "item": "Request written fee sheet (RUBS/junk fees) & written rent-control status",
+        "whatToCheck": "Review every mandatory monthly add-on (RUBS water/trash/sewer formula, trash valet, package locker, pest/admin fee, pet rent, HOA move-in fee) and confirm written rent-control coverage or statutory exemption notice.",
+        "questionToAsk": "Can you email an itemized list of all mandatory monthly & move-in fees, the last 3 months of RUBS utility bills, and written confirmation of whether this unit is covered by or exempt from local/state rent control?",
+    }));
+
+    // 8. Conditional Landlord Distress / Open Code Violations / Flood Zone Checks
+    let title_radar = report.and_then(|r| report_module(r, "titleLegalRadar"));
+    let distress_flagged = hab
+        .and_then(|h| h.get("preForeclosureOrDistressFlag"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || title_radar
+            .and_then(|t| {
+                t.pointer("/foreclosureAndDistress/isActivelyDistressed")
+                    .or_else(|| t.pointer("/foreclosureAndDistress/activeDistress"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if distress_flagged {
+        items.push(json!({
+            "id": "verify_landlord_standing",
+            "category": "title_distress",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": "Pre-foreclosure / NOD distress signal surfaced in public records",
+            "item": "Verify landlord ownership & mortgage standing before paying deposit",
+            "whatToCheck": "Confirm the person signing the lease matches the county deed owner or authorized property manager with a written management agreement.",
+            "questionToAsk": "Are there any pending foreclosure, trustee sale, or receivership notices on this property?",
+        }));
+    }
+    if hab
+        .and_then(|h| opt_i64(h.get("openCodeViolationsCount")))
+        .unwrap_or(0)
+        > 0
+    {
+        items.push(json!({
+            "id": "verify_code_abatement",
+            "category": "habitability_disclosures",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": "Open municipal code-enforcement violation(s) on parcel",
+            "item": "Inspect cited repair areas & request code-violation clearance",
+            "whatToCheck": "Look for signs of mold, leaks, broken smoke/CO detectors, egress obstructions, or unfinished unpermitted work.",
+            "questionToAsk": "What is the status of the open municipal code-enforcement case, and will final abatement sign-off be completed before move-in?",
+        }));
+    }
+    if hazards
+        .and_then(|hz| hz.pointer("/flood/sfha"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        items.push(json!({
+            "id": "flood_history_and_contents",
+            "category": "habitability_disclosures",
+            "priority": "high",
+            "triggered": true,
+            "triggeredBy": format!("FEMA SFHA Flood Zone ({})", hazards.and_then(|hz| non_empty_str_ptr(hz, "/flood/zone")).unwrap_or("High-Risk")),
+            "item": "Inspect lower-level moisture/drainage & confirm flood disclosure",
+            "whatToCheck": "Check ground-floor baseboards, garage, and storage areas for water lines, sump pumps, or musty odors.",
+            "questionToAsk": "Has the unit or parking area ever experienced flooding or sewer backup, and is a written flood disclosure included with the lease?",
+        }));
+    }
+
+    // Mirror `triggeredBy` into `reason` on each item so flat UI consumers can render trigger rationale directly.
+    for it in &mut items {
+        if let Some(obj) = it.as_object_mut() {
+            if !obj.contains_key("reason") {
+                if let Some(tb) = obj.get("triggeredBy").cloned() {
+                    obj.insert("reason".to_string(), tb);
+                }
+            }
+        }
+    }
+
+    let triggered_count = items
+        .iter()
+        .filter(|i| i.get("triggered").and_then(Value::as_bool) == Some(true))
+        .count();
+
+    json!({
+        "propertyAddress": resolve_renter_address(geo, facts, ""),
+        "totalItems": items.len(),
+        "triggeredCount": triggered_count,
+        "items": items,
+    })
+}
+
+/// Renter Function 3 — Guided Tour Checklist & Rent-Negotiation / Concession Script Builder.
+///
+/// Combines the property-grounded in-person tour checklist with a structured, editable
+/// non-binding rent & concession negotiation summary and ready-to-send draft message anchored
+/// strictly to grounded report data (local comp median, days on market, move-in timing,
+/// lease-term stability, free-month concession math, and fee waivers).
+pub fn build_renter_tour_and_negotiation_pack(
+    draft: &RenterNegotiationDraft,
+    geo: &Value,
+    facts: &Value,
+    report: Option<&Value>,
+) -> Value {
+    let checklist = build_renter_tour_checklist(geo, facts, report);
+    let renter_intel = report.and_then(|r| report_module(r, "renterIntel"));
+    let valuation = report.and_then(|r| report_module(r, "valuation"));
+
+    let comp_median = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/fairRent/compMedianMonthly")))
+        .or_else(|| {
+            valuation.and_then(|v| {
+                opt_f64(v.pointer("/rentResearch/wholeHomeMonthly"))
+                    .or_else(|| opt_f64(v.pointer("/rentResearch/adjustedMedianMonthly")))
+                    .or_else(|| opt_f64(v.pointer("/rentResearch/recommendedMonthlyRent")))
+            })
+        })
+        .filter(|&v| v > 0.0);
+
+    let dom = opt_i64(
+        facts
+            .pointer("/mlsListing/daysOnMarket")
+            .or_else(|| facts.get("daysOnMarket")),
+    )
+    .filter(|&d| d >= 0);
+
+    let deposit_exceeds_cap = renter_intel
+        .and_then(|r| r.pointer("/moveInCash/depositExceedsStateCap"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deposit_cap_max = renter_intel
+        .and_then(|r| opt_f64(r.pointer("/moveInCash/depositCapMaxUsd")))
+        .filter(|&v| v > 0.0);
+
+    let asking_f = draft.asking_rent_monthly.map(|v| v as f64);
+    let proposed_face_f = draft
+        .proposed_rent_monthly
+        .or(draft.asking_rent_monthly)
+        .map(|v| v as f64);
+    let term_f = f64::from(draft.lease_term_months.max(1));
+    let free_mo = draft.request_free_months.clamp(0.0, term_f * 0.5);
+
+    let proposed_net_effective = proposed_face_f.map(|face| {
+        if free_mo > 0.0 {
+            round_n(face * (term_f - free_mo) / term_f, 2)
+        } else {
+            face
+        }
+    });
+
+    let est_monthly_savings = match (asking_f, proposed_net_effective) {
+        (Some(ask), Some(p_ner)) if ask > p_ner => Some(round_n(ask - p_ner, 2)),
+        _ => None,
+    };
+    let est_term_savings = est_monthly_savings.map(|ms| round_n(ms * term_f, 2));
+
+    let mut leverage_anchors: Vec<Value> = Vec::new();
+    if let (Some(ask), Some(med)) = (asking_f, comp_median) {
+        let delta_pct = round_n(((ask / med) - 1.0) * 100.0, 1);
+        if delta_pct > 2.0 {
+            leverage_anchors.push(json!({
+                "kind": "local_comps",
+                "label": format!("Asking rent is {delta_pct:.1}% above local comp median"),
+                "detail": format!("Asking {}/mo vs. local comparable median of {}/mo.", fmt_usd(ask), fmt_usd(med)),
+            }));
+        } else {
+            leverage_anchors.push(json!({
+                "kind": "local_comps",
+                "label": format!("Local comp median benchmark: {}/mo", fmt_usd(med)),
+                "detail": format!("Asking {}/mo is {:.1}% {} local median; focus asks on concessions, lease term, or fee waivers.", fmt_usd(ask), delta_pct.abs(), if delta_pct < 0.0 { "below" } else { "near" }),
+            }));
+        }
+    }
+    if let Some(d) = dom.filter(|&d| d >= 14) {
+        leverage_anchors.push(json!({
+            "kind": "days_on_market",
+            "label": format!("{d} days on market"),
+            "detail": format!("Each vacant month costs the landlord ~8.3% of annual gross rent; a prompt move-in or 15-month lease can offset a modest concession."),
+        }));
+    }
+    if draft.lease_term_months >= 15 {
+        leverage_anchors.push(json!({
+            "kind": "lease_term",
+            "label": format!("{}-month lease term stability", draft.lease_term_months),
+            "detail": format!("Offering a {}-month lease reduces turnover and vacancy risk for the landlord in exchange for rent or fee flexibility.", draft.lease_term_months),
+        }));
+    }
+    if free_mo > 0.0 {
+        let ner_txt = proposed_net_effective
+            .map(|v| format!("{}/mo net-effective", fmt_usd(v)))
+            .unwrap_or_else(|| "lower net-effective rent".to_string());
+        leverage_anchors.push(json!({
+            "kind": "concession",
+            "label": format!("{free_mo:.2} month(s) free concession"),
+            "detail": format!("Preserves the landlord's headline face rent while lowering your cost to {ner_txt} across {} months.", draft.lease_term_months),
+        }));
+    }
+    if deposit_exceeds_cap {
+        leverage_anchors.push(json!({
+            "kind": "deposit_cap",
+            "label": "Statutory security-deposit cap compliance",
+            "detail": format!(
+                "Request adjusting security deposit to comply with state statutory baseline{}.",
+                deposit_cap_max.map(|c| format!(" ({})", fmt_usd(c))).unwrap_or_default()
+            ),
+        }));
+    }
+
+    // Build structured, polite, editable draft message grounded ONLY in present data
+    let addr = if draft.property_address.trim().is_empty() {
+        "the rental property".to_string()
+    } else {
+        draft.property_address.clone()
+    };
+    let subject = format!("Lease Inquiry & Terms Proposal — {addr}");
+
+    let opening = match draft.tone.as_str() {
+        "data_driven" => format!(
+            "Hello,\n\nThank you for showing {addr}. I enjoyed touring the unit and would love to submit an application based on local rental comparables and the terms outlined below:"
+        ),
+        "firm" => format!(
+            "Hello,\n\nThank you for showing {addr}. I am ready to move forward promptly if we can align on the following lease terms in writing:"
+        ),
+        _ => format!(
+            "Hello,\n\nThank you so much for showing {addr} — it is a great fit for what I am looking for, and I would love to apply. Before submitting the lease, I wanted to see if you would be open to the following terms:"
+        ),
+    };
+
+    let mut bullet_lines: Vec<String> = Vec::new();
+    match (draft.proposed_rent_monthly, draft.asking_rent_monthly) {
+        (Some(prop), Some(ask)) if prop < ask => {
+            let comp_clause = comp_median
+                .map(|m| format!(" (anchored near the local comparable median of {}/mo)", fmt_usd(m)))
+                .unwrap_or_default();
+            bullet_lines.push(format!(
+                "- Monthly Rent: {}/mo (vs. {}/mo listed){comp_clause}",
+                fmt_usd(prop as f64),
+                fmt_usd(ask as f64)
+            ));
+        }
+        (Some(prop), _) => {
+            bullet_lines.push(format!("- Monthly Rent: {}/mo", fmt_usd(prop as f64)));
+        }
+        (None, Some(ask)) => {
+            bullet_lines.push(format!("- Monthly Rent: {}/mo", fmt_usd(ask as f64)));
+        }
+        (None, None) => {
+            bullet_lines.push("- Monthly Rent: [Insert proposed monthly rent]".to_string());
+        }
+    }
+    bullet_lines.push(format!("- Lease Term: {} months", draft.lease_term_months));
+    if let Some(ref dt) = draft.target_move_in_date {
+        bullet_lines.push(format!("- Target Move-In Date: {dt}"));
+    }
+    if free_mo > 0.0 {
+        let ner_note = proposed_net_effective
+            .map(|n| format!(" ({}/mo net-effective)", fmt_usd(n)))
+            .unwrap_or_default();
+        bullet_lines.push(format!(
+            "- Move-In Concession: {free_mo:.2} month(s) free rent credit{ner_note}"
+        ));
+    }
+    let mut waivers = Vec::new();
+    if draft.request_waive_pet_fee {
+        waivers.push("monthly pet fee/rent");
+    }
+    if draft.request_waive_parking_fee {
+        waivers.push("monthly parking fee");
+    }
+    if draft.request_waive_admin_fee {
+        waivers.push("administrative/move-in fee");
+    }
+    if !waivers.is_empty() {
+        bullet_lines.push(format!("- Fee Waiver Request: waive {}", waivers.join(", ")));
+    }
+    if !draft.request_included_utilities.is_empty() {
+        bullet_lines.push(format!(
+            "- Included Utilities: include {} in monthly rent",
+            draft.request_included_utilities.join(", ")
+        ));
+    }
+    if deposit_exceeds_cap {
+        bullet_lines.push(format!(
+            "- Security Deposit: align deposit with applicable state statutory cap{}",
+            deposit_cap_max.map(|c| format!(" ({})", fmt_usd(c))).unwrap_or_default()
+        ));
+    }
+    if !draft.custom_requests.trim().is_empty() {
+        bullet_lines.push(format!("- Additional Request: {}", draft.custom_requests.trim()));
+    }
+
+    let mut closing_parts = Vec::new();
+    if let Some(d) = dom.filter(|&d| d >= 14) {
+        closing_parts.push(format!(
+            "I noticed the unit has been available for {d} days, and I am prepared to complete screening and sign promptly."
+        ));
+    }
+    if !draft.applicant_strengths.trim().is_empty() {
+        closing_parts.push(format!(
+            "For context on my application: {}.",
+            draft.applicant_strengths.trim()
+        ));
+    }
+    closing_parts.push(
+        "Could you also confirm in writing the itemized monthly fee schedule (utilities/RUBS, parking, trash) and applicable rent-control/disclosure notices along with the draft lease?\n\nThank you for your time and consideration!".to_string(),
+    );
+
+    let draft_body = format!(
+        "{opening}\n\n{}\n\n{}",
+        bullet_lines.join("\n"),
+        closing_parts.join(" ")
+    );
+
+    let md = format!(
+        "# Renter Tour & Negotiation Summary (Non-Binding)\n\
+         > **{disclaimer}**\n\n\
+         **Property:** {addr}\n\
+         - **Asking Rent:** {ask}\n\
+         - **Proposed Face Rent:** {prop}\n\
+         - **Lease Term:** {term} months | **Concession Ask:** {free:.2} month(s) free\n\
+         - **Proposed Net-Effective Rent:** {ner}\n\
+         - **Estimated Lease-Term Savings:** {sav}\n\n\
+         ## Draft Message\n\
+         **Subject:** {subject}\n\n\
+         {body}\n\n\
+         > {standing}\n",
+        disclaimer = RENTER_NEGOTIATION_DISCLAIMER,
+        addr = addr,
+        ask = asking_f.map(fmt_usd).unwrap_or_else(|| "Not entered".to_string()),
+        prop = proposed_face_f.map(fmt_usd).unwrap_or_else(|| "Not entered".to_string()),
+        term = draft.lease_term_months,
+        free = free_mo,
+        ner = proposed_net_effective
+            .map(fmt_usd)
+            .unwrap_or_else(|| "Not entered".to_string()),
+        sav = est_term_savings
+            .map(fmt_usd)
+            .unwrap_or_else(|| "n/a".to_string()),
+        subject = subject,
+        body = draft_body,
+        standing = COPILOT_STANDING_DISCLAIMER,
+    );
+
+    json!({
+        "function": "renter_tour_negotiation",
+        "role": "renter",
+        "slug": draft.slug,
+        "matchedAddress": addr,
+        "tourChecklist": checklist,
+        "negotiationScript": draft_body,
+        "disclaimer": RENTER_NEGOTIATION_DISCLAIMER,
+        "negotiation": {
+            "draft": draft,
+            "compMedianMonthly": comp_median.map(|v| v.round() as i64),
+            "daysOnMarket": dom,
+            "leverageAnchors": leverage_anchors,
+            "effectiveMonthlyImpact": {
+                "askingRentMonthly": draft.asking_rent_monthly,
+                "proposedFaceRentMonthly": draft.proposed_rent_monthly.or(draft.asking_rent_monthly),
+                "concessionMonthsFree": free_mo,
+                "leaseTermMonths": draft.lease_term_months,
+                "proposedNetEffectiveRentMonthly": proposed_net_effective,
+                "estimatedMonthlySavingsUsd": est_monthly_savings,
+                "estimatedLeaseTermSavingsUsd": est_term_savings,
+            },
+            "draftMessage": {
+                "subject": subject,
+                "body": draft_body,
+                "tone": draft.tone,
+            },
+            "markdownSummary": md,
+            "isBindingLease": false,
+            "disclaimer": RENTER_NEGOTIATION_DISCLAIMER,
+        },
+        "standingDisclaimer": COPILOT_STANDING_DISCLAIMER,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2653,6 +4587,9 @@ mod tests {
     #[test]
     fn normalize_copilot_role_maps_expected_values() {
         assert_eq!(normalize_copilot_role(Some("buyer")), "buyer");
+        assert_eq!(normalize_copilot_role(Some("renter")), "renter");
+        assert_eq!(normalize_copilot_role(Some("Tenant")), "renter");
+        assert_eq!(normalize_copilot_role(Some("lessee")), "renter");
         assert_eq!(normalize_copilot_role(Some("Seller")), "seller");
         assert_eq!(normalize_copilot_role(Some("agent")), "agent");
         assert_eq!(normalize_copilot_role(Some("all")), "unset");

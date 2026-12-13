@@ -25,11 +25,12 @@ use url::Url;
 pub const DEFAULT_SHOVELS_BASE_URL: &str = "https://api.shovels.ai/v2";
 pub const DEFAULT_ZONEOMICS_BASE_URL: &str = "https://api.zoneomics.com/v2/zoneDetail";
 
-pub const CONDITION_GRADES: [&str; 4] = [
+pub const CONDITION_GRADES: [&str; 5] = [
     "Turnkey / Remodeled",
     "Well-Maintained",
     "Dated / Cosmetic Fixer",
     "Heavy Deferred Maintenance",
+    "Unknown",
 ];
 
 pub const MAX_CONDITION_REMARKS_CHARS: usize = 2000;
@@ -566,86 +567,6 @@ fn normalize_single_permit(
     normalize_permit_record(raw, default_source, default_source_url, now_year)
 }
 
-fn extract_unverified_disclosure_upgrades(
-    facts: &Value,
-    portal_url: Option<&str>,
-    now_year: i32,
-) -> Vec<Value> {
-    let mut out = Vec::new();
-    let f = unwrap_data(facts);
-    let blob = format!(
-        "{} {} {}",
-        f.get("permitNotes").and_then(|v| v.as_str()).unwrap_or(""),
-        f.get("remarks").and_then(|v| v.as_str()).unwrap_or(""),
-        f.pointer("/mlsListing/remarks")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-    );
-    if blob.trim().is_empty() {
-        return out;
-    }
-
-    let patterns: &[(&str, &str)] = &[
-        (
-            "reroof",
-            r"(?i)(?:new\s+roof|re-?roofed|roof\s+replaced)(?:\s+in)?\s*(20[0-3]\d|199\d)?",
-        ),
-        (
-            "hvac",
-            r"(?i)(?:new\s+hvac|new\s+ac\b|new\s+furnace|heat\s+pump\s+installed)(?:\s+in)?\s*(20[0-3]\d|199\d)?",
-        ),
-        (
-            "electrical",
-            r"(?i)(?:new\s+200\s*[- ]?amp|upgraded\s+electrical\s+panel|rewired|new\s+electrical\s+panel)(?:\s+in)?\s*(20[0-3]\d|199\d)?",
-        ),
-        (
-            "plumbing",
-            r"(?i)(?:copper\s+repipe|pex\s+repipe|new\s+sewer\s+lateral|replumbed)(?:\s+in)?\s*(20[0-3]\d|199\d)?",
-        ),
-        (
-            "seismic",
-            r"(?i)(?:seismic\s+retrofit|earthquake\s+brace\s*(?:and|&|\+)\s*bolt|bolted\s+foundation)(?:\s+in)?\s*(20[0-3]\d|199\d)?",
-        ),
-    ];
-
-    let verify_url = sanitize_permit_url(portal_url);
-    for (cat, pat) in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            if let Some(cap) = re.captures(&blob) {
-                let matched_phrase = cap.get(0).map(|m| m.as_str().trim()).unwrap_or("");
-                let yr = cap
-                    .get(1)
-                    .and_then(|m| m.as_str().parse::<i32>().ok())
-                    .filter(|&y| y <= now_year);
-                let claim_url = verify_url.as_deref().map(|u| {
-                    let hint = yr.map(|y| y.to_string()).or_else(|| {
-                        (!matched_phrase.is_empty()).then(|| matched_phrase.to_string())
-                    });
-                    with_verified_data_anchor(u, None, hint.as_deref())
-                });
-                out.push(json!({
-                    "permitNumber": Value::Null,
-                    "issueDate": Value::Null,
-                    "finalDate": Value::Null,
-                    "year": yr,
-                    "status": "Unverified Disclosure Claim",
-                    "category": *cat,
-                    "rawType": "MLS / Seller Note",
-                    "description": matched_phrase,
-                    "jobValueUSD": Value::Null,
-                    "contractorName": Value::Null,
-                    "contractorLicense": Value::Null,
-                    "verified": false,
-                    "source": "Listing / Disclosure Notes (Verify Finaled Permit with City)",
-                    "sourceName": "Listing / Disclosure Notes (Verify Finaled Permit with City)",
-                    "sourceUrl": claim_url,
-                }));
-            }
-        }
-    }
-    out
-}
-
 /// Queries optional 50-state Shovels Building Permit & Contractor API (`SHOVELS_API_KEY`),
 /// merging cleanly with County/Municipal GIS permits and zero-key deterministic fallback.
 pub async fn fetch_shovels_permits(
@@ -766,19 +687,8 @@ pub async fn fetch_shovels_permits(
         }
     }
 
-    // Add unverified remark/disclosure claims ONLY for categories without a verified permit
-    let verified_cats: HashSet<String> = permits
-        .iter()
-        .filter(|p| p.get("verified").and_then(|v| v.as_bool()).unwrap_or(false))
-        .filter_map(|p| p.get("category").and_then(|v| v.as_str()).map(String::from))
-        .collect();
-    for claim in extract_unverified_disclosure_upgrades(f, Some(portal_url.as_str()), now_year) {
-        let c = claim.get("category").and_then(|v| v.as_str()).unwrap_or("");
-        if !verified_cats.contains(c) {
-            permits.push(claim);
-        }
-    }
-
+    // Strict provenance: only include concrete permit records from municipal / Shovels / assessor
+    // feeds (never synthesize fake permit entries from unstructured listing remarks).
     permits.sort_by(|a, b| {
         let ya = a.get("year").and_then(|v| v.as_i64()).unwrap_or(0);
         let yb_p = b.get("year").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1450,9 +1360,74 @@ pub async fn fetch_zoneomics_zoning(
     (fallback, sources, warnings)
 }
 
+fn permit_verified_and_year(p: &Value) -> (bool, Option<i32>) {
+    let explicit_unverified = p.get("verified").and_then(|v| v.as_bool()) == Some(false)
+        || p.get("sourceVerified").and_then(|v| v.as_bool()) == Some(false);
+    if explicit_unverified {
+        return (false, None);
+    }
+    let st = p
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if st.contains("cancel")
+        || st.contains("void")
+        || st.contains("withdraw")
+        || st.contains("expir")
+        || st.contains("unverified")
+        || st.contains("disclos")
+    {
+        return (false, None);
+    }
+    let explicit_verified = p.get("verified").and_then(|v| v.as_bool()) == Some(true);
+    let finaled = p.get("finaled").and_then(|v| v.as_bool()) == Some(true)
+        || p.get("finalDate")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        || st.contains("final")
+        || st.contains("complete")
+        || st.contains("closed")
+        || st.contains("approved")
+        || st.contains("passed");
+    let concrete_src = p
+        .get("sourceName")
+        .or_else(|| p.get("source"))
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            let lc = s.trim().to_ascii_lowercase();
+            !lc.is_empty()
+                && !lc.contains("unverified")
+                && !lc.contains("disclosure")
+                && !lc.contains("claim")
+                && !lc.contains("inferred")
+        })
+        .unwrap_or(false);
+    if !(explicit_verified || (finaled && concrete_src)) {
+        return (false, None);
+    }
+    let yr = p
+        .get("year")
+        .and_then(|v| v.as_i64())
+        .map(|y| y as i32)
+        .or_else(|| {
+            for key in ["finalDate", "completedDate", "date", "issueDate", "issuedDate"] {
+                if let Some(s) = p.get(key).and_then(|v| v.as_str()) {
+                    if s.len() >= 4 {
+                        if let Ok(y) = s[..4].parse::<i32>() {
+                            return Some(y);
+                        }
+                    }
+                }
+            }
+            None
+        });
+    (true, yr)
+}
+
 fn latest_verified_permit_year(permits: &[Value], categories: &[&str]) -> (Option<i32>, bool) {
     let mut best_verified: Option<i32> = None;
-    let mut best_unverified: Option<i32> = None;
     let mut any_verified = false;
     for p in permits {
         if p.get("isParentLot")
@@ -1462,29 +1437,76 @@ fn latest_verified_permit_year(permits: &[Value], categories: &[&str]) -> (Optio
         {
             continue;
         }
-        let cat = p.get("category").and_then(|v| v.as_str()).unwrap_or("");
+        let cat = p.get("category").and_then(|v| v.as_str()).unwrap_or_else(|| {
+            let rt = p.get("rawType").or_else(|| p.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+            let desc = p.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            classify_permit_category(rt, desc)
+        });
         if !categories.contains(&cat) {
             continue;
         }
-        let yr = p.get("year").and_then(|v| v.as_i64()).map(|y| y as i32);
-        let verified = p.get("verified").and_then(|v| v.as_bool()).unwrap_or(false);
-        if verified {
-            any_verified = true;
-            if let Some(y) = yr {
-                best_verified = Some(best_verified.map_or(y, |c| c.max(y)));
-            }
-        } else if let Some(y) = yr {
-            best_unverified = Some(best_unverified.map_or(y, |c| c.max(y)));
+        let (verified, yr) = permit_verified_and_year(p);
+        if !verified {
+            continue;
+        }
+        any_verified = true;
+        if let Some(y) = yr {
+            best_verified = Some(best_verified.map_or(y, |c| c.max(y)));
         }
     }
-    if any_verified {
-        (best_verified, true)
-    } else {
-        (best_unverified, false)
+    (best_verified, any_verified)
+}
+
+fn latest_verified_water_heater_permit_year(permits: &[Value]) -> (Option<i32>, bool) {
+    let mut best_verified: Option<i32> = None;
+    let mut any_verified = false;
+    for p in permits {
+        if p.get("isParentLot")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || p.get("scope").and_then(|v| v.as_str()) == Some("parent_lot")
+        {
+            continue;
+        }
+        let (verified, yr) = permit_verified_and_year(p);
+        if !verified {
+            continue;
+        }
+        let cat = p.get("category").and_then(|v| v.as_str()).unwrap_or_else(|| {
+            let rt = p.get("rawType").or_else(|| p.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+            let desc = p.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            classify_permit_category(rt, desc)
+        });
+        let is_wh = if cat == "water_heater" {
+            true
+        } else if cat == "plumbing" {
+            let txt = format!(
+                "{} {}",
+                p.get("rawType").and_then(|v| v.as_str()).unwrap_or(""),
+                p.get("description").and_then(|v| v.as_str()).unwrap_or("")
+            )
+            .to_ascii_lowercase();
+            txt.contains("water heater") || txt.contains("tankless")
+        } else {
+            false
+        };
+        if !is_wh {
+            continue;
+        }
+        any_verified = true;
+        if let Some(y) = yr {
+            best_verified = Some(best_verified.map_or(y, |c| c.max(y)));
+        }
     }
+    (best_verified, any_verified)
 }
 
 /// System Lifecycle, Era-Specific Hazard Triage, Unpermitted Area Screen & 5-Year CapEx Engine.
+///
+/// Strict provenance: system ages, remaining useful lives, and 5-year CapEx estimates are ONLY
+/// populated when backed by a concrete verified permit or recent new-construction permit (<=15 yrs,
+/// <=12 yrs for water heaters). Otherwise those fields remain `null` (`riskLevel: "unknown"`),
+/// never inferred from `yearBuilt` or defaulted to fabricated numbers.
 pub fn evaluate_condition_and_capex(
     facts: &Value,
     permits: &[Value],
@@ -1549,22 +1571,26 @@ pub fn evaluate_condition_and_capex(
     let code_intel = crate::property::permit_pipeline::extract_code_enforcement_intel(&code_cases);
 
     let yb_known = explicit_yb.or(roof_intel.new_construction_permit_year);
-    let sqft = f
+    let recent_new_build_yr = roof_intel
+        .new_construction_permit_year
+        .filter(|&ny| (now_year - ny) <= 15);
+    let sqft_opt = f
         .get("sqft")
+        .or_else(|| f.get("livingAreaSqft"))
+        .or_else(|| f.pointer("/buildingRegister/livingSqft"))
         .and_then(|v| v.as_f64())
-        .filter(|&x| x > 150.0)
-        .unwrap_or(1_850.0);
-    let stories = f
+        .filter(|&x| x > 150.0);
+    let stories_opt = f
         .get("stories")
         .and_then(|v| v.as_f64())
         .or_else(|| {
             f.pointer("/buildingRegister/stories")
                 .and_then(|v| v.as_f64())
         })
-        .unwrap_or(1.0);
+        .filter(|&s| s >= 1.0);
 
     let labor_mult = state_cost_multiplier(&st);
-    let size_scale = (sqft / 1_900.0).clamp(0.65, 2.25);
+    let size_scale_opt = sqft_opt.map(|sq| (sq / 1_900.0).clamp(0.65, 2.25));
 
     let coastal_stressor = COASTAL_SALT_STATES.contains(st.as_str())
         || h.and_then(|hz| hz.pointer("/other/tsunamiHazardArea"))
@@ -1582,82 +1608,108 @@ pub fn evaluate_condition_and_capex(
     let mut push_system_opt = |key: &str,
                                label: &str,
                                eff_year_opt: Option<i32>,
+                               age_source: &str,
                                permit_verified: bool,
-                               lifespan: i32,
-                               base_cost_usd: f64,
+                               lifespan_opt: Option<i32>,
+                               base_cost_usd_opt: Option<f64>,
                                era_boost_prob: f64,
                                sys_flags: Vec<&str>,
                                note: String,
                                extra_fields: Option<Value>| {
-        let exp_replace = round100(base_cost_usd * labor_mult);
-        let low_replace = round100((exp_replace as f64) * 0.78);
-        let high_replace = round100((exp_replace as f64) * 1.32);
+        let replace_cost_opt = base_cost_usd_opt.map(|bc| {
+            let exp_replace = round100(bc * labor_mult);
+            let low_replace = round100((exp_replace as f64) * 0.78);
+            let high_replace = round100((exp_replace as f64) * 1.32);
+            (low_replace, exp_replace, high_replace)
+        });
+        let cost_range_val = match replace_cost_opt {
+            Some((low, expected, high)) => json!({
+                "low": low,
+                "expected": expected,
+                "high": high,
+            }),
+            None => Value::Null,
+        };
 
         let mut item = if let Some(eff_year) = eff_year_opt {
             let est_age = (now_year - eff_year).max(0);
-            let rul = (lifespan - est_age).max(0);
-            let ratio = est_age as f64 / (lifespan.max(1) as f64);
-            let mut prob_5yr = if rul == 0 {
-                88.0
-            } else if rul <= 3 {
-                74.0
-            } else if rul <= 5 {
-                58.0
-            } else if ratio >= 0.65 {
-                36.0
-            } else if ratio >= 0.40 {
-                18.0
+            if let Some(lifespan) = lifespan_opt {
+                let rul = (lifespan - est_age).max(0);
+                let ratio = est_age as f64 / (lifespan.max(1) as f64);
+                let mut prob_5yr = if rul == 0 {
+                    88.0
+                } else if rul <= 3 {
+                    74.0
+                } else if rul <= 5 {
+                    58.0
+                } else if ratio >= 0.65 {
+                    36.0
+                } else if ratio >= 0.40 {
+                    18.0
+                } else {
+                    7.0
+                };
+                prob_5yr = (prob_5yr + era_boost_prob).clamp(5.0, 95.0);
+                if permit_verified && est_age <= 5 {
+                    prob_5yr = prob_5yr.min(10.0);
+                }
+                let risk_level = if prob_5yr >= 65.0 || !sys_flags.is_empty() {
+                    "high"
+                } else if prob_5yr >= 35.0 {
+                    "moderate"
+                } else {
+                    "low"
+                };
+                let exp_5yr_capex = replace_cost_opt
+                    .map(|(_, exp_replace, _)| round100((exp_replace as f64) * (prob_5yr / 100.0)));
+                json!({
+                    "key": key,
+                    "system": label,
+                    "installedOrEffectiveYear": eff_year,
+                    "ageSource": age_source,
+                    "estimatedAgeYears": est_age,
+                    "typicalLifespanYears": lifespan,
+                    "remainingUsefulLifeYears": rul,
+                    "replacementProb5YrPct": prob_5yr.round() as i64,
+                    "riskLevel": risk_level,
+                    "permitVerified": permit_verified,
+                    "eraHazardFlags": sys_flags,
+                    "replacementCostRangeUSD": cost_range_val,
+                    "expected5YrCapexUSD": exp_5yr_capex,
+                    "notes": note,
+                })
             } else {
-                7.0
-            };
-            prob_5yr = (prob_5yr + era_boost_prob).clamp(5.0, 95.0);
-            if permit_verified && est_age <= 5 {
-                prob_5yr = prob_5yr.min(10.0);
+                json!({
+                    "key": key,
+                    "system": label,
+                    "installedOrEffectiveYear": eff_year,
+                    "ageSource": age_source,
+                    "estimatedAgeYears": est_age,
+                    "typicalLifespanYears": Value::Null,
+                    "remainingUsefulLifeYears": Value::Null,
+                    "replacementProb5YrPct": Value::Null,
+                    "riskLevel": if !sys_flags.is_empty() { "high" } else { "unknown" },
+                    "permitVerified": permit_verified,
+                    "eraHazardFlags": sys_flags,
+                    "replacementCostRangeUSD": cost_range_val,
+                    "expected5YrCapexUSD": Value::Null,
+                    "notes": note,
+                })
             }
-            let risk_level = if prob_5yr >= 65.0 || !sys_flags.is_empty() {
-                "high"
-            } else if prob_5yr >= 35.0 {
-                "moderate"
-            } else {
-                "low"
-            };
-            let exp_5yr_capex = round100((exp_replace as f64) * (prob_5yr / 100.0));
-            json!({
-                "key": key,
-                "system": label,
-                "installedOrEffectiveYear": eff_year,
-                "estimatedAgeYears": est_age,
-                "typicalLifespanYears": lifespan,
-                "remainingUsefulLifeYears": rul,
-                "replacementProb5YrPct": prob_5yr.round() as i64,
-                "riskLevel": risk_level,
-                "permitVerified": permit_verified,
-                "eraHazardFlags": sys_flags,
-                "replacementCostRangeUSD": {
-                    "low": low_replace,
-                    "expected": exp_replace,
-                    "high": high_replace,
-                },
-                "expected5YrCapexUSD": exp_5yr_capex,
-                "notes": note,
-            })
         } else {
             json!({
                 "key": key,
                 "system": label,
                 "installedOrEffectiveYear": Value::Null,
+                "ageSource": "unknown",
                 "estimatedAgeYears": Value::Null,
-                "typicalLifespanYears": lifespan,
+                "typicalLifespanYears": lifespan_opt,
                 "remainingUsefulLifeYears": Value::Null,
                 "replacementProb5YrPct": Value::Null,
-                "riskLevel": "unknown",
+                "riskLevel": if !sys_flags.is_empty() { "high" } else { "unknown" },
                 "permitVerified": permit_verified,
                 "eraHazardFlags": sys_flags,
-                "replacementCostRangeUSD": {
-                    "low": low_replace,
-                    "expected": exp_replace,
-                    "high": high_replace,
-                },
+                "replacementCostRangeUSD": cost_range_val,
                 "expected5YrCapexUSD": Value::Null,
                 "notes": note,
             })
@@ -1674,24 +1726,27 @@ pub fn evaluate_condition_and_capex(
     };
 
     // --- 1. Roof ---
-    // Material cost sizing uses an internal shingle baseline ONLY for dollar range estimation,
-    // while `roof_intel.material` remains `null` (`materialSource: "unknown"`) unless recorded.
+    // Strict provenance: only assign lifespan and replacement cost when roof material is actually
+    // recorded, and only assign age when backed by a concrete permit (`roof_intel.effective_year`).
     let roof_str = explicit_roof_mat.unwrap_or("").to_ascii_lowercase();
-    let (mut roof_life, roof_base_cost) = if roof_str.contains("tile") || roof_str.contains("slate")
-    {
-        (45, 24_000.0 * size_scale.powf(0.75))
-    } else if roof_str.contains("metal") {
-        (40, 22_000.0 * size_scale.powf(0.75))
-    } else if roof_str.contains("wood") || roof_str.contains("shake") {
-        (20, 21_000.0 * size_scale.powf(0.75))
-    } else if roof_str.contains("flat") || roof_str.contains("foam") || roof_str.contains("tpo") {
-        (17, 15_500.0 * size_scale.powf(0.75))
-    } else {
-        (24, 16_500.0 * size_scale.powf(0.75))
-    };
-    if coastal_stressor || freeze_stressor || heat_stressor {
-        roof_life = (roof_life - 3).max(14);
-    }
+    let roof_life_and_cost = explicit_roof_mat.map(|_| {
+        let (mut life, base_usd) = if roof_str.contains("tile") || roof_str.contains("slate") {
+            (45, 24_000.0)
+        } else if roof_str.contains("metal") {
+            (40, 22_000.0)
+        } else if roof_str.contains("wood") || roof_str.contains("shake") {
+            (20, 21_000.0)
+        } else if roof_str.contains("flat") || roof_str.contains("foam") || roof_str.contains("tpo")
+        {
+            (17, 15_500.0)
+        } else {
+            (24, 16_500.0)
+        };
+        if coastal_stressor || freeze_stressor || heat_stressor {
+            life = (life - 3).max(14);
+        }
+        (life, base_usd)
+    });
     let mut roof_flags = Vec::new();
     if roof_str.contains("wood") || roof_str.contains("shake") {
         roof_flags.push("wood_shake_fire_hail_risk");
@@ -1703,19 +1758,16 @@ pub fn evaluate_condition_and_capex(
             "detail": "Wood shake roofing carries elevated ember-ignition & hail risk and triggers carrier non-renewals."
         }));
     }
-    let roof_boost = match (roof_intel.reroof_verified, explicit_yb) {
-        (false, Some(yb)) if now_year - yb > roof_life => 12.0,
-        _ => 0.0,
-    };
     let roof_json_meta = crate::property::permit_pipeline::roof_intel_to_json(&roof_intel);
     push_system_opt(
         "roof",
         "Roofing & Flashing",
         roof_intel.effective_year,
+        &roof_intel.effective_year_source,
         roof_intel.reroof_verified,
-        roof_life,
-        roof_base_cost,
-        roof_boost,
+        roof_life_and_cost.map(|(l, _)| l),
+        roof_life_and_cost.and_then(|(_, b)| size_scale_opt.map(|ss| b * ss.powf(0.75))),
+        0.0,
         roof_flags,
         roof_intel.note.clone(),
         Some(roof_json_meta.clone()),
@@ -1727,14 +1779,21 @@ pub fn evaluate_condition_and_capex(
         hvac_life = 14;
     }
     let (hvac_yr, hvac_verified) = latest_verified_permit_year(permits, &["hvac"]);
-    let hvac_eff_yr = hvac_yr.or(yb_known);
+    let (hvac_eff_yr, hvac_age_src) = if let Some(y) = hvac_yr {
+        (Some(y), "verified_permit")
+    } else if let Some(ny) = recent_new_build_yr {
+        (Some(ny), "new_construction_permit")
+    } else {
+        (None, "unknown")
+    };
     push_system_opt(
         "hvac",
         "HVAC (Heating & Cooling)",
         hvac_eff_yr,
+        hvac_age_src,
         hvac_verified,
-        hvac_life,
-        11_800.0 * size_scale.powf(0.60),
+        Some(hvac_life),
+        size_scale_opt.map(|ss| 11_800.0 * ss.powf(0.60)),
         0.0,
         Vec::new(),
         if hvac_verified {
@@ -1742,32 +1801,44 @@ pub fn evaluate_condition_and_capex(
                 Some(y) => format!("HVAC mechanical permit verified ({y})."),
                 None => "HVAC mechanical permit verified.".into(),
             }
+        } else if let Some(ny) = recent_new_build_yr {
+            format!("New construction permit ({ny}); original HVAC system — verify maintenance history.")
         } else {
-            "No recent HVAC mechanical permit found; inspect furnace heat exchanger, AC condenser & duct insulation.".into()
+            "HVAC age unknown — no verified HVAC mechanical permit found; inspect furnace heat exchanger, AC condenser & duct insulation.".into()
         },
         None,
     );
 
     // --- 3. Water Heater ---
     let wh_life = 12;
-    let (wh_yr, wh_verified) = latest_verified_permit_year(permits, &["water_heater", "plumbing"]);
-    let wh_eff_yr = wh_yr.or(yb_known);
+    let (wh_yr, wh_verified) = latest_verified_water_heater_permit_year(permits);
+    let recent_wh_new_build = recent_new_build_yr.filter(|&ny| (now_year - ny) <= 12);
+    let (wh_eff_yr, wh_age_src) = if let Some(y) = wh_yr {
+        (Some(y), "verified_permit")
+    } else if let Some(ny) = recent_wh_new_build {
+        (Some(ny), "new_construction_permit")
+    } else {
+        (None, "unknown")
+    };
     push_system_opt(
         "waterHeater",
         "Water Heater",
         wh_eff_yr,
+        wh_age_src,
         wh_verified,
-        wh_life,
-        2_900.0,
+        Some(wh_life),
+        Some(2_900.0),
         0.0,
         Vec::new(),
         if wh_verified {
             match wh_eff_yr {
-                Some(y) => format!("Water heater / plumbing permit recorded ({y})."),
-                None => "Water heater / plumbing permit recorded.".into(),
+                Some(y) => format!("Water heater permit verified ({y})."),
+                None => "Water heater permit verified.".into(),
             }
+        } else if let Some(ny) = recent_wh_new_build {
+            format!("New construction permit ({ny}); verify water heater manufacture date & seismic strapping.")
         } else {
-            "Check manufacture serial-plate year, TPR valve discharge line & seismic dual strapping.".into()
+            "Water heater age unknown — no verified water heater permit found; check manufacture serial-plate year, TPR valve discharge line & seismic dual strapping.".into()
         },
         None,
     );
@@ -1813,18 +1884,25 @@ pub fn evaluate_condition_and_capex(
             }));
         }
     }
-    let elec_eff_yr = elec_yr.or(yb_known);
-    let elec_base_cost = if yb_known.map(|yb| yb < 1950).unwrap_or(false) && !modern_elec_upgrade {
-        14_500.0 * size_scale.powf(0.65)
+    let (elec_eff_yr, elec_age_src) = if let Some(y) = elec_yr {
+        (Some(y), "verified_permit")
+    } else if let Some(ny) = recent_new_build_yr {
+        (Some(ny), "new_construction_permit")
     } else {
-        5_200.0
+        (None, "unknown")
+    };
+    let elec_base_cost = if yb_known.map(|yb| yb < 1950).unwrap_or(false) && !modern_elec_upgrade {
+        size_scale_opt.map(|ss| 14_500.0 * ss.powf(0.65))
+    } else {
+        Some(5_200.0)
     };
     push_system_opt(
         "electrical",
         "Electrical Panel & Wiring",
         elec_eff_yr,
+        elec_age_src,
         elec_verified,
-        40,
+        Some(40),
         elec_base_cost,
         elec_era_boost,
         elec_flags,
@@ -1833,10 +1911,12 @@ pub fn evaluate_condition_and_capex(
                 Some(y) => format!("Electrical upgrade permit verified ({y})."),
                 None => "Electrical upgrade permit verified.".into(),
             }
+        } else if let Some(ny) = recent_new_build_yr {
+            format!("New construction permit ({ny}); verify panel amperage & AFCI/GFCI protection.")
         } else if yb_known.map(|yb| yb <= 1978).unwrap_or(false) {
-            "Pre-1978 vintage with no electrical panel permit found — inspect panel brand (FPE Stab-Lok / Zinsco) & grounding.".into()
+            "Electrical panel age unknown — pre-1978 vintage with no electrical panel permit found; inspect panel brand (FPE Stab-Lok / Zinsco) & grounding.".into()
         } else {
-            "Verify 200A service capacity and GFCI/AFCI protection.".into()
+            "Electrical system age unknown — no verified electrical permit found; verify service capacity and GFCI/AFCI protection.".into()
         },
         None,
     );
@@ -1870,14 +1950,21 @@ pub fn evaluate_condition_and_capex(
             }));
         }
     }
-    let plumb_eff_yr = plumb_yr.or(yb_known);
+    let (plumb_eff_yr, plumb_age_src) = if let Some(y) = plumb_yr {
+        (Some(y), "verified_permit")
+    } else if let Some(ny) = recent_new_build_yr {
+        (Some(ny), "new_construction_permit")
+    } else {
+        (None, "unknown")
+    };
     push_system_opt(
         "plumbing",
         "Supply & Drain / Sewer Plumbing",
         plumb_eff_yr,
+        plumb_age_src,
         plumb_verified,
-        50,
-        13_500.0 * size_scale.powf(0.65),
+        Some(50),
+        size_scale_opt.map(|ss| 13_500.0 * ss.powf(0.65)),
         plumb_era_boost,
         plumb_flags,
         if modern_repipe {
@@ -1885,12 +1972,14 @@ pub fn evaluate_condition_and_capex(
                 Some(y) => format!("Plumbing / repipe permit verified ({y})."),
                 None => "Plumbing / repipe permit verified.".into(),
             }
+        } else if let Some(ny) = recent_new_build_yr {
+            format!("New construction permit ({ny}); inspect water pressure and sewer cleanout.")
         } else if yb_known.map(|yb| yb < 1970).unwrap_or(false) {
-            "Pre-1970 vintage with no repipe permit — check copper/PEX conversion & camera-scope sewer lateral.".into()
+            "Plumbing age unknown — pre-1970 vintage with no verified repipe permit; check copper/PEX conversion & camera-scope sewer lateral.".into()
         } else if yb_known.map(|yb| (1978..=1995).contains(&yb)).unwrap_or(false) {
-            "1978–1995 vintage — confirm absence of gray polybutylene supply pipe.".into()
+            "Plumbing age unknown — 1978–1995 vintage with no verified repipe permit; confirm absence of gray polybutylene supply pipe.".into()
         } else {
-            "Inspect water pressure (45–75 PSI) and main sewer cleanout.".into()
+            "Plumbing age unknown — no verified plumbing permit found; inspect water pressure (45–75 PSI) and main sewer cleanout.".into()
         },
         None,
     );
@@ -1902,17 +1991,23 @@ pub fn evaluate_condition_and_capex(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let is_raised_fnd = !fnd_str.contains("slab")
-        || fnd_str.contains("crawl")
-        || fnd_str.contains("raised")
-        || fnd_str.contains("pier");
-    let pga = h
+    // Strict provenance: only treat as raised/crawlspace when foundation record explicitly says so
+    // (never assume raised crawlspace when foundation field is empty/unknown).
+    let is_raised_fnd = !fnd_str.is_empty()
+        && !fnd_str.contains("slab")
+        && (fnd_str.contains("crawl")
+            || fnd_str.contains("raised")
+            || fnd_str.contains("pier")
+            || fnd_str.contains("post")
+            || fnd_str.contains("perimeter")
+            || fnd_str.contains("wood"));
+    let pga_opt = h
         .and_then(|hz| {
             hz.pointer("/earthquake/designMaps/pgaM")
                 .or_else(|| hz.pointer("/earthquake/designMaps/pga"))
+                .or_else(|| hz.pointer("/earthquake/pga"))
         })
-        .and_then(|v| v.as_f64())
-        .unwrap_or(if st == "CA" { 0.45 } else { 0.08 });
+        .and_then(|v| v.as_f64());
     let cgs_liq_or_ls = h
         .map(|hz| {
             hz.pointer("/earthquake/california/liquefaction/inZone")
@@ -1928,7 +2023,8 @@ pub fn evaluate_condition_and_capex(
     let mut fnd_flags = Vec::new();
     let mut fnd_era_boost = 0.0;
     if let Some(yb) = yb_known {
-        if yb < 1980 && is_raised_fnd && pga >= 0.25 && !fnd_verified {
+        if yb < 1980 && is_raised_fnd && pga_opt.map(|p| p >= 0.25).unwrap_or(false) && !fnd_verified
+        {
             fnd_flags.push("pre1980_cripple_wall_anchor_risk");
             fnd_era_boost += 28.0;
             era_hazard_flags.push(json!({
@@ -1944,14 +2040,21 @@ pub fn evaluate_condition_and_capex(
         fnd_flags.push("seismic_ground_deformation_drainage_check");
         fnd_era_boost += 12.0;
     }
-    let fnd_eff_yr = fnd_yr.or(yb_known);
+    let (fnd_eff_yr, fnd_age_src) = if let Some(y) = fnd_yr {
+        (Some(y), "verified_permit")
+    } else if let Some(ny) = recent_new_build_yr {
+        (Some(ny), "new_construction_permit")
+    } else {
+        (None, "unknown")
+    };
     push_system_opt(
         "foundationDrainage",
         "Foundation, Crawlspace & Site Drainage",
         fnd_eff_yr,
+        fnd_age_src,
         fnd_verified,
-        55,
-        8_800.0,
+        Some(55),
+        Some(8_800.0),
         fnd_era_boost,
         fnd_flags,
         if fnd_verified {
@@ -1959,8 +2062,10 @@ pub fn evaluate_condition_and_capex(
                 Some(y) => format!("Seismic / foundation permit verified ({y})."),
                 None => "Seismic / foundation permit verified.".into(),
             }
+        } else if let Some(ny) = recent_new_build_yr {
+            format!("New construction permit ({ny}); verify positive lot grading and perimeter drainage.")
         } else {
-            "Verify positive lot grading away from perimeter, downspout drainage & crawlspace vapor barrier / anchor bolts.".into()
+            "Foundation retrofit status unknown — no verified seismic/foundation permit found; verify positive lot grading, downspout drainage & crawlspace vapor barrier / anchor bolts.".into()
         },
         None,
     );
@@ -1978,12 +2083,12 @@ pub fn evaluate_condition_and_capex(
                 .and_then(|v| v.as_f64())
         })
         .filter(|&x| x > 200.0);
-    let assessor_sqft = f
+    let assessor_sqft_opt = f
         .pointer("/officialAssessment/sqft")
         .or_else(|| f.get("assessorSqft"))
         .and_then(|v| v.as_f64())
         .filter(|&x| x > 150.0)
-        .unwrap_or(sqft);
+        .or(sqft_opt);
     let mls_sqft = f
         .pointer("/mlsListing/sqft")
         .or_else(|| f.get("mlsSqft"))
@@ -2004,7 +2109,7 @@ pub fn evaluate_condition_and_capex(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if gs.contains("detached") {
+        if gs.is_empty() || gs.contains("detached") || gs.contains("none") {
             0.0
         } else if gs.contains('3') {
             620.0
@@ -2013,42 +2118,65 @@ pub fn evaluate_condition_and_capex(
         } else if gs.contains('1') {
             240.0
         } else {
-            200.0
+            0.0
         }
     };
 
-    let implied_habitable_from_footprint = footprint_sqft
-        .map(|fp| ((fp * stories.clamp(1.0, 3.0) - garage_deduct) * 0.88).max(fp * 0.65));
+    let implied_habitable_from_footprint = match (footprint_sqft, stories_opt) {
+        (Some(fp), Some(st_n)) => {
+            Some(((fp * st_n.clamp(1.0, 3.0) - garage_deduct) * 0.88).max(fp * 0.65))
+        }
+        _ => None,
+    };
 
-    let mls_vs_assessor_diff = mls_sqft.map(|ms| (ms - assessor_sqft).round() as i64);
-    let footprint_vs_assessor_diff =
-        implied_habitable_from_footprint.map(|imp| (imp - assessor_sqft).round() as i64);
+    let mls_vs_assessor_diff = match (mls_sqft, assessor_sqft_opt) {
+        (Some(ms), Some(asq)) => Some((ms - asq).round() as i64),
+        _ => None,
+    };
+    let footprint_vs_assessor_diff = match (implied_habitable_from_footprint, assessor_sqft_opt) {
+        (Some(imp), Some(asq)) => Some((imp - asq).round() as i64),
+        _ => None,
+    };
 
-    let mls_mismatch = mls_vs_assessor_diff
-        .map(|d| d >= 180 && (d as f64 / assessor_sqft) >= 0.09)
-        .unwrap_or(false);
-    let footprint_mismatch = footprint_vs_assessor_diff
-        .map(|d| d >= 320 && (d as f64 / assessor_sqft) >= 0.22)
-        .unwrap_or(false);
+    let can_evaluate_unpermitted = assessor_sqft_opt.is_some()
+        && (mls_vs_assessor_diff.is_some() || footprint_vs_assessor_diff.is_some());
+
+    let mls_mismatch = match (mls_vs_assessor_diff, assessor_sqft_opt) {
+        (Some(d), Some(asq)) => d >= 180 && (d as f64 / asq) >= 0.09,
+        _ => false,
+    };
+    let footprint_mismatch = match (footprint_vs_assessor_diff, assessor_sqft_opt) {
+        (Some(d), Some(asq)) => d >= 320 && (d as f64 / asq) >= 0.22,
+        _ => false,
+    };
 
     let potential_unpermitted = (mls_mismatch || footprint_mismatch) && !has_addition_permit;
     let unpermitted_screen = json!({
-        "potentialUnpermittedArea": potential_unpermitted,
-        "riskLevel": if potential_unpermitted && mls_mismatch {
+        "evaluated": can_evaluate_unpermitted,
+        "potentialUnpermittedArea": if can_evaluate_unpermitted {
+            json!(potential_unpermitted)
+        } else {
+            Value::Null
+        },
+        "riskLevel": if !can_evaluate_unpermitted {
+            "unknown"
+        } else if potential_unpermitted && mls_mismatch {
             "high"
         } else if potential_unpermitted {
             "elevated"
         } else {
             "low"
         },
-        "assessorSqft": assessor_sqft.round() as i64,
+        "assessorSqft": assessor_sqft_opt.map(|x| x.round() as i64),
         "mlsSqft": mls_sqft.map(|x| x.round() as i64),
         "satelliteFootprintSqft": footprint_sqft.map(|x| x.round() as i64),
         "impliedEnvelopeHabitableSqft": implied_habitable_from_footprint.map(|x| x.round() as i64),
         "mlsMinusAssessorSqft": mls_vs_assessor_diff,
         "footprintMinusAssessorSqft": footprint_vs_assessor_diff,
         "additionOrAduPermitFound": has_addition_permit,
-        "note": if potential_unpermitted {
+        "note": if !can_evaluate_unpermitted {
+            "Unknown — assessor living area, story count, or footprint/MLS comparison data is absent; cannot evaluate unpermitted-area discrepancy."
+        } else if potential_unpermitted {
             "Measured building envelope or MLS living area exceeds Official County Assessor living area without a matching addition/ADU permit on file — screen for unpermitted garage conversion, sunroom enclosure, or addition (appraisers & insurers may exclude unpermitted square footage)."
         } else {
             "Assessor living area aligns within normal garage/eave tolerances of satellite building footprint and permit records."
@@ -2056,18 +2184,36 @@ pub fn evaluate_condition_and_capex(
     });
 
     // --- 5-Year CapEx Summary ---
-    let total_exp_5yr: i64 = systems_list
+    let capex_vals: Vec<i64> = systems_list
         .iter()
         .filter_map(|s| s.get("expected5YrCapexUSD").and_then(|v| v.as_i64()))
-        .sum();
+        .collect();
+    let verified_systems_count = capex_vals.len();
+    let unknown_systems_count = systems_list.len().saturating_sub(verified_systems_count);
     let urgent_systems: Vec<String> = systems_list
         .iter()
         .filter(|s| s.get("riskLevel").and_then(|v| v.as_str()) == Some("high"))
         .filter_map(|s| s.get("system").and_then(|v| v.as_str()).map(String::from))
         .collect();
-    let low_5yr = round100((total_exp_5yr as f64) * 0.72);
-    let high_5yr = round100((total_exp_5yr as f64) * 1.38);
-    let monthly_capex_reserve = ((total_exp_5yr as f64) / 60.0).round() as i64;
+    let (exp_5yr_val, low_5yr_val, high_5yr_val, ann_5yr_val, mo_5yr_val) =
+        if verified_systems_count > 0 {
+            let total_exp_5yr: i64 = capex_vals.iter().sum();
+            (
+                json!(total_exp_5yr),
+                json!(round100((total_exp_5yr as f64) * 0.72)),
+                json!(round100((total_exp_5yr as f64) * 1.38)),
+                json!(((total_exp_5yr as f64) / 5.0).round() as i64),
+                json!(((total_exp_5yr as f64) / 60.0).round() as i64),
+            )
+        } else {
+            (
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            )
+        };
 
     let solar_json = crate::property::permit_pipeline::solar_intel_to_json(&solar_intel);
     let mep_json = json!({
@@ -2116,14 +2262,16 @@ pub fn evaluate_condition_and_capex(
             "regionalLaborMultiplier": round_n(labor_mult, 2),
         },
         "capex5YrSummary": {
-            "fiveYearExpectedUSD": total_exp_5yr,
-            "fiveYearLowUSD": low_5yr,
-            "fiveYearHighUSD": high_5yr,
-            "annualizedReserveUSD": ((total_exp_5yr as f64) / 5.0).round() as i64,
-            "monthlyReserveEquivalentUSD": monthly_capex_reserve,
+            "fiveYearExpectedUSD": exp_5yr_val,
+            "fiveYearLowUSD": low_5yr_val,
+            "fiveYearHighUSD": high_5yr_val,
+            "annualizedReserveUSD": ann_5yr_val,
+            "monthlyReserveEquivalentUSD": mo_5yr_val,
+            "verifiedSystemsCount": verified_systems_count,
+            "unknownSystemsCount": unknown_systems_count,
             "urgentInspectionSystems": urgent_systems,
         },
-        "disclaimer": "Modeled system lifecycle & 5-year CapEx reserve estimate for due-diligence budgeting only — NOT a licensed home inspection, structural engineering report, or contractor bid."
+        "disclaimer": "Modeled system lifecycle & 5-year CapEx reserve estimate from verified permits only — systems without concrete permit/installation records are reported as Unknown. NOT a licensed home inspection, structural engineering report, or contractor bid."
     })
 }
 
@@ -2303,6 +2451,32 @@ pub fn score_property_condition_from_photos(input: &Value) -> Value {
         .into_iter()
         .collect();
 
+    let has_explicit_signal = has_text_or_photos
+        && (!turnkey_hits.is_empty()
+            || !dated_hits.is_empty()
+            || !heavy_hits.is_empty()
+            || !maint_hits.is_empty())
+        || recent_remodel_permits > 0
+        || recent_system_permits > 0
+        || yb.map(|y| y >= now_year - 5).unwrap_or(false);
+
+    if !has_explicit_signal {
+        return json!({
+            "grade": "Unknown",
+            "conditionScore": Value::Null,
+            "valuationMultiplier": 1.00,
+            "hasExplicitConditionSignal": false,
+            "confidence": "Unavailable (No Photos, Remarks, or Permit Condition Data)",
+            "method": "deterministic_photo_remarks_permit_triage",
+            "photoCount": photo_count,
+            "positiveSignals": [],
+            "deferredMaintenanceFlags": [],
+            "exteriorSummary": "Unknown — no exterior photos, inspection notes, or verified renovation permits available.",
+            "interiorSummary": "Unknown — no interior photos, listing condition remarks, or inspection records available.",
+            "disclaimer": "Automated photo/remarks condition triage for residential due diligence only — NOT a physical home inspection or appraisal.",
+        });
+    }
+
     let mut score: i64 = match yb {
         Some(y) if y >= now_year - 6 => 90,
         Some(y) if y >= 2005 => 80,
@@ -2335,22 +2509,12 @@ pub fn score_property_condition_from_photos(input: &Value) -> Value {
     score = score.clamp(18, 97);
     let grade = grade_from_score(score);
 
-    let has_explicit_signal = has_text_or_photos
-        && (!turnkey_hits.is_empty()
-            || !dated_hits.is_empty()
-            || !heavy_hits.is_empty()
-            || !maint_hits.is_empty())
-        || recent_remodel_permits > 0
-        || yb.map(|y| y >= now_year - 5).unwrap_or(false);
-
     let valuation_multiplier = multiplier_for_grade(grade, score, has_explicit_signal);
 
     let confidence = if photo_count >= 4 && !remarks.is_empty() {
         "High"
-    } else if has_explicit_signal {
-        "Medium"
     } else {
-        "Low (Assessor & Permit Baseline Only)"
+        "Medium"
     };
 
     let mut pos_signals = turnkey_hits;
@@ -2621,7 +2785,9 @@ pub async fn score_property_condition_hybrid(
             "content": content_parts
         })]),
         vision_condition_schema(),
-    );
+    )
+    .with_task("condition_triage")
+    .with_profile("extraction_fast");
     opts.timeout_ms = Some(25_000);
     opts.cache = cache;
 
@@ -2632,7 +2798,7 @@ pub async fn score_property_condition_hybrid(
                 .get("grade")
                 .and_then(|v| v.as_str())
                 .filter(|g| CONDITION_GRADES.contains(g))
-                .unwrap_or_else(|| det["grade"].as_str().unwrap_or("Well-Maintained"));
+                .unwrap_or_else(|| det["grade"].as_str().unwrap_or("Unknown"));
             let cscore = res
                 .data
                 .get("conditionScore")

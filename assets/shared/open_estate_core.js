@@ -1,5 +1,5 @@
 /* Open Estate Shared Frontend Core (`window.OpenEstateCore`).
- * Shared formatting, i18n/cookie resolution, report JSON access, singleton Three.js 0.170.0 loader,
+ * Shared formatting, i18n/cookie resolution, report JSON access, singleton self-hosted Three.js 0.187.0 loader,
  * allowlisted 3D tour URL parser, and OS color-scheme watcher across report and workspace scripts.
  */
 (function () {
@@ -8,8 +8,9 @@
   if (window.OpenEstateCore && window.OpenEstateCore.__v === 1) return;
 
   var THREE_URLS = [
-    'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js',
-    'https://unpkg.com/three@0.170.0/build/three.module.min.js'
+    '/vendor/three.module.js',
+    'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js',
+    'https://unpkg.com/three@0.187.0/build/three.module.js'
   ];
 
   function isN(x) {
@@ -64,8 +65,8 @@
     var enabled = false;
     try {
       var s = (typeof location !== 'undefined' && location.search) ? String(location.search) : '';
-      var m = s.match(/[?&]display_link=([^&#]*)/i);
-      var q = m ? decodeURIComponent(m[1]).trim().toLowerCase() : '';
+      var sp = new URLSearchParams(s);
+      var q = sp.has('display_link') ? String(sp.get('display_link') || '').trim().toLowerCase() : '';
       if (q === '1' || q === 'true') {
         document.cookie = 'display_link=1; path=/; max-age=2592000; SameSite=Lax';
         enabled = true;
@@ -98,17 +99,45 @@
     return false;
   }
 
-  function syncDebugLinksToggle() {
-    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
-    var on = isDisplayLinksEnabled();
-    var label = on ? 'Debug: Reference Links On (display_link=1)' : 'Debug: Reference Links Off';
-    var btns = document.querySelectorAll('[data-oe-debug-links-toggle]');
-    for (var i = 0; i < btns.length; i++) {
-      var b = btns[i];
-      b.textContent = label;
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
+  function initDebugModeState() {
+    if (typeof document === 'undefined') return false;
+    var enabled = false;
+    try {
+      var u = (typeof location !== 'undefined' && location.href) ? new URL(location.href, 'http://localhost') : null;
+      var q = (u && u.searchParams && u.searchParams.has('debug')) ? String(u.searchParams.get('debug') || '').trim().toLowerCase() : '';
+      if (q === '1' || q === 'true') {
+        enabled = true;
+      } else if (q === '0' || q === 'false') {
+        enabled = false;
+      } else if (document.documentElement && document.documentElement.getAttribute('data-debug') === '1') {
+        enabled = true;
+      }
+    } catch (e) {}
+    try {
+      if (document.documentElement) {
+        document.documentElement.dataset.debug = enabled ? '1' : '0';
+      }
+    } catch (e2) {}
+    return enabled;
   }
+
+  function isDebugModeEnabled() {
+    try {
+      if (typeof location !== 'undefined' && location.href) {
+        var u = new URL(location.href, 'http://localhost');
+        if (u.searchParams.has('debug')) {
+          var q = String(u.searchParams.get('debug') || '').trim().toLowerCase();
+          return q === '1' || q === 'true';
+        }
+      }
+    } catch (e) {}
+    if (typeof document !== 'undefined' && document.documentElement) {
+      return document.documentElement.getAttribute('data-debug') === '1';
+    }
+    return false;
+  }
+
+  function syncDebugLinksToggle() {}
 
   function setDisplayLinksCookie(on) {
     var enabled = Boolean(on);
@@ -157,6 +186,7 @@
   }
 
   initDisplayLinksState();
+  initDebugModeState();
 
   function langCode() {
     var found = '';
@@ -268,16 +298,18 @@
     var isDefault = urls.length === THREE_URLS.length && urls[0] === THREE_URLS[0];
     if (isDefault && _threeSingleton) return _threeSingleton;
 
-    function tryAt(i) {
-      if (i >= urls.length) return Promise.reject(new Error('3D engine unavailable'));
+    function tryAt(i, lastErr) {
+      if (i >= urls.length) {
+        return Promise.reject(new Error('3D engine unavailable', lastErr ? { cause: lastErr } : undefined));
+      }
       return import(urls[i]).then(function (m) {
         var resolved = (m && m.WebGLRenderer) ? m : (m && m.default && m.default.WebGLRenderer ? m.default : m);
         if (!window.THREE && resolved && resolved.WebGLRenderer) {
           try { window.THREE = resolved; } catch (e) {}
         }
         return resolved;
-      }, function () {
-        return tryAt(i + 1);
+      }, function (err) {
+        return tryAt(i + 1, err);
       });
     }
 
@@ -406,12 +438,33 @@
         mq.addEventListener('change', handler);
         return function () { mq.removeEventListener('change', handler); };
       }
-      if (typeof mq.addListener === 'function') {
-        mq.addListener(handler);
-        return function () { mq.removeListener(handler); };
-      }
     } catch (e) {}
     return function () {};
+  }
+
+  function copyText(text) {
+    var str = String(text == null ? '' : text);
+    if (!str) return Promise.resolve(false);
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(str).then(function () { return true; }, function () { return false; });
+    }
+    // Last-resort fallback only when Async Clipboard is unavailable (e.g. insecure http:// or file:// standalone report).
+    if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+      var ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        return Promise.resolve(Boolean(document.execCommand('copy')));
+      } catch (e) {
+        return Promise.resolve(false);
+      } finally {
+        ta.remove();
+      }
+    }
+    return Promise.resolve(false);
   }
 
   function bindShareReportButton() {
@@ -419,40 +472,36 @@
     var shareBtn = document.getElementById('shareReportBtn');
     if (!shareBtn || shareBtn.dataset.dbShareBound) return;
     shareBtn.dataset.dbShareBound = '1';
-    var labelFor = function (copied) {
+    var resetTimer = 0;
+    var labelFor = function (state) {
       var l = langCode();
-      if (copied) return l === 'zh' ? '✓ 已复制' : l === 'es' ? '✓ Copiado' : '✓ Copied';
+      if (state === 'copied') return l === 'zh' ? '✓ 已复制' : l === 'es' ? '✓ Copiado' : '✓ Copied';
+      if (state === 'failed') return l === 'zh' ? '复制失败' : l === 'es' ? 'Error al copiar' : 'Copy failed';
       return l === 'zh' ? '分享报告' : l === 'es' ? 'Compartir' : 'Share';
     };
     var syncLabel = function () {
       if (shareBtn.dataset.copying) return;
       var lbl = shareBtn.querySelector('.hblbl');
-      if (lbl) lbl.textContent = labelFor(false);
+      if (lbl) lbl.textContent = labelFor('idle');
     };
     syncLabel();
     shareBtn.addEventListener('click', function () {
       var cleanUrl = location.origin + location.pathname;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(cleanUrl).catch(function () {});
-        } else {
-          var ta = document.createElement('textarea');
-          ta.value = cleanUrl;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-        }
-      } catch (e) {}
-      shareBtn.dataset.copying = '1';
-      var lbl = shareBtn.querySelector('.hblbl');
-      if (lbl) lbl.textContent = labelFor(true);
-      setTimeout(function () {
-        delete shareBtn.dataset.copying;
-        syncLabel();
-      }, 1800);
+      copyText(cleanUrl).then(function (ok) {
+        clearTimeout(resetTimer);
+        shareBtn.dataset.copying = '1';
+        shareBtn.removeAttribute('data-copied');
+        shareBtn.removeAttribute('data-failed');
+        shareBtn.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+        var lbl = shareBtn.querySelector('.hblbl');
+        if (lbl) lbl.textContent = labelFor(ok ? 'copied' : 'failed');
+        resetTimer = setTimeout(function () {
+          delete shareBtn.dataset.copying;
+          shareBtn.removeAttribute('data-copied');
+          shareBtn.removeAttribute('data-failed');
+          syncLabel();
+        }, 1800);
+      });
     });
     if (typeof MutationObserver !== 'undefined' && document.documentElement) {
       var mo = new MutationObserver(syncLabel);
@@ -460,29 +509,13 @@
     }
   }
 
-  function bindDebugLinksDelegation() {
-    if (typeof document === 'undefined' || window.__oeDebugLinksBound) return;
-    window.__oeDebugLinksBound = true;
-    syncDebugLinksToggle();
-    document.addEventListener('click', function (ev) {
-      var t = ev && ev.target;
-      var el = t && t.nodeType === 1 ? t : (t && t.parentElement);
-      var btn = el && typeof el.closest === 'function' ? el.closest('[data-oe-debug-links-toggle]') : null;
-      if (!btn) return;
-      ev.preventDefault();
-      toggleDisplayLinks({ reload: true });
-    });
-  }
-
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () {
         bindShareReportButton();
-        bindDebugLinksDelegation();
       });
     } else {
       bindShareReportButton();
-      bindDebugLinksDelegation();
     }
   }
 
@@ -544,6 +577,7 @@
     esc: esc,
     readCookie: readCookie,
     isDisplayLinksEnabled: isDisplayLinksEnabled,
+    isDebugModeEnabled: isDebugModeEnabled,
     setDisplayLinksCookie: setDisplayLinksCookie,
     toggleDisplayLinks: toggleDisplayLinks,
     syncDebugLinksToggle: syncDebugLinksToggle,
@@ -559,6 +593,7 @@
     scrubProse: scrubProse,
     systemColorScheme: systemColorScheme,
     onSystemColorSchemeChange: onSystemColorSchemeChange,
+    copyText: copyText,
     scrollChatToMessageStart: scrollChatToMessageStart,
     syncChatLogScroll: syncChatLogScroll
   };

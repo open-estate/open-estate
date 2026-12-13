@@ -296,22 +296,23 @@ pub fn is_https_request(env: &EnvConfig, headers: &HeaderMap) -> bool {
 
 const OE_CSRF_FETCH_WRAPPER_JS: &str = r#"(()=>{try{var m=document.querySelector('meta[name="oe-csrf-token"]');var t=m?m.getAttribute('content'):'';if(!t)return;var needs=function(u){try{var raw=typeof u==='string'?u:(u&&typeof u==='object'&&'url'in u?u.url:'');var p=new URL(raw,location.href);return p.origin===location.origin&&(p.pathname.indexOf('/api/')===0||/^\/r\/[^\/]+\/report\.json$/i.test(p.pathname));}catch(e){return false;}};var origFetch=window.fetch;if(typeof origFetch==='function'){window.fetch=function(input,init){var url=(input&&typeof input==='object'&&'url'in input)?input.url:input;if(!needs(url))return origFetch.apply(this,arguments);var opts=Object.assign({},init||{});if(!opts.credentials)opts.credentials='same-origin';var h=new Headers(opts.headers||(typeof Request!=='undefined'&&input instanceof Request?input.headers:undefined));if(!h.has('X-OpenEstate-Token'))h.set('X-OpenEstate-Token',t);opts.headers=h;return origFetch.call(this,input,opts);};}var XHR=window.XMLHttpRequest;if(XHR&&XHR.prototype){var oOpen=XHR.prototype.open;var oSend=XHR.prototype.send;XHR.prototype.open=function(method,url){this.__oeNeeds=needs(url);return oOpen.apply(this,arguments);};XHR.prototype.send=function(){if(this.__oeNeeds){try{this.setRequestHeader('X-OpenEstate-Token',t);}catch(e){}}return oSend.apply(this,arguments);};}}catch(e){}})();"#;
 
-fn inject_csrf_meta_and_wrapper(html: String, csrf_token: &str) -> String {
-    let escaped_tok = html_escape::encode_double_quoted_attribute(csrf_token);
-    let snippet = format!(
-        r#"<meta name="oe-csrf-token" content="{escaped_tok}"><script>{OE_CSRF_FETCH_WRAPPER_JS}</script>"#
-    );
+/// Static, user-independent CSRF bootstrap wrapper injected into edge-cacheable anonymous HTML
+/// pages so they stay 100% CDN-cacheable (no `Set-Cookie`, no embedded secret) while lazily
+/// minting `oe_session` + `X-OpenEstate-Token` via `GET /api/session/bootstrap` before API calls.
+const OE_ANON_CSRF_BOOTSTRAP_WRAPPER_JS: &str = r#"(()=>{try{var tok='';var pending=null;var syncMeta=function(v){if(!v)return;tok=v;try{var m=document.querySelector('meta[name="oe-csrf-token"]');if(!m&&document.head){m=document.createElement('meta');m.setAttribute('name','oe-csrf-token');document.head.appendChild(m);}if(m)m.setAttribute('content',v);}catch(e){}};var existingMeta=document.querySelector('meta[name="oe-csrf-token"]');if(existingMeta){var mv=existingMeta.getAttribute('content');if(mv)tok=mv;}var needs=function(u){try{var raw=typeof u==='string'?u:(u&&typeof u==='object'&&'url'in u?u.url:'');var p=new URL(raw,location.href);if(p.origin!==location.origin||p.pathname==='/api/session/bootstrap')return false;return p.pathname.indexOf('/api/')===0||/^\/r\/[^\/]+\/report\.json$/i.test(p.pathname);}catch(e){return false;}};var origFetch=window.fetch;var ensureTok=function(){if(tok)return Promise.resolve(tok);if(!pending&&typeof origFetch==='function'){pending=origFetch('/api/session/bootstrap',{method:'GET',credentials:'same-origin',cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){var t=d&&typeof d.csrfToken==='string'?d.csrfToken:'';if(t)syncMeta(t);pending=null;return t;}).catch(function(){pending=null;return '';});}return pending||Promise.resolve('');};if(typeof origFetch==='function'){window.fetch=function(input,init){var url=(input&&typeof input==='object'&&'url'in input)?input.url:input;if(!needs(url))return origFetch.apply(this,arguments);var self=this;var sendWith=function(t){var opts=Object.assign({},init||{});if(!opts.credentials)opts.credentials='same-origin';var h=new Headers(opts.headers||(typeof Request!=='undefined'&&input instanceof Request?input.headers:undefined));if(t&&!h.has('X-OpenEstate-Token'))h.set('X-OpenEstate-Token',t);opts.headers=h;return origFetch.call(self,input,opts);};if(tok)return sendWith(tok);return ensureTok().then(sendWith);};}var XHR=window.XMLHttpRequest;if(XHR&&XHR.prototype){var oOpen=XHR.prototype.open;var oSend=XHR.prototype.send;XHR.prototype.open=function(method,url){this.__oeNeeds=needs(url);return oOpen.apply(this,arguments);};XHR.prototype.send=function(){if(this.__oeNeeds&&tok){try{this.setRequestHeader('X-OpenEstate-Token',tok);}catch(e){}}return oSend.apply(this,arguments);};}if(!tok)ensureTok();}catch(e){}})();"#;
+
+fn insert_into_html_head(html: String, snippet: &str) -> String {
     let lower = html.to_ascii_lowercase();
     if let Some(pos) = lower.rfind("</head>") {
         let mut out = String::with_capacity(html.len() + snippet.len());
         out.push_str(&html[..pos]);
-        out.push_str(&snippet);
+        out.push_str(snippet);
         out.push_str(&html[pos..]);
         out
     } else if let Some(pos) = lower.find("<body") {
         let mut out = String::with_capacity(html.len() + snippet.len());
         out.push_str(&html[..pos]);
-        out.push_str(&snippet);
+        out.push_str(snippet);
         out.push_str(&html[pos..]);
         out
     } else {
@@ -319,8 +320,51 @@ fn inject_csrf_meta_and_wrapper(html: String, csrf_token: &str) -> String {
     }
 }
 
+fn inject_csrf_meta_and_wrapper(html: String, csrf_token: &str) -> String {
+    let escaped_tok = html_escape::encode_double_quoted_attribute(csrf_token);
+    let snippet = format!(
+        r#"<meta name="oe-csrf-token" content="{escaped_tok}"><script>{OE_CSRF_FETCH_WRAPPER_JS}</script>"#
+    );
+    insert_into_html_head(html, &snippet)
+}
+
+/// Injects the static, user-independent `/api/session/bootstrap` CSRF wrapper into public
+/// CDN-cacheable HTML pages without emitting `Set-Cookie` or per-user secrets.
+pub fn inject_anonymous_csrf_bootstrap_wrapper(html: String) -> String {
+    let snippet = format!(r#"<script>{OE_ANON_CSRF_BOOTSTRAP_WRAPPER_JS}</script>"#);
+    insert_into_html_head(html, &snippet)
+}
+
 /// Ensures the HTML response carries `<meta name="oe-csrf-token">` + fetch/XHR wrapper and returns
 /// an optional `Set-Cookie: oe_session=...` header value if the request lacked a valid session.
+/// Resolves an existing verified `oe_session` CSRF token or mints a fresh HttpOnly `oe_session`
+/// cookie for asynchronous client bootstrap (`GET /api/session/bootstrap`) so anonymous HTML
+/// pages can be edge-cached without `Set-Cookie`.
+pub fn mint_or_resolve_oe_session_bootstrap(
+    env: &EnvConfig,
+    req_headers: &HeaderMap,
+) -> (String, Option<HeaderValue>) {
+    if let Some(existing) = resolve_verified_oe_session(env, req_headers) {
+        return (existing.csrf_token, None);
+    }
+
+    let secret = session_signing_secret(env);
+    let sid = Uuid::new_v4().simple().to_string();
+    let iat = now_unix_secs();
+    let cookie_val = sign_oe_session_cookie(&secret, &sid, iat);
+    let csrf_tok = csrf_token_for(&secret, &sid, iat);
+    let secure_attr = if is_https_request(env, req_headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    let set_cookie_str = format!(
+        "{OE_SESSION_COOKIE_NAME}={cookie_val}; Path=/; HttpOnly; SameSite=Lax; Max-Age={OE_SESSION_TTL_SECS}{secure_attr}"
+    );
+    let set_cookie = HeaderValue::from_str(&set_cookie_str).ok();
+    (csrf_tok, set_cookie)
+}
+
 pub fn prepare_oe_session_for_html(
     env: &EnvConfig,
     req_headers: &HeaderMap,
@@ -384,7 +428,11 @@ fn is_exempt_from_internal_auth(method: &Method, path: &str, headers: &HeaderMap
     if (*method == Method::GET || *method == Method::HEAD) && path == "/api/health" {
         return true;
     }
-    if (*method == Method::GET || *method == Method::HEAD) && path.starts_with("/api/i18n/") {
+    if (*method == Method::GET || *method == Method::HEAD)
+        && (path.starts_with("/api/i18n/")
+            || path.starts_with("/static/")
+            || path == "/api/session/bootstrap")
+    {
         return true;
     }
     if *method == Method::POST && path == "/api/billing/webhook" {

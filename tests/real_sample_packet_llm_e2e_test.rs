@@ -818,7 +818,7 @@ async function runSingleInspectionFlow(cdp) {
       const msgs = Array.from(document.querySelectorAll('#psChatLog .ps-msg.a'));
       if (!recs.length || !msgs.length) return null;
       const lastTxt = msgs[msgs.length - 1].innerText.trim();
-      if (!lastTxt || lastTxt.includes('Checking records')) return null;
+      if (!lastTxt || lastTxt.includes('Checking records') || lastTxt.includes('is thinking..')) return null;
       return { reply: lastTxt, api: recs[recs.length - 1].json };
     }, { desc: 'PDF Studio live /api/ask reply on single inspection PDF', timeout: 150000 });
 
@@ -951,7 +951,7 @@ async function runMultiDocZipFlow(cdp) {
       const msgs = Array.from(document.querySelectorAll('#psChatLog .ps-msg.a'));
       if (!recs.length || !msgs.length) return null;
       const lastTxt = msgs[msgs.length - 1].innerText.trim();
-      if (!lastTxt || lastTxt.includes('Checking records')) return null;
+      if (!lastTxt || lastTxt.includes('Checking records') || lastTxt.includes('is thinking..')) return null;
       return { reply: lastTxt, api: recs[recs.length - 1].json };
     }, { desc: 'PDF Studio live /api/ask on 4-PDF ZIP disclosure packet', timeout: 150000 });
 

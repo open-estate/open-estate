@@ -333,11 +333,12 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         .filter(|&s| s >= 1.0);
     let stories = stories_opt.unwrap_or(1.0);
 
-    let property_type_raw = facts
+    let property_type_raw_opt = facts
         .get("propertyType")
         .and_then(|v| v.as_str())
-        .unwrap_or("Single-family (detached)");
-    let pt_lc = property_type_raw.to_ascii_lowercase();
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let pt_lc = property_type_raw_opt.unwrap_or("").to_ascii_lowercase();
     let is_condo = pt_lc.contains("condo") || pt_lc.contains("co-op") || pt_lc.contains("coop");
 
     let Some(living_sqft) = living_sqft_opt else {
@@ -411,7 +412,7 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
                 "grossBuildingSqft": Value::Null,
                 "lotSqft": lot_sqft_opt,
                 "stories": stories_opt,
-                "propertyType": property_type_raw,
+                "propertyType": property_type_raw_opt,
                 "femaFloodZone": flood_zone_hint,
                 "earthquakePgaG": pga_hint,
                 "clueLossHistoryTip": "Request the seller's 5-year LexisNexis C.L.U.E. property loss-history report within the first 5 days of escrow.",
@@ -548,7 +549,7 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         .unwrap_or_default();
     let adu_text_blob = format!(
         "{} {} {} {} {}",
-        property_type_raw,
+        property_type_raw_opt.unwrap_or(""),
         garage_str,
         facts.get("sqftNote").and_then(|v| v.as_str()).unwrap_or(""),
         facts
@@ -568,9 +569,14 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
             || RE_ADU_TEXT.is_match(&adu_text_blob));
     let has_detached_garage = !is_condo && garage_lc.contains("detached");
 
+    let is_attached_or_townhome = is_condo
+        || pt_lc.contains("town")
+        || pt_lc.contains("apart")
+        || pt_lc.contains("rowhouse")
+        || pt_lc.contains("attached");
     let aux_sqft = if let Some(s) = county_adu_sqft {
         s
-    } else if let Some(gs) = gross_sqft_opt {
+    } else if let Some(gs) = gross_sqft_opt.filter(|_| !is_attached_or_townhome || has_adu) {
         (gs - living_sqft).max(0.0)
     } else if has_adu {
         480.0
@@ -580,7 +586,9 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
 
     let adu_allowance_usd: i64 = if is_condo {
         0
-    } else if aux_sqft > 80.0 && (has_adu || gross_sqft_opt.is_some()) {
+    } else if aux_sqft > 80.0
+        && (has_adu || (!is_attached_or_townhome && gross_sqft_opt.is_some()))
+    {
         round_nearest(aux_sqft * (rebuild_cost_per_sqft as f64) * 0.72, 1_000)
     } else if has_detached_garage {
         round_nearest(280.0 * (rebuild_cost_per_sqft as f64) * 0.45, 1_000)
@@ -630,27 +638,37 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
     // -------------------------------------------------------------------------
     // 3. Inspect Roof, Permits, Seismic Retrofit & Local Hazard Signals
     // -------------------------------------------------------------------------
-    let roof_raw = facts
+    let roof_raw_opt = facts
         .get("roof")
         .and_then(|v| v.as_str())
-        .unwrap_or("Composition shingle");
-    let roof_lc = roof_raw.to_ascii_lowercase();
-    let roof_material_class = if roof_lc.contains("wood") || roof_lc.contains("shake") {
-        "wood_shake"
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let roof_lc = roof_raw_opt.unwrap_or("").to_ascii_lowercase();
+    let roof_material_class: Option<&'static str> = if roof_lc.is_empty() {
+        None
+    } else if roof_lc.contains("wood") || roof_lc.contains("shake") {
+        Some("wood_shake")
     } else if roof_lc.contains("tile") || roof_lc.contains("clay") || roof_lc.contains("slate") {
-        "tile_or_slate"
+        Some("tile_or_slate")
     } else if roof_lc.contains("metal") || roof_lc.contains("standing seam") {
-        "metal"
+        Some("metal")
     } else if roof_lc.contains("class 4") || roof_lc.contains("impact") {
-        "impact_class4"
+        Some("impact_class4")
     } else if roof_lc.contains("flat")
         || roof_lc.contains("tpo")
         || roof_lc.contains("foam")
         || roof_lc.contains("tar")
+        || roof_lc.contains("membrane")
+        || roof_lc.contains("bitumen")
     {
-        "flat_membrane"
+        Some("flat_membrane")
+    } else if roof_lc.contains("comp")
+        || roof_lc.contains("shingle")
+        || roof_lc.contains("asphalt")
+    {
+        Some("composition_shingle")
     } else {
-        "composition_shingle"
+        None
     };
 
     let roof_lifecycle = super::insurance::resolve_roof_lifecycle(
@@ -745,23 +763,30 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let whp_lc = whp_label.to_ascii_lowercase();
-    let whp_class = hazards
+    let whp_class_opt: Option<i64> = hazards
         .pointer("/wildfire/whp/class")
         .and_then(|v| v.as_i64())
         .map(|c| if c >= 6 { 0 } else { c }) // USFS WHP classes 6 (Urban) & 7 (Water) = Non-burnable!
-        .unwrap_or_else(|| {
-            if whp_lc.contains("non-burnable") || whp_lc.contains("non burnable") {
-                0
+        .or_else(|| {
+            if whp_lc.is_empty() {
+                None
+            } else if whp_lc.contains("non-burnable") || whp_lc.contains("non burnable") {
+                Some(0)
             } else if whp_lc.contains("very high") {
-                5
+                Some(5)
             } else if whp_lc.contains("high") {
-                4
+                Some(4)
             } else if whp_lc.contains("moderate") {
-                3
+                Some(3)
+            } else if whp_lc.contains("very low") {
+                Some(1)
+            } else if whp_lc.contains("low") {
+                Some(2)
             } else {
-                1
+                None
             }
         });
+    let whp_class = whp_class_opt.unwrap_or(0);
     let nri_wfir = extract_nri_score(hazards, "WFIR")
         .or_else(|| {
             hazards
@@ -794,11 +819,12 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         .or_else(|| amenities.pointer("/nearest/fire_station/distM"))
         .and_then(|v| v.as_f64())
         .map(|d| d.round() as i64);
-    let urban_flag = geo
+    let urban_flag_opt = geo
         .get("urbanRural")
         .and_then(|v| v.as_str())
-        .map(|u| u.eq_ignore_ascii_case("U"))
-        .unwrap_or(true);
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| u.eq_ignore_ascii_case("U"));
     let safety_score = civic
         .pointer("/scores/safety")
         .or_else(|| report.pointer("/summary/scores/safety"))
@@ -860,10 +886,10 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         }
     }
 
-    // (b) Roof material & permit-verified age factor
-    let roof_impact_pct: i64 = if roof_material_class == "wood_shake" {
+    // (b) Roof material & concrete verified age factor
+    let roof_impact_pct: i64 = if roof_material_class == Some("wood_shake") {
         30
-    } else if roof_material_class == "impact_class4" {
+    } else if roof_material_class == Some("impact_class4") {
         -10
     } else if let Some(est_roof_age) = est_roof_age_opt {
         if roof_permit_verified && est_roof_age <= 6 {
@@ -881,25 +907,26 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
     composite_mult *= 1.0 + (roof_impact_pct as f64 / 100.0);
 
     if roof_impact_pct != 0 {
+        let roof_mat_display = roof_raw_opt.unwrap_or("Unknown roof material");
         let age_lbl = est_roof_age_opt
-            .map(|a| format!(", ~{a} yrs est."))
+            .map(|a| format!(", {a} yrs"))
             .unwrap_or_default();
         risk_drivers.push(json!({
-            "factor": format!("Roof Underwriting ({roof_raw}{age_lbl})"),
+            "factor": format!("Roof Underwriting ({roof_mat_display}{age_lbl})"),
             "impactPct": roof_impact_pct,
             "note": if roof_impact_pct > 0 {
                 format!(
                     "Roof underwriting ({}{}) adds +{roof_impact_pct}% rating load; obtaining a licensed roofer 3–5 year leak-free certification preserves full Replacement Cost Value (RCV) settlement.",
-                    est_roof_age_opt.map(|a| format!("~{a} yrs est., ")).unwrap_or_default(),
-                    if roof_permit_verified { "aging roof" } else { "no recent finaled reroof permit found" }
+                    est_roof_age_opt.map(|a| format!("{a} yrs, ")).unwrap_or_default(),
+                    if roof_permit_verified { "aging permitted roof" } else if roof_material_class == Some("wood_shake") { "wood shake material" } else { "recorded roof age" }
                 )
-            } else if roof_material_class == "impact_class4" {
+            } else if roof_material_class == Some("impact_class4") {
                 format!(
-                    "Impact-rated roof ({roof_raw}{age_lbl}) earns {roof_impact_pct}% wind/water loss-prevention credit."
+                    "Impact-rated roof ({roof_mat_display}{age_lbl}) earns {roof_impact_pct}% wind/water loss-prevention credit."
                 )
             } else {
                 format!(
-                    "Verified recent reroof permit ({roof_raw}{age_lbl}) earns {roof_impact_pct}% wind/water loss-prevention credit."
+                    "Verified recent reroof permit ({roof_mat_display}{age_lbl}) earns {roof_impact_pct}% wind/water loss-prevention credit."
                 )
             },
             "zh": format!("屋顶承保评估（影响 {roof_impact_pct:+}%）：出具持牌屋顶 3–5 年无渗漏证明可保留全额重置赔付（RCV）。"),
@@ -960,16 +987,16 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
 
     // (d) Municipal Fire Protection & Property Crime context
     let protection_impact_pct: i64 =
-        if !urban_flag || nearest_fire_station_m.map(|d| d > 8_000).unwrap_or(false) {
+        if urban_flag_opt == Some(false) || nearest_fire_station_m.map(|d| d > 8_000).unwrap_or(false)
+        {
             14
         } else if property_crime_per_100k
             .map(|r| r >= 3_800.0)
             .unwrap_or(false)
         {
             5
-        } else if nearest_fire_station_m
-            .map(|d| d <= 3_200)
-            .unwrap_or(urban_flag)
+        } else if (nearest_fire_station_m.map(|d| d <= 3_200).unwrap_or(false)
+            || urban_flag_opt == Some(true))
             && safety_score.map(|s| s >= 55.0).unwrap_or(true)
         {
             -4
@@ -1066,15 +1093,20 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let foundation_raw = facts
+    let foundation_raw_opt = facts
         .get("foundation")
         .and_then(|v| v.as_str())
-        .unwrap_or("Raised / Crawl space");
-    let fnd_lc = foundation_raw.to_ascii_lowercase();
-    let is_raised_wood_frame = !fnd_lc.contains("slab")
-        || fnd_lc.contains("crawl")
-        || fnd_lc.contains("raised")
-        || fnd_lc.contains("pier");
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fnd_lc = foundation_raw_opt.unwrap_or("").to_ascii_lowercase();
+    let is_raised_wood_frame = !fnd_lc.is_empty()
+        && !fnd_lc.contains("slab")
+        && (fnd_lc.contains("crawl")
+            || fnd_lc.contains("raised")
+            || fnd_lc.contains("pier")
+            || fnd_lc.contains("post")
+            || fnd_lc.contains("perimeter")
+            || fnd_lc.contains("wood"));
 
     let pre1980_wood_frame =
         year_built_opt.map(|yb| yb < 1980).unwrap_or(false) && is_raised_wood_frame && !is_condo;
@@ -1773,22 +1805,40 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
     // -------------------------------------------------------------------------
     // 8. Underwriting Cheat-Sheet (`underwritingProfile`)
     // -------------------------------------------------------------------------
-    let heating_str = facts
+    let heating_opt = facts
         .get("heating")
         .and_then(|v| v.as_str())
-        .unwrap_or("Forced air / verify fuel");
-    let cooling_str = facts
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cooling_opt = facts
         .get("cooling")
         .and_then(|v| v.as_str())
-        .unwrap_or("Verify A/C");
-    let hvac_summary = format!("{heating_str} · {cooling_str}");
-    let fire_ppc = if !urban_flag {
-        "ISO Class 7–9 (Verify Rural Hydrant / Tank)"
-    } else if nearest_fire_station_m.map(|d| d <= 2_500).unwrap_or(false) {
-        "ISO Class 2 (Hydrant <= 1,000 ft & Fire Station <= 1.5 mi)"
-    } else {
-        "ISO Class 3 (Municipal Hydrant Area)"
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hvac_summary_opt: Option<String> = match (heating_opt, cooling_opt) {
+        (Some(h), Some(c)) => Some(format!("{h} · {c}")),
+        (Some(h), None) => Some(h.to_string()),
+        (None, Some(c)) => Some(c.to_string()),
+        (None, None) => None,
     };
+    let fire_ppc_opt: Option<&'static str> = if urban_flag_opt == Some(false)
+        || nearest_fire_station_m.map(|d| d > 8_000).unwrap_or(false)
+    {
+        Some("ISO Class 7–9 (Verify Rural Hydrant / Tank)")
+    } else if nearest_fire_station_m.map(|d| d <= 2_500).unwrap_or(false) {
+        Some("ISO Class 2 (Hydrant <= 1,000 ft & Fire Station <= 1.5 mi)")
+    } else if nearest_fire_station_m.is_some() || urban_flag_opt == Some(true) {
+        Some("ISO Class 3 (Municipal Hydrant Area)")
+    } else {
+        None
+    };
+    let construction_frame_opt: Option<&str> = facts
+        .get("constructionFrame")
+        .or_else(|| facts.get("constructionType"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| is_condo.then_some("Multi-family / Condo frame"));
     let recommended_policy_form = if is_condo {
         "HO-6 Condo Walls-In + $50k Loss Assessment"
     } else if fair_plan_applicable {
@@ -1805,16 +1855,20 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
 
     let clue_tip = "Request the seller's 5-year LexisNexis C.L.U.E. (Comprehensive Loss Underwriting Exchange) property loss-history report within the first 5 days of escrow. Prior water-damage or fire claims stay attached to the address for 5–7 years and can trigger automatic underwriting declines or 30%–60% surcharges.";
     let roof_age_display = est_roof_age_opt
-        .map(|a| format!("~{a} yrs est."))
-        .unwrap_or_else(|| "age unverified".to_string());
-    let roof_tip = format!(
-        "Roof ({roof_raw}, {roof_age_display}; {}). Ask for the finaled reroof permit card or a licensed roofing contractor 3–5 year leak-free certification so insurers grant full Replacement Cost Value (RCV) rather than Actual Cash Value (ACV) depreciation.",
-        if let Some(ry) = latest_reroof_year {
-            format!("latest reroof permit {ry}")
-        } else {
-            "no recent reroof permit verified".to_string()
-        }
-    );
+        .map(|a| format!("{a} yrs"))
+        .unwrap_or_else(|| "Unknown".to_string());
+    let roof_mat_fact_str = roof_raw_opt.unwrap_or("Unknown");
+    let foundation_fact_str = foundation_raw_opt.unwrap_or("Unknown");
+    let hvac_fact_str = hvac_summary_opt.as_deref().unwrap_or("Unknown");
+    let roof_tip = if let Some(ry) = latest_reroof_year {
+        format!(
+            "Roof ({roof_mat_fact_str}, {roof_age_display}; verified reroof permit {ry}). Retain the finaled reroof permit card so insurers grant full Replacement Cost Value (RCV) rather than Actual Cash Value (ACV) depreciation."
+        )
+    } else {
+        format!(
+            "Roof ({roof_mat_fact_str}, age: {roof_age_display}; no verified reroof permit on file). Ask for seller roof-age disclosures, any finaled reroof permit card, or a licensed roofing contractor 3–5 year leak-free certification so insurers grant full Replacement Cost Value (RCV) rather than Actual Cash Value (ACV) depreciation."
+        )
+    };
     let vintage_tip = match year_built_opt {
         Some(year_built) if year_built < 1970 => format!(
             "For a {year_built} home, underwriters routinely ask for: (1) main electrical panel amperage & breaker brand (confirm zero knob-and-tube, cloth wiring, Zinsco, or Federal Pacific panels), (2) supply plumbing material (copper/PEX vs. galvanized steel), (3) water-heater age & seismic strapping, and (4) crawlspace sill-plate anchor bolting."
@@ -1824,20 +1878,20 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
 
     let yb_fact_str = year_built_opt
         .map(|yb| yb.to_string())
-        .unwrap_or_else(|| "Unverified".to_string());
+        .unwrap_or_else(|| "Unknown".to_string());
     let stories_fact_str = stories_opt
         .map(|s| format!("{s}"))
-        .unwrap_or_else(|| "Unverified".to_string());
+        .unwrap_or_else(|| "Unknown".to_string());
     let flood_fact_str = flood_zone_opt
         .as_deref()
         .map(|z| format!("Zone {z}"))
-        .unwrap_or_else(|| "Unmapped".to_string());
+        .unwrap_or_else(|| "Unknown".to_string());
     let pga_fact_str = pga_opt
         .map(|p| {
             let sdc_part = sdc_opt.map(|s| format!(" (SDC {s})")).unwrap_or_default();
             format!("{p:.2}g{sdc_part}")
         })
-        .unwrap_or_else(|| "Unverified".to_string());
+        .unwrap_or_else(|| "Unknown".to_string());
 
     let copyable_fact_sheet = format!(
         "UNDERWRITING FACT SHEET — {display_address}\n\
@@ -1845,9 +1899,9 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
          • Dwelling Coverage A: ${} ({} sq ft @ ${}/sq ft{})\n\
          • Cov B / C / D / E / F: ${} ({other_structures_pct}%) / ${} (50%) / ${} (20%) / ${} / ${}\n\
          • Target HO-3 Deductible: $2,500 (Public Benchmark ${}/yr · ${}/mo)\n\
-         • Year Built: {yb_fact_str}{} | Stories: {stories_fact_str} | Foundation: {foundation_raw}\n\
-         • Roof: {roof_raw} ({roof_age_display}, permit verified: {})\n\
-         • HVAC: {hvac_summary} | Garage/ADU: {}\n\
+         • Year Built: {yb_fact_str}{} | Stories: {stories_fact_str} | Foundation: {foundation_fact_str}\n\
+         • Roof: {roof_mat_fact_str} (age: {roof_age_display}, verified reroof permit: {})\n\
+         • HVAC: {hvac_fact_str} | Garage/ADU: {}\n\
          • Hazards: Wildfire = {wf_zone_summary} | FEMA Flood = {flood_fact_str} | USGS Seismic PGA = {pga_fact_str}\n\
          • Contingency Must-Ask: 5-yr LexisNexis C.L.U.E. report + bindable quote before contingency removal.",
         fmt_commas(dwelling_a),
@@ -1869,7 +1923,7 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
             .map(|ey| format!(" (eff. {ey})"))
             .unwrap_or_default(),
         if roof_permit_verified { "Yes" } else { "No" },
-        if garage_str.is_empty() { "None noted" } else { &garage_str },
+        if garage_str.is_empty() { "Unknown" } else { &garage_str },
     );
 
     let underwriting_profile = json!({
@@ -1883,20 +1937,20 @@ pub fn build_insurance_quotes(report: &Value) -> Value {
         "grossBuildingSqft": gross_sqft_opt.map(|g| g.round() as i64),
         "lotSqft": lot_sqft_opt,
         "stories": stories_opt,
-        "propertyType": property_type_raw,
-        "constructionFrame": if is_condo { "Multi-family / Condo frame" } else { "Wood-frame residential" },
-        "foundationType": foundation_raw,
-        "roofMaterial": roof_raw,
+        "propertyType": property_type_raw_opt,
+        "constructionFrame": construction_frame_opt,
+        "foundationType": foundation_raw_opt,
+        "roofMaterial": roof_raw_opt,
         "estimatedRoofAgeYears": est_roof_age_opt,
         "roofPermitVerified": roof_permit_verified,
         "latestReroofYear": latest_reroof_year,
         "roofVerificationStatus": roof_lifecycle.verification_status,
         "roofEffectiveYearSource": roof_lifecycle.effective_year_source,
         "estimatedRoofAgeFromYearBuilt": roof_lifecycle.estimated_age_from_year_built,
-        "heatingAndCooling": hvac_summary,
-        "garageAndAdu": if garage_str.is_empty() { "Verify parking/outbuildings".to_string() } else { garage_str },
+        "heatingAndCooling": hvac_summary_opt,
+        "garageAndAdu": if garage_str.is_empty() { Value::Null } else { json!(garage_str) },
         "hasAdu": has_adu,
-        "fireProtectionClassEst": fire_ppc,
+        "fireProtectionClassEst": fire_ppc_opt,
         "nearestFireStationMeters": nearest_fire_station_m,
         "wildfireZone": wf_zone_summary,
         "femaFloodZone": flood_zone_opt,

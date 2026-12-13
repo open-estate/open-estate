@@ -2144,6 +2144,9 @@ async fn shared_store(env: &EnvConfig) -> Option<DbStore> {
         }
     };
     let mut guard = cache.lock().await;
+    if guard.len() >= 16 {
+        guard.clear();
+    }
     guard.insert(key, connected.clone());
     connected
 }

@@ -91,9 +91,87 @@ fn worse(d: Dimension) -> Text {
     }
 }
 
+fn better_renter(d: Dimension) -> Text {
+    match d {
+        Dimension::Cost => Text::new(
+            "Lower all-in monthly rent & utilities",
+            "含水电杂费的月租更符合预算",
+            "Renta mensual total y servicios más accesibles",
+        ),
+        Dimension::Commute => Text::new(
+            "Shorter commute to your daily places",
+            "到日常通勤地点路程更短",
+            "Trayecto más corto a sus lugares diarios",
+        ),
+        Dimension::Convenience => Text::new(
+            "Stronger walkability, errands & connectivity nearby",
+            "周边步行便利、生活配套与网络条件更佳",
+            "Mejor caminabilidad, servicios diarios y conectividad cerca",
+        ),
+        Dimension::Homefit => Text::new(
+            "Better space, layout & condition for renting",
+            "空间、格局与房况更适合租住",
+            "Mejor espacio, distribución y estado para rentar",
+        ),
+        Dimension::Environment => Text::new(
+            "Quieter surroundings & cleaner environment",
+            "周边更安静，空气与居住环境更佳",
+            "Entorno más tranquilo y ambiente más limpio",
+        ),
+        other => better(other),
+    }
+}
+
+fn worse_renter(d: Dimension) -> Text {
+    match d {
+        Dimension::Cost => Text::new(
+            "Higher all-in monthly rent & utilities",
+            "含水电杂费的月租压力更大",
+            "Renta mensual total y servicios más altos",
+        ),
+        Dimension::Commute => Text::new(
+            "Longer commute to your daily places",
+            "到日常通勤地点路程更长",
+            "Trayecto más largo a sus lugares diarios",
+        ),
+        Dimension::Convenience => Text::new(
+            "Fewer walkable errands & daily conveniences nearby",
+            "周边步行生活配套与日常便利设施较少",
+            "Menos servicios y comodidades diarias a pie cerca",
+        ),
+        Dimension::Homefit => Text::new(
+            "Tighter fit to your rental space & layout needs",
+            "与您的租住空间和格局需求差距较大",
+            "Se ajusta menos a sus necesidades de espacio para rentar",
+        ),
+        Dimension::Environment => Text::new(
+            "Louder surroundings or more environmental exposure",
+            "周边噪音更大或环境暴露风险更高",
+            "Entorno más ruidoso o mayor exposición ambiental",
+        ),
+        other => worse(other),
+    }
+}
+
 /// "Shorter drives to your places: 93 vs 84 typical for this search (+1.2 pts)".
 pub fn render_explanation(e: &Explanation, lang: Lang) -> String {
-    let phrase = (if e.impact >= 0.0 { better(e.dimension) } else { worse(e.dimension) }).get(lang);
+    render_explanation_for_mode(e, lang, false)
+}
+
+/// Renders an explanation phrase using buyer or renter language depending on `renter_mode`.
+pub fn render_explanation_for_mode(e: &Explanation, lang: Lang, renter_mode: bool) -> String {
+    let phrase = if renter_mode {
+        if e.impact >= 0.0 {
+            better_renter(e.dimension)
+        } else {
+            worse_renter(e.dimension)
+        }
+    } else if e.impact >= 0.0 {
+        better(e.dimension)
+    } else {
+        worse(e.dimension)
+    }
+    .get(lang);
     let (u, m, i) = (e.utility.round(), e.median.round(), e.impact);
     match lang {
         Lang::En => format!("{phrase}: {u:.0} vs {m:.0} typical for this search ({i:+.1} pts)"),
@@ -192,11 +270,24 @@ pub fn render_gate(g: &GateHit, lang: Lang) -> String {
                 Lang::Es => format!("El tipo de propiedad es {kind}, no uno de los que eligió"),
             }
         }
+        GateReason::RentOver => {
+            let (v, l) = (money(g.value.unwrap_or(0.0)), money(g.limit.unwrap_or(0.0)));
+            match lang {
+                Lang::En => format!("Monthly rent {v}/month is above your {l} limit"),
+                Lang::ZhCn => format!("每月租金 {v}，超过您的上限 {l}"),
+                Lang::Es => format!("La renta mensual de {v} supera su límite de {l}"),
+            }
+        }
     }
 }
 
 /// Text for a dimension left out of every score.
 pub fn render_drop(d: &DroppedDimension, lang: Lang) -> String {
+    render_drop_for_mode(d, lang, false)
+}
+
+/// Text for a dropped dimension, adapted for renter mode when `renter_mode` is true.
+pub fn render_drop_for_mode(d: &DroppedDimension, lang: Lang, renter_mode: bool) -> String {
     let label = d.dimension.label().get(lang);
     match d.reason {
         DropReason::NoData => match lang {
@@ -218,13 +309,23 @@ pub fn render_drop(d: &DroppedDimension, lang: Lang) -> String {
         )
         .get(lang)
         .to_string(),
-        DropReason::NoBudget => Text::new(
-            "Cost: enter a monthly budget or a maximum price to use this slider.",
-            "成本：请输入每月预算或最高价格，此滑块才会生效。",
-            "Costo: ingrese un presupuesto mensual o un precio máximo para usar este control.",
-        )
-        .get(lang)
-        .to_string(),
+        DropReason::NoBudget => if renter_mode {
+            Text::new(
+                "Cost: enter a max monthly rent or monthly budget to use this slider.",
+                "成本：请输入最高月租或每月预算，此滑块才会生效。",
+                "Costo: ingrese una renta mensual máxima o un presupuesto mensual para usar este control.",
+            )
+            .get(lang)
+            .to_string()
+        } else {
+            Text::new(
+                "Cost: enter a monthly budget or a maximum price to use this slider.",
+                "成本：请输入每月预算或最高价格，此滑块才会生效。",
+                "Costo: ingrese un presupuesto mensual o un precio máximo para usar este control.",
+            )
+            .get(lang)
+            .to_string()
+        },
     }
 }
 
@@ -280,10 +381,15 @@ pub fn render_notice(n: &Notice, lang: Lang) -> String {
     }
 }
 
-/// Fills the `text` fields of one home in `lang`.
+/// Fills the `text` fields of one home in `lang` (buyer mode).
 pub fn localize_home(h: &mut ScoredHome, lang: Lang) {
+    localize_home_for_mode(h, lang, false);
+}
+
+/// Fills the `text` fields of one home in `lang`, adapting phrasing when `renter_mode` is true.
+pub fn localize_home_for_mode(h: &mut ScoredHome, lang: Lang, renter_mode: bool) {
     for e in h.reasons.iter_mut().chain(h.trade_offs.iter_mut()) {
-        e.text = Some(render_explanation(e, lang));
+        e.text = Some(render_explanation_for_mode(e, lang, renter_mode));
     }
     for e in &mut h.estimated {
         e.text = Some(render_estimate(e, lang));
@@ -296,8 +402,9 @@ pub fn localize_home(h: &mut ScoredHome, lang: Lang) {
 /// Fills every `text` field of a ranking in `lang`. Scores and order are untouched: the ranking is
 /// identical in every language.
 pub fn localize(result: &mut RankResult, lang: Lang) {
+    let renter_mode = result.renter_mode;
     for d in &mut result.dropped {
-        d.text = Some(render_drop(d, lang));
+        d.text = Some(render_drop_for_mode(d, lang, renter_mode));
     }
     for n in &mut result.notices {
         n.text = Some(render_notice(n, lang));
@@ -308,7 +415,7 @@ pub fn localize(result: &mut RankResult, lang: Lang) {
         .chain(result.near_misses.iter_mut())
         .chain(result.flagged.iter_mut())
     {
-        localize_home(h, lang);
+        localize_home_for_mode(h, lang, renter_mode);
     }
 }
 

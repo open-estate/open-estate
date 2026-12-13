@@ -108,6 +108,11 @@ pub struct CampbellAddressPoint {
     pub full_address: String,
     pub lat: f64,
     pub lon: f64,
+    /// `true` when either no unit was requested or the address record's unit matched the requested unit.
+    /// `false` when falling back to a bare/common-area complex address point because the requested unit
+    /// is not individually listed in the municipal address layer.
+    #[serde(default)]
+    pub unit_matched: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -312,11 +317,12 @@ pub async fn fetch_campbell_address_point(
                 .filter(|c| c.is_ascii_alphanumeric())
                 .collect::<String>()
         });
-        let candidate = CampbellAddressPoint {
+        let mut candidate = CampbellAddressPoint {
             apn: apn.filter(|s| !s.is_empty()),
             full_address: full_addr.clone(),
             lat,
             lon,
+            unit_matched: unit_want.is_none(),
         };
         if let Some(ref want_u) = unit_want {
             let feat_unit = json_str(attrs.get("UnitNumber"))
@@ -324,6 +330,7 @@ pub async fn fetch_campbell_address_point(
                 .filter(|s| !s.is_empty())
                 .or_else(|| extract_unit_token(&full_addr));
             if feat_unit.as_deref() == Some(want_u.as_str()) {
+                candidate.unit_matched = true;
                 return Some(candidate);
             }
             if fallback.is_none() {
@@ -837,13 +844,60 @@ pub fn permit_value_to_proto(v: &Value) -> PermitRecordProto {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string(),
-        year: v.get("year").and_then(|x| x.as_i64()).map(|y| y as i32),
+        year: v
+            .get("year")
+            .and_then(|x| x.as_i64())
+            .map(|y| y as i32)
+            .or_else(|| {
+                for key in ["finalDate", "completedDate", "date", "issueDate", "issuedDate"] {
+                    if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                        if s.len() >= 4 {
+                            if let Ok(y) = s[..4].parse::<i32>() {
+                                return Some(y);
+                            }
+                        }
+                    }
+                }
+                None
+            }),
         finaled,
-        verified: v.get("verified").and_then(|x| x.as_bool()).unwrap_or(false),
-        source_verified: v
-            .get("sourceVerified")
-            .and_then(|x| x.as_bool())
-            .unwrap_or_else(|| v.get("verified").and_then(|x| x.as_bool()).unwrap_or(false)),
+        verified: {
+            let explicit = v.get("verified").and_then(|x| x.as_bool());
+            let src_concrete = v
+                .get("sourceName")
+                .or_else(|| v.get("source"))
+                .and_then(|x| x.as_str())
+                .map(|s| {
+                    let lc = s.trim().to_ascii_lowercase();
+                    !lc.is_empty()
+                        && !lc.contains("unverified")
+                        && !lc.contains("disclosure")
+                        && !lc.contains("claim")
+                        && !lc.contains("inferred")
+                })
+                .unwrap_or(false);
+            explicit.unwrap_or(finaled && src_concrete)
+        },
+        source_verified: {
+            let explicit = v
+                .get("sourceVerified")
+                .or_else(|| v.get("verified"))
+                .and_then(|x| x.as_bool());
+            let src_concrete = v
+                .get("sourceName")
+                .or_else(|| v.get("source"))
+                .and_then(|x| x.as_str())
+                .map(|s| {
+                    let lc = s.trim().to_ascii_lowercase();
+                    !lc.is_empty()
+                        && !lc.contains("unverified")
+                        && !lc.contains("disclosure")
+                        && !lc.contains("claim")
+                        && !lc.contains("inferred")
+                })
+                .unwrap_or(false);
+            explicit.unwrap_or(src_concrete)
+        },
         is_parent_lot: is_parent,
         scope: if is_parent {
             "parent_lot".to_string()
@@ -958,8 +1012,8 @@ fn is_permit_issued(p: &Value) -> bool {
 }
 
 /// Stage-2 Roof Lifecycle Extractor (`DOMAIN_PERMIT_INTEL`): strictly separates verified finaled
-/// subject reroof permits, issued unfinaled reroofs, new-construction permits, solar PV exclusions,
-/// and missing-year unknowns without inventing fake years (e.g. `1985` or `now - 19`).
+/// subject reroof permits, issued unfinaled reroofs, recent new-construction permits, solar PV
+/// exclusions, and unknown roof lifecycles without inventing years or falling back to `yearBuilt`.
 pub fn extract_roof_lifecycle(
     permits: &[Value],
     year_built: Option<i32>,
@@ -982,25 +1036,57 @@ pub fn extract_roof_lifecycle(
             .get("year")
             .and_then(|v| v.as_i64())
             .map(|y| y as i32)
+            .or_else(|| {
+                for key in ["finalDate", "completedDate", "date", "issueDate", "issuedDate"] {
+                    if let Some(s) = p.get(key).and_then(|v| v.as_str()) {
+                        if s.len() >= 4 {
+                            if let Ok(y) = s[..4].parse::<i32>() {
+                                return Some(y);
+                            }
+                        }
+                    }
+                }
+                None
+            })
             .filter(|&y| y >= 1940 && y <= now_year + 1);
-        let src_ok = p
-            .get("sourceVerified")
-            .or_else(|| p.get("verified"))
-            .and_then(|v| v.as_bool())
+        let concrete_source_named = p
+            .get("sourceName")
+            .or_else(|| p.get("source"))
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                let lc = s.trim().to_ascii_lowercase();
+                !lc.is_empty()
+                    && !lc.contains("unverified")
+                    && !lc.contains("disclosure")
+                    && !lc.contains("claim")
+                    && !lc.contains("inferred")
+            })
             .unwrap_or(false);
+        let src_ok = match p.get("sourceVerified").and_then(|v| v.as_bool()) {
+            Some(b) => b,
+            None => p
+                .get("verified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(concrete_source_named),
+        };
+        let finaled_verified = is_permit_finaled(p)
+            && p.get("verified")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(src_ok);
 
         if cat == "reroof" {
-            matching.push(permit_value_to_proto(p));
-            if is_permit_finaled(p) && p.get("verified").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if finaled_verified {
+                matching.push(permit_value_to_proto(p));
                 if let Some(y) = yr {
                     verified_reroof_year = Some(verified_reroof_year.map_or(y, |c| c.max(y)));
                 }
             } else if src_ok && is_permit_issued(p) {
+                matching.push(permit_value_to_proto(p));
                 if let Some(y) = yr {
                     issued_reroof_year = Some(issued_reroof_year.map_or(y, |c| c.max(y)));
                 }
             }
-        } else if cat == "new_construction" {
+        } else if cat == "new_construction" && src_ok {
             matching.push(permit_value_to_proto(p));
             if let Some(y) = yr {
                 if new_construction_year.map(|c| y >= c).unwrap_or(true) {
@@ -1023,6 +1109,9 @@ pub fn extract_roof_lifecycle(
     let valid_yb = year_built.filter(|&y| y >= 1700 && y <= now_year + 1);
     let reroof_verified = verified_reroof_year.is_some();
 
+    // Strict provenance: ONLY emit an effective roof year when backed by a concrete finaled
+    // subject reroof permit or a recent concrete new-construction permit (<= 15 yrs old).
+    // Never fall back to `yearBuilt` or unfinaled permits as a known roof age.
     let (verification_status, effective_year, effective_year_source, note) =
         if let Some(vy) = verified_reroof_year {
             (
@@ -1033,38 +1122,49 @@ pub fn extract_roof_lifecycle(
             )
         } else if let Some(iy) = issued_reroof_year {
             (
-                "unverified".to_string(),
-                Some(iy),
-                "issued_reroof_permit".to_string(),
+                "issued_unfinaled".to_string(),
+                None,
+                "unknown".to_string(),
                 format!(
-                    "Reroof permit issued ({iy}) without recorded final inspection; confirm finaled inspection card."
+                    "Reroof permit issued ({iy}) without recorded final inspection; roof age unknown until finaled inspection card is confirmed."
                 ),
             )
         } else if let Some(ny) = new_construction_year {
-            (
-                "new_construction".to_string(),
-                Some(ny),
-                "new_construction_permit".to_string(),
-                format!(
-                    "New construction permit {}; original roof — no separate reroof permit on file.",
-                    new_build_label.unwrap_or_else(|| format!("({ny})"))
-                ),
-            )
+            if (now_year - ny) <= 15 {
+                (
+                    "new_construction".to_string(),
+                    Some(ny),
+                    "new_construction_permit".to_string(),
+                    format!(
+                        "New construction permit {}; original roof — no separate reroof permit on file.",
+                        new_build_label.unwrap_or_else(|| format!("({ny})"))
+                    ),
+                )
+            } else {
+                (
+                    "unknown".to_string(),
+                    None,
+                    "unknown".to_string(),
+                    format!(
+                        "Roof age and reroof history unknown — no verified reroof permit found in checked records (original construction permit {ny}). Confirm actual roof installation year with seller disclosures or roof inspection."
+                    ),
+                )
+            }
         } else if let Some(yb) = valid_yb {
             (
-                "unverified".to_string(),
-                Some(yb),
-                "year_built_unverified".to_string(),
+                "unknown".to_string(),
+                None,
+                "unknown".to_string(),
                 format!(
-                    "No verified reroof permit found in checked records (built {yb}); confirm roof age & inspection certification."
+                    "Roof age and reroof history unknown — no verified reroof permit found in checked records (home built {yb}). Confirm actual roof installation year with seller disclosures or roof inspection."
                 ),
             )
         } else {
             (
-                "unverified".to_string(),
+                "unknown".to_string(),
                 None,
                 "unknown".to_string(),
-                "No verified reroof permit found and year built is unavailable; obtain roof age & certification."
+                "Roof age and reroof history unknown — no verified reroof permit found in checked records; obtain roof age and inspection certification."
                     .to_string(),
             )
         };
@@ -1096,6 +1196,39 @@ pub fn extract_roof_lifecycle(
 }
 
 pub fn roof_intel_to_json(r: &RoofIntelProto) -> Value {
+    let concrete_permit = if r.reroof_verified {
+        r.matching_permits
+            .iter()
+            .filter(|p| p.category == "reroof" && p.verified && p.finaled)
+            .max_by_key(|p| p.year.unwrap_or(0))
+    } else if r.effective_year.is_some() && r.verification_status == "new_construction" {
+        r.matching_permits
+            .iter()
+            .filter(|p| p.category == "new_construction")
+            .max_by_key(|p| p.year.unwrap_or(0))
+    } else {
+        None
+    };
+
+    let concrete_source: Option<String> = concrete_permit.and_then(|p| {
+        let src = p.source.trim();
+        let num = p.permit_number.trim();
+        match (!src.is_empty(), !num.is_empty()) {
+            (true, true) => Some(format!("{src} · Permit #{num}")),
+            (true, false) => Some(src.to_string()),
+            (false, true) => Some(format!("Municipal Building Permit #{num}")),
+            (false, false) => Some("Municipal Building Permit Record".to_string()),
+        }
+    });
+    let concrete_source_url: Option<String> = concrete_permit
+        .map(|p| p.source_url.trim())
+        .filter(|u| !u.is_empty())
+        .map(String::from);
+    let permit_number: Option<String> = concrete_permit
+        .map(|p| p.permit_number.trim())
+        .filter(|n| !n.is_empty())
+        .map(String::from);
+
     json!({
         "verificationStatus": r.verification_status,
         "replacementDateVerified": r.replacement_date_verified,
@@ -1107,6 +1240,9 @@ pub fn roof_intel_to_json(r: &RoofIntelProto) -> Value {
         "effectiveYear": r.effective_year,
         "installedOrEffectiveYear": r.effective_year,
         "effectiveYearSource": r.effective_year_source,
+        "concreteSource": concrete_source,
+        "concreteSourceUrl": concrete_source_url,
+        "permitNumber": permit_number,
         "material": r.material,
         "materialSource": r.material_source,
         "note": r.note,
@@ -2109,9 +2245,41 @@ mod tests {
         assert_eq!(roof.material_source, "unknown");
 
         let empty_roof = extract_roof_lifecycle(&[], None, None, None, 2026);
-        assert_eq!(empty_roof.verification_status, "unverified");
+        assert_eq!(empty_roof.verification_status, "unknown");
         assert_eq!(empty_roof.effective_year, None);
         assert_eq!(empty_roof.effective_year_source, "unknown");
+
+        // Strict provenance: known yearBuilt (1975) with NO reroof permit MUST remain Unknown
+        // (never invent roof effective_year = 1975 or claim reroof).
+        let yb_only_roof = extract_roof_lifecycle(&[], Some(1975), None, None, 2026);
+        assert_eq!(yb_only_roof.verification_status, "unknown");
+        assert!(!yb_only_roof.reroof_verified);
+        assert_eq!(yb_only_roof.verified_reroof_year, None);
+        assert_eq!(yb_only_roof.effective_year, None);
+        assert_eq!(yb_only_roof.effective_year_source, "unknown");
+
+        // Issued unfinaled reroof permit keeps issued_reroof_year as factual record,
+        // but does NOT mark reroof_verified or fabricate an effective installation year.
+        let unfinaled_permits = vec![json!({
+            "permitNumber": "BLD-2025-999",
+            "category": "reroof",
+            "rawType": "Re-Roof",
+            "description": "Composition shingle tear-off",
+            "status": "Permit Issued",
+            "issueDate": "2025-05-01",
+            "year": 2025,
+            "finaled": false,
+            "verified": false,
+            "sourceVerified": true,
+            "isParentLot": false,
+        })];
+        let unfin_roof = extract_roof_lifecycle(&unfinaled_permits, Some(1980), None, None, 2026);
+        assert_eq!(unfin_roof.verification_status, "issued_unfinaled");
+        assert!(!unfin_roof.reroof_verified);
+        assert_eq!(unfin_roof.verified_reroof_year, None);
+        assert_eq!(unfin_roof.issued_reroof_year, Some(2025));
+        assert_eq!(unfin_roof.effective_year, None);
+        assert_eq!(unfin_roof.effective_year_source, "unknown");
 
         let solar = extract_solar_pv(&permits);
         assert!(solar.has_solar);

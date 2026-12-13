@@ -1045,14 +1045,46 @@ impl SharedExtensionCache {
     }
 
     pub fn new() -> Self {
+        let env_max_bytes = crate::memory_guard::cache_budget_bytes(
+            "SHARED_EXT_L1_ENVELOPES_MAX_BYTES",
+            16 * 1024 * 1024,
+            512 * 1024,
+            128 * 1024 * 1024,
+        );
+        let rec_max_bytes = crate::memory_guard::cache_budget_bytes(
+            "SHARED_EXT_L1_RECORDS_MAX_BYTES",
+            16 * 1024 * 1024,
+            512 * 1024,
+            128 * 1024 * 1024,
+        );
         Self {
             l1_envelopes: FutureCache::builder()
-                .max_capacity(8_192)
-                .time_to_live(Duration::from_secs(30 * 86_400))
+                .weigher(|k: &String, v: &Arc<L1CachedEntry>| {
+                    let env_bytes: usize = v
+                        .envelopes
+                        .iter()
+                        .map(|e| prost::Message::encoded_len(e) + 64)
+                        .sum();
+                    crate::memory_guard::weigh_bytes(
+                        k.len() + v.extension_version.len() + env_bytes + 64,
+                    )
+                })
+                .max_capacity(env_max_bytes)
+                .time_to_live(Duration::from_secs(86_400))
+                .time_to_idle(Duration::from_secs(2 * 3_600))
                 .build(),
             l1_records: FutureCache::builder()
-                .max_capacity(8_192)
-                .time_to_live(Duration::from_secs(30 * 86_400))
+                .weigher(|k: &String, v: &Arc<SharedDataRecordRow>| {
+                    let bytes = k.len()
+                        + v.payload_bytes.len()
+                        + v.payload_json.as_deref().map_or(0, str::len)
+                        + v.provenance_json.as_deref().map_or(0, str::len)
+                        + 256;
+                    crate::memory_guard::weigh_bytes(bytes)
+                })
+                .max_capacity(rec_max_bytes)
+                .time_to_live(Duration::from_secs(86_400))
+                .time_to_idle(Duration::from_secs(2 * 3_600))
                 .build(),
             singleflight: SyncCache::builder()
                 .max_capacity(8_192)
@@ -1060,7 +1092,7 @@ impl SharedExtensionCache {
                 .build(),
             query_hints: SyncCache::builder()
                 .max_capacity(4_096)
-                .time_to_idle(Duration::from_secs(86_400))
+                .time_to_idle(Duration::from_secs(6 * 3_600))
                 .build(),
         }
     }

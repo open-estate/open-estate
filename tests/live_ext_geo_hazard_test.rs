@@ -501,6 +501,8 @@ async fn live_public_usgs_asce7_seismic_san_jose_high_seismic_band() {
         seismic_ss_g,
         seismic_s1_g,
         seismic_design_category,
+        recent_earthquakes,
+        recent_earthquakes_radius_km,
         ..
     })) = env_proto.payload
     else {
@@ -526,6 +528,15 @@ async fn live_public_usgs_asce7_seismic_san_jose_high_seismic_band() {
         "San Jose SDC expected D/E/F, got {:?}",
         seismic_design_category
     );
+    assert_eq!(
+        recent_earthquakes.len(),
+        10,
+        "San Jose should include last 10 recent earthquakes from USGS ComCat"
+    );
+    assert_eq!(recent_earthquakes_radius_km, Some(100.0));
+    for w in recent_earthquakes.windows(2) {
+        assert!(w[0].time_ms >= w[1].time_ms, "recent_earthquakes must be ordered newest-first");
+    }
 }
 
 #[tokio::test]
@@ -543,6 +554,7 @@ async fn live_public_usgs_asce7_seismic_austin_low_seismic_band() {
         seismic_pga_g,
         seismic_ss_g,
         seismic_design_category,
+        recent_earthquakes,
         ..
     })) = env_proto.payload
     else {
@@ -559,6 +571,11 @@ async fn live_public_usgs_asce7_seismic_austin_low_seismic_band() {
         "Austin Ss out of plausible low-seismic band: {ss}"
     );
     assert_eq!(seismic_design_category.as_deref(), Some("A"));
+    assert!(
+        !recent_earthquakes.is_empty() && recent_earthquakes.len() <= 10,
+        "Austin should include real recent earthquakes from USGS ComCat, got {}",
+        recent_earthquakes.len()
+    );
 }
 
 #[tokio::test]

@@ -1211,6 +1211,7 @@ async fn live_public_house3d_patch_cache_db_index_roundtrip() {
         data_dir: index_dir,
         direct: true,
         disk_cache_bytes: 0,
+        db: None,
     };
 
     let patch = match lookup_patch(

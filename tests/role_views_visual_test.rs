@@ -46,6 +46,72 @@ fn synth_role_report(slug: &str) -> Value {
     backfill_facts_schools(&mut rep["facts"], Some(&civ_clone), &geo_clone);
     rep["summary"] = summarize_report(&rep);
     normalize_stored_report(&mut rep);
+    // Standalone OSS `public` reports do not compute the cloud-extension `sellerSuite` / `agentSuite`
+    // modules; seed synthetic test fixtures here so this visual test exercises all 5 role studios.
+    if rep.get("sellerSuite").map(Value::is_null).unwrap_or(true) {
+        rep["sellerSuite"] = json!({
+            "netSheetModel": {
+                "benchmarkSalePriceUsd": 1_750_000,
+                "sellerTransferTaxUsd": 1_925,
+                "sellerTitleAndEscrowBenchmarkUsd": 0,
+                "irc121Exclusion": { "singleExclusionUsd": 250_000, "marriedExclusionUsd": 500_000 }
+            },
+            "taxPortability": {
+                "programCode": "CA_PROP_19",
+                "eligibleNote": "Verify CA Prop 19 base-year value transfer eligibility."
+            },
+            "cureBeforeEscrow": {
+                "repairVsCreditRanking": [
+                    { "item": "Exterior paint touch-up", "recommendation": "prep_before_listing", "costRecoupedPct": 115 }
+                ],
+                "pointOfSaleMandates": [
+                    { "title": "Smoke and carbon monoxide detectors" }
+                ]
+            },
+            "launchTimingAndBracket": {
+                "seasonalityAvailable": true,
+                "strongestListingMonths": ["April", "May"],
+                "monthlySeasonalityIndex": [
+                    { "monthName": "March", "monthShort": "Mar", "avgMomPct": 0.9, "seasonalityIndex": 101.2 },
+                    { "monthName": "April", "monthShort": "Apr", "avgMomPct": 1.4, "seasonalityIndex": 103.5 },
+                    { "monthName": "May", "monthShort": "May", "avgMomPct": 1.2, "seasonalityIndex": 103.0 }
+                ],
+                "searchBracketCliff": {
+                    "strategicPricingNote": "List cleanly inside the $1.75M buyer search bracket."
+                }
+            }
+        });
+    }
+    if rep.get("agentSuite").map(Value::is_null).unwrap_or(true) {
+        rep["agentSuite"] = json!({
+            "escrowKillerSummary": { "blockerCount": 0, "watchCount": 2, "verifyCount": 1, "clearCount": 5 },
+            "escrowKillerMatrix": [
+                { "title": "Title & Liens", "status": "clear", "evidence": "No active liens on public record", "agentAction": "Order prelim early" },
+                { "title": "Insurance Eligibility", "status": "watch", "evidence": "Check roof age with carrier", "agentAction": "Pull CLUE and roof cert" },
+                { "title": "Permit Alignment", "status": "verify", "evidence": "Compare assessor sq ft to permits", "agentAction": "Verify permit history" },
+                { "title": "Flood & Drainage", "status": "clear", "evidence": "Zone X minimal hazard", "agentAction": "Include standard NHD" },
+                { "title": "Seismic & Soils", "status": "watch", "evidence": "Regional Bay Area shaking exposure", "agentAction": "Disclose retrofit status" },
+                { "title": "HOA & Litigation", "status": "clear", "evidence": "Single-family non-HOA parcel", "agentAction": "None required" },
+                { "title": "Solar & UCC-1", "status": "clear", "evidence": "No active solar UCC-1 filing", "agentAction": "Confirm in seller TDS" },
+                { "title": "Environmental Screen", "status": "clear", "evidence": "No nearby active cleanup sites", "agentAction": "Attach standard NHD" }
+            ],
+            "cmaWorkbench": {
+                "comps": [
+                    { "address": "110 Synth Oak Way", "saleDate": "2026-09-10", "sqft": 1980, "rawPrice": 1_720_000, "adjustedPrice": 1_745_000, "sqftDeltaUsd": 15_000, "bedBathDeltaUsd": 10_000, "ageCondDeltaUsd": 0, "weight": 0.45, "includedByDefault": true },
+                    { "address": "240 Synth Cedar Ct", "saleDate": "2026-08-22", "sqft": 2120, "rawPrice": 1_810_000, "adjustedPrice": 1_765_000, "sqftDeltaUsd": -45_000, "bedBathDeltaUsd": 0, "ageCondDeltaUsd": 0, "weight": 0.35, "includedByDefault": true },
+                    { "address": "315 Synth Maple Dr", "saleDate": "2026-07-30", "sqft": 2040, "rawPrice": 1_760_000, "adjustedPrice": 1_755_000, "sqftDeltaUsd": -5_000, "bedBathDeltaUsd": 0, "ageCondDeltaUsd": 0, "weight": 0.20, "includedByDefault": true }
+                ]
+            },
+            "listingLeadSignals": {
+                "taxLockInStrength": "moderate_tax_lock_in",
+                "ownershipTenureYears": 11.4,
+                "estimatedGrossEquityGainUsd": 680_000,
+                "estimatedGrossEquityGainPct": 63.0,
+                "assessedToMarketRatioPct": 58.0,
+                "privacyNotice": "Derived solely from public tax-roll history; owner names omitted."
+            }
+        });
+    }
     rep
 }
 
@@ -175,6 +241,8 @@ fn rendered_html_includes_role_lens_hosts_and_zero_forbidden_strings() {
             "id=\"buyerLivingIntelPanel\"",
             "id=\"sellerStrategyStudio\"",
             "id=\"agentDealDesk\"",
+            "id=\"renterIntelPanel\"",
+            "id=\"leaseReviewPanel\"",
         ] {
             assert!(
                 html.contains(required_id),
@@ -301,11 +369,12 @@ try {
     const gTagRect = document.getElementById('gMainTag')?.getBoundingClientRect();
     const attrRect = document.querySelector('#gMain .leaflet-control-attribution')?.getBoundingClientRect();
     const legendAboveAttr = (!gTagRect || !attrRect || attrRect.height === 0) ? true : (gTagRect.bottom <= attrRect.top + 2);
-    // A7: flags sorted flag/bad -> watch -> clear
-    const statuses = Array.from(document.querySelectorAll('#verdictFlagsChecks .vcheck-row')).map((li) =>
+    // A7: #verdictFlagsChecks removed from summary; climate hazard checks sorted flag/bad -> watch -> clear
+    const flagsRemovedOk = !document.getElementById('verdictFlagsChecks');
+    const statuses = Array.from(document.querySelectorAll('#climateNaturalHazardChecks .vcheck-row')).map((li) =>
       li.classList.contains('flag') || li.classList.contains('bad') ? 0 : li.classList.contains('watch') ? 1 : 2
     );
-    const sortedOk = statuses.every((v, i) => i === 0 || v >= statuses[i - 1]);
+    const sortedOk = flagsRemovedOk && statuses.every((v, i) => i === 0 || v >= statuses[i - 1]);
     // A13: hero school score matches Living card school score
     const heroText = document.getElementById('overview')?.innerText || '';
     const livingText = document.getElementById('qFaceLiving')?.innerText || '';
@@ -353,11 +422,11 @@ try {
     return { txtCash, txtConv };
   });
 
-  // 2. Test all 4 roles (`buyer`, `seller`, `agent`, `all`) + EN / 中文 / ES
+  // 2. Test all 5 roles (`buyer`, `renter`, `seller`, `agent`, `all`) + EN / 中文 / ES
   const roleSnapshots = {};
-  const forbiddenRe = /\b(undefined|NaN|null|CA_PROP_19|CA_SB_9|CA_AB_2097|ALLSKY_SFC_SW_DWN|installed_verify_ownership|leased_or_ppa|assessor_and_disclosures_only|prep_before_listing|strong_tax_lock_in|standard_admitted_likely|high_fair_plan_likelihood|live_queried_zero_active_projects|deterministic_zoning_only|action_required|screened_verify_prelim|fcc_urban_tract_tier|non_warrantable_risk|no_litigation_blocker_detected|not_applicable_sfr|permit_and_tot_registration_required|strong_by_right_detached_and_jadu|price_in_or_offer_escrow_credit|gpt-4|gpt-5|claude-|fable-|fallbackUsed|aiModel|deterministic-fallback|zillow|zestimate|redfin|realtor\.com|trulia|movoto|opendoor|homes\.com|walkscore|walk\s+score)\b|<span\s+data-en=|>=|<=/i;
+  const forbiddenRe = /\b(undefined|NaN|null|CA_PROP_19|CA_SB_9|CA_AB_2097|ALLSKY_SFC_SW_DWN|installed_verify_ownership|leased_or_ppa|assessor_and_disclosures_only|prep_before_listing|strong_tax_lock_in|standard_admitted_likely|high_fair_plan_likelihood|live_queried_zero_active_projects|deterministic_zoning_only|action_required|screened_verify_prelim|fcc_urban_tract_tier|non_warrantable_risk|no_litigation_blocker_detected|not_applicable_sfr|permit_and_tot_registration_required|strong_by_right_detached_and_jadu|price_in_or_offer_escrow_credit|below_market|above_market|suspiciously_low|insufficient_data|likely_covered|likely_exempt|none_statewide|gpt-4|gpt-5|claude-|fable-|fallbackUsed|aiModel|deterministic-fallback|zillow|zestimate|redfin|realtor\.com|trulia|movoto|opendoor|homes\.com|walkscore|walk\s+score)\b|<span\s+data-en=|>=|<=/i;
 
-  for (const role of ['buyer', 'seller', 'agent', 'all']) {
+  for (const role of ['buyer', 'renter', 'seller', 'agent', 'all']) {
     await page.click(`#roleTabHdr_${role}`);
     await page.waitForTimeout(40);
 
@@ -369,7 +438,12 @@ try {
       const tocBranches = Array.from(document.querySelectorAll('#reportTocAside .toc-node'))
         .map((li) => li.id.replace(/^tocNode_/, ''))
         .filter((id) => id !== 'overview');
-      const hiddenDomIds = ['rentResearch', 'insuranceQuoteStudio', 'county', 'cre', 'titleLegalRadarPanel', 'buyerLivingIntelPanel', 'sellerStrategyStudio', 'agentDealDesk'].filter((id) =>
+      const hiddenDomIds = [
+        'payment', 'value', 'comps', 'outlook', 'remodel', 'deedTitle',
+        'rentResearch', 'renterIntelPanel', 'leaseReviewPanel',
+        'insuranceQuoteStudio', 'county', 'cre',
+        'titleLegalRadarPanel', 'buyerLivingIntelPanel', 'sellerStrategyStudio', 'agentDealDesk'
+      ].filter((id) =>
         document.getElementById(id)?.classList.contains('role-hidden')
       );
       const briefTiles = Array.from(document.querySelectorAll('#roleFocusBrief .rb-tile')).map((t) => ({
@@ -410,7 +484,22 @@ try {
       await page.waitForTimeout(40);
       langChecks[lang] = await page.evaluate((reSrc) => {
         const re = new RegExp(reSrc, 'i');
-        const visText = document.body.innerText || '';
+        // Exclude dedicated #heroListingLinks portal pills from the prose brand-leak scan
+        // so we still strictly verify zero competitor names leak into report prose, AI, or tables.
+        const heroLinksEl = document.getElementById('heroListingLinks');
+        const heroLinks = Array.from(document.querySelectorAll('#heroListingLinks a.hero-portal-lnk')).map((a) => ({
+          portal: a.getAttribute('data-hero-portal') || '',
+          href: a.getAttribute('href') || '',
+          visible: getComputedStyle(a).display !== 'none' && getComputedStyle(a).visibility !== 'hidden',
+        }));
+        let visText = '';
+        const prevDisp = heroLinksEl ? heroLinksEl.style.display : null;
+        try {
+          if (heroLinksEl) heroLinksEl.style.display = 'none';
+          visText = document.body.innerText || '';
+        } finally {
+          if (heroLinksEl) heroLinksEl.style.display = prevDisp || '';
+        }
         const badMatch = visText.match(re);
         const fsEl = document.getElementById('fengshui');
         const fsVisible = Boolean(fsEl && !fsEl.hidden && getComputedStyle(fsEl).display !== 'none');
@@ -418,6 +507,7 @@ try {
         const briefTitle = document.querySelector('#roleFocusBrief .rb-title')?.textContent.trim() || '';
         return {
           badToken: badMatch ? badMatch[0] : null,
+          heroLinks,
           fsVisible,
           tabText,
           briefTitle,
@@ -485,6 +575,42 @@ try {
   }));
   await page.evaluate(() => window.OpenEstateWorkspace.toggleQuestionCard('price', false));
 
+  // 2C. Renter Cost Studio & AI Lease Review Panel Check
+  await page.click('#roleTabHdr_renter');
+  await page.evaluate(() => {
+    window.OpenEstateWorkspace.toggleQuestionCard('cost', true);
+    window.OpenEstateWorkspace.toggleQuestionCard('risk', true);
+  });
+  await page.waitForTimeout(50);
+  const renterBefore = await page.evaluate(() => ({
+    renterPanelHidden: document.getElementById('renterIntelPanel')?.classList.contains('role-hidden'),
+    leasePanelHidden: document.getElementById('leaseReviewPanel')?.classList.contains('role-hidden'),
+    paymentHidden: document.getElementById('payment')?.classList.contains('role-hidden'),
+    rentResearchHidden: document.getElementById('rentResearch')?.classList.contains('role-hidden'),
+    deedTitleHidden: document.getElementById('deedTitle')?.classList.contains('role-hidden'),
+    titleRadarHidden: document.getElementById('titleLegalRadarPanel')?.classList.contains('role-hidden'),
+    askValInit: document.getElementById('riAskingRentInput')?.value ?? null,
+    leaseHasDropzone: Boolean(document.getElementById('lrDropzone')),
+    leaseHasTextarea: Boolean(document.getElementById('lrTextarea')),
+  }));
+  await page.fill('#riAskingRentInput', '3600');
+  await page.fill('#riDepositInput', '7500');
+  await page.fill('#riConcessionInput', '1');
+  await page.fill('#riPetRentInput', '50');
+  await page.click('#renterIntelPanel input[data-ri-util="water"]');
+  await page.click('#riRecalcBtn');
+  await page.waitForTimeout(120);
+  const renterAfter = await page.evaluate(() => ({
+    allInTxt: document.getElementById('riTrueAllInVal')?.textContent?.trim() || '',
+    netEffTxt: document.getElementById('riNetEffectiveVal')?.textContent?.trim() || '',
+    moveInTxt: document.getElementById('riMoveInCashVal')?.textContent?.trim() || '',
+    depositWarnVisible: Boolean(document.getElementById('riDepositCapWarnBadge')),
+  }));
+  await page.evaluate(() => {
+    window.OpenEstateWorkspace.toggleQuestionCard('cost', false);
+    window.OpenEstateWorkspace.toggleQuestionCard('risk', false);
+  });
+
   // 3. Test jump-to-hidden (`county` while in `buyer` view -> switches to `all` first)
   await page.click('#roleTabHdr_buyer');
   await page.waitForTimeout(30);
@@ -504,6 +630,16 @@ try {
   await page.click('#roleHiddenNote [data-role-set="all"]');
   await page.waitForTimeout(30);
   const afterShowAllRole = await page.evaluate(() => window.OpenEstateWorkspace.getRole());
+
+  // 5A. Test `?role=renter` URL deep-link on second synthetic report (`primary`)
+  await page.goto(`${baseUrl}/r/${primarySlug}?role=renter`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(80);
+  const deepLinkRenter = await page.evaluate(() => ({
+    role: window.OpenEstateWorkspace.getRole(),
+    htmlRole: document.documentElement.getAttribute('data-role'),
+    firstCard: document.querySelector('#questionCardsStack > .q-card')?.id,
+    secondCard: document.querySelectorAll('#questionCardsStack > .q-card')[1]?.id,
+  }));
 
   // 5. Test `?role=seller` URL deep-link + reload on second synthetic report (`primary`) + keyboard ArrowRight
   await page.goto(`${baseUrl}/r/${primarySlug}?role=seller`, { waitUntil: 'domcontentloaded' });
@@ -575,8 +711,11 @@ try {
     sellerAfter,
     cmaBefore,
     cmaAfter,
+    renterBefore,
+    renterAfter,
     jumpHiddenResult,
     afterShowAllRole,
+    deepLinkRenter,
     deepLinkSeller,
     afterKeyRightRole,
     afterReloadRole,
@@ -656,8 +795,8 @@ async fn role_views_switching_deep_linking_trilingual_and_polish_in_chromium() {
     );
     assert_eq!(
         init["chooserCount"],
-        json!(3),
-        "All Info brief should display 3-row lens chooser"
+        json!(4),
+        "All Info brief should display 4-row lens chooser (Buyer, Renter, Seller, Agent)"
     );
     assert!(
         !init["payBigTitleTxt"]
@@ -702,18 +841,23 @@ async fn role_views_switching_deep_linking_trilingual_and_polish_in_chromium() {
         "A13: Hero school score and Living card composite must match"
     );
 
-    // Verify all 4 roles (`buyer`, `seller`, `agent`, `all`)
+    // Verify all 5 roles (`buyer`, `renter`, `seller`, `agent`, `all`)
     let snaps = &res["roleSnapshots"];
     let expected_orders = [
         (
             "buyer",
             vec!["price", "cost", "risk", "living", "potential"],
-            5usize,
+            6usize,
+        ),
+        (
+            "renter",
+            vec!["cost", "living", "risk", "price", "potential"],
+            10usize,
         ),
         (
             "seller",
             vec!["price", "potential", "risk", "living", "cost"],
-            5usize,
+            6usize,
         ),
         (
             "agent",
@@ -790,10 +934,10 @@ async fn role_views_switching_deep_linking_trilingual_and_polish_in_chromium() {
             );
         }
         if role == "agent" {
-            assert_eq!(
-                s["briefActs"].as_array().unwrap().len(),
-                4,
-                "[agent] expected 4 presentation action buttons"
+            let acts_len = s["briefActs"].as_array().unwrap().len();
+            assert!(
+                acts_len == 3 || acts_len == 4,
+                "[agent] expected 3 (OSS) or 4 (cloud sharing) presentation action buttons, got {acts_len}"
             );
         }
 
@@ -804,6 +948,13 @@ async fn role_views_switching_deep_linking_trilingual_and_polish_in_chromium() {
                 lc["badToken"].is_null(),
                 "[{role}/{lang}] forbidden or broken token in visible text: {:?}",
                 lc
+            );
+            let hlinks = lc["heroLinks"].as_array().expect("heroLinks array");
+            assert!(
+                hlinks.iter().any(|l| l["portal"] == "rf" && l["visible"] == true)
+                    && hlinks.iter().any(|l| l["portal"] == "zl" && l["visible"] == true),
+                "[{role}/{lang}] expected visible Redfin & Zillow hero portal links even without debug mode: {:?}",
+                hlinks
             );
             assert_eq!(
                 lc["fsVisible"],
@@ -858,6 +1009,57 @@ async fn role_views_switching_deep_linking_trilingual_and_polish_in_chromium() {
             res["cmaAfter"]["activeCount"]
         );
     }
+
+    // Renter Cost Studio & AI Lease Review Studio assertions
+    assert_eq!(res["renterBefore"]["renterPanelHidden"], json!(false));
+    assert_eq!(res["renterBefore"]["leasePanelHidden"], json!(false));
+    assert_eq!(res["renterBefore"]["paymentHidden"], json!(true));
+    assert_eq!(res["renterBefore"]["rentResearchHidden"], json!(false));
+    assert_eq!(res["renterBefore"]["deedTitleHidden"], json!(true));
+    assert_eq!(res["renterBefore"]["titleRadarHidden"], json!(false));
+    assert_eq!(
+        res["renterBefore"]["askValInit"],
+        json!(""),
+        "Data Honesty: asking rent must never be fabricated or pre-filled when absent"
+    );
+    assert_eq!(res["renterBefore"]["leaseHasDropzone"], json!(true));
+    assert_eq!(res["renterBefore"]["leaseHasTextarea"], json!(true));
+    assert!(
+        res["renterAfter"]["allInTxt"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with('$'),
+        "Renter True All-In Monthly Burn should update after user input: {:?}",
+        res["renterAfter"]
+    );
+    assert!(
+        res["renterAfter"]["netEffTxt"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with('$'),
+        "Renter Net-Effective Rent should update after concession input: {:?}",
+        res["renterAfter"]
+    );
+    assert!(
+        res["renterAfter"]["moveInTxt"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with('$'),
+        "Renter Move-In Cash should update after user input: {:?}",
+        res["renterAfter"]
+    );
+    assert_eq!(
+        res["renterAfter"]["depositWarnVisible"],
+        json!(true),
+        "Security deposit above CA 1-month cap must show statutory cap warning badge: {:?}",
+        res["renterAfter"]
+    );
+
+    // Deep-link `?role=renter`
+    assert_eq!(res["deepLinkRenter"]["role"], json!("renter"));
+    assert_eq!(res["deepLinkRenter"]["htmlRole"], json!("renter"));
+    assert_eq!(res["deepLinkRenter"]["firstCard"], json!("qCardCost"));
+    assert_eq!(res["deepLinkRenter"]["secondCard"], json!("qCardLiving"));
 
     // Jump-to-hidden switches role to `all` first
     assert_eq!(res["jumpHiddenResult"]["beforeRole"], json!("buyer"));

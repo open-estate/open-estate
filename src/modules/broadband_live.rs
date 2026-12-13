@@ -314,6 +314,9 @@ pub(crate) async fn shared_broadband_db(env: &EnvConfig) -> Option<DbStore> {
         }
     };
     let mut guard = cache.lock().await;
+    if guard.len() >= 16 {
+        guard.clear();
+    }
     guard.insert(key, connected.clone());
     connected
 }

@@ -10,11 +10,13 @@ pub mod doc_pipeline;
 pub mod inspect;
 pub mod llm;
 pub mod pdf;
+pub mod precheck;
 pub mod slides;
 pub mod title_review;
 pub mod translate;
 // [feat/hoa-packet-ai]
 pub mod hoa_review;
+pub mod lease_review;
 pub mod packet_review;
 pub mod repair_addendum;
 // [/feat/hoa-packet-ai]
@@ -55,13 +57,14 @@ pub use inspect::{
     SYSTEMS,
 };
 pub use llm::{
-    compute_llm_cache_key, global_llm_cache, parse_json_loose, parse_model_spec,
-    resolve_interactive_model_specs, resolve_llm_spec_for_call,
+    active_llm_effort_overrides, compute_llm_cache_key, global_llm_cache, parse_json_loose,
+    parse_model_spec, resolve_interactive_model_specs, resolve_llm_spec_for_call,
     resolve_llm_spec_for_call_with_active, resolve_match_model_specs, resolve_match_models,
     resolve_model_specs_with_effort, resolve_models, resolve_models_with_effort, responses_json,
-    responses_json_with_cache, validate_json_schema, DbLlmCache, FnLlmCache, LayeredLlmCache,
-    LlmCache, LlmCacheBackend, LlmCallOptions, LlmCallResult, LlmError, LlmInput, LlmMessage,
-    LlmUsage, MemoryLlmCache, ModelSpec, ResolvedLlmCallSpec,
+    responses_json_with_cache, validate_json_schema, with_llm_effort_overrides, DbLlmCache,
+    FnLlmCache, LayeredLlmCache, LlmCache, LlmCacheBackend, LlmCallOptions, LlmCallResult,
+    LlmEffortOverrides, LlmError, LlmInput, LlmMessage, LlmUsage, MemoryLlmCache, ModelSpec,
+    ResolvedLlmCallSpec,
 };
 pub use pdf::{
     decode_base64_payload, extract_and_ocr_uploads_async, extract_document_pages,
@@ -69,6 +72,10 @@ pub use pdf::{
     extract_pdf_pages_from_bytes, normalize_and_validate_uploads, ocr_pdf_via_llm_responses,
     ExtractedDocument, ExtractedPdfImage, NormalizedUploadBatch, OcrConfig, PageExtract,
     PdfImageFormat, UploadedDocInput,
+};
+pub use precheck::{
+    classify_precheck_document, precheck_category_label, precheck_documents, DocPrecheckSummary,
+    PrecheckFileEntry, PrecheckSurfaceFlag, MAX_SURFACE_FLAGS, PRECHECK_DOC_CATEGORIES,
 };
 pub use slides::{
     build_deterministic_walkthrough_slides, ensure_walkthrough_slides_on_report,

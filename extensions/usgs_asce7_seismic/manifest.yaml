@@ -1,11 +1,11 @@
 id: usgs_asce7_seismic
-name: "USGS ASCE 7-22 Seismic Design Shaking"
-version: "1.0.0"
-description: "Keyless USGS Earthquake Hazards Program ASCE 7-22 web service computing Peak Ground Acceleration (PGA), short-period Ss, 1-second S1, and Seismic Design Category."
+name: "USGS ASCE 7-22 Seismic Design Shaking & Recent Earthquakes"
+version: "1.1.0"
+description: "Keyless USGS Earthquake Hazards Program ASCE 7-22 seismic design shaking (PGA, Ss, S1, Seismic Design Category) and ANSS ComCat last 10 recent earthquakes in the property area."
 domain: natural_hazards
 domains:
   - natural_hazards
-driver: openapi_yaml
+driver: native_adapter
 proto_message_type: "openestate.extension.v1.HazardSummaryProto"
 priority: 230
 enabled_by_default: true
@@ -20,8 +20,9 @@ metering:
     - wall_time_ms
     - external_api_calls
     - bytes_downloaded
+builtin: true
 provenance: live_verified
-homepage_url: "https://earthquake.usgs.gov/ws/designmaps/"
+homepage_url: "https://earthquake.usgs.gov/"
 documentation_url: "https://earthquake.usgs.gov/ws/designmaps/asce7-22.html"
 codeowners:
   - "@openestate/core"
@@ -38,31 +39,16 @@ auth:
 rate_limit:
   requests_per_second: 4
   burst: 8
-  timeout_ms: 8000
-cache_ttl_secs: 604800
+  timeout_ms: 9500
+  max_retries: 1
+cache_ttl_secs: 21600
 sharing:
   scope: geohash5
-  ttl_secs: 2592000
-  stale_while_revalidate_secs: 604800
+  ttl_secs: 21600
+  stale_while_revalidate_secs: 86400
   background_refresh: true
 source_attribution:
-  name: "USGS Earthquake Hazards Program — ASCE 7-22 Design Maps"
+  name: "USGS Earthquake Hazards Program (ASCE 7-22 & ANSS ComCat)"
   url: "https://earthquake.usgs.gov/ws/designmaps/asce7-22.html"
-  reference_url_template: "https://earthquake.usgs.gov/ws/designmaps/asce7-22.html"
-openapi:
-  spec_file: "openapi.yaml"
-  operation_id: "getAsce722DesignShaking"
-  query_params:
-    latitude: "{{ lat }}"
-    longitude: "{{ lon }}"
-    riskCategory: "II"
-    siteClass: "D"
-    title: "Open Estate"
-response_mapping:
-  root_path: "$.response.data"
-  require_non_empty: true
-  fields:
-    seismic_pga_g: "$.pgam"
-    seismic_ss_g: "$.ss"
-    seismic_s1_g: "$.s1"
-    seismic_design_category: "$.sdc"
+  reference_url_template: "https://earthquake.usgs.gov/earthquakes/map/"
+  notes: "Combines ASCE 7-22 probabilistic seismic design shaking (PGA, Ss, S1, SDC) with the last 10 recent earthquakes from USGS ANSS ComCat (orderby=time, limit=10, adaptive 100/250/500 km radius)."

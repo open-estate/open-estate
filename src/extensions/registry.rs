@@ -99,7 +99,7 @@ const EMBEDDED_BUILTINS: &[EmbeddedBuiltinSpec] = &[
     EmbeddedBuiltinSpec {
         id: "usgs_asce7_seismic",
         manifest_yaml: include_str!("../../extensions/usgs_asce7_seismic/manifest.yaml"),
-        openapi_yaml: Some(include_str!("../../extensions/usgs_asce7_seismic/openapi.yaml")),
+        openapi_yaml: None,
     },
     EmbeddedBuiltinSpec {
         id: "epa_sdwis_water",
@@ -323,6 +323,11 @@ const EMBEDDED_BUILTINS: &[EmbeddedBuiltinSpec] = &[
     EmbeddedBuiltinSpec {
         id: "usda_soil_moisture",
         manifest_yaml: include_str!("../../extensions/usda_soil_moisture/manifest.yaml"),
+        openapi_yaml: None,
+    },
+    EmbeddedBuiltinSpec {
+        id: "water_origin",
+        manifest_yaml: include_str!("../../extensions/water_origin/manifest.yaml"),
         openapi_yaml: None,
     },
 ];
@@ -855,10 +860,27 @@ impl ExtensionHub {
             state: RwLock::new(initial_state),
             snapshot_cell: RwLock::new(initial_snap),
             generation: AtomicU64::new(1),
-            http_cache: Cache::builder()
-                .max_capacity(4_096)
-                .time_to_live(Duration::from_secs(30 * 86_400))
-                .build(),
+            http_cache: {
+                let max_bytes = crate::memory_guard::cache_budget_bytes(
+                    "EXT_HTTP_CACHE_MAX_BYTES",
+                    16 * 1024 * 1024,
+                    512 * 1024,
+                    128 * 1024 * 1024,
+                );
+                Cache::builder()
+                    .weigher(|k: &String, v: &CachedEnvelopeEntry| {
+                        let env_bytes: usize = v
+                            .envelopes
+                            .iter()
+                            .map(|e| prost::Message::encoded_len(e) + 64)
+                            .sum();
+                        crate::memory_guard::weigh_bytes(k.len() + env_bytes + 64)
+                    })
+                    .max_capacity(max_bytes)
+                    .time_to_live(Duration::from_secs(86_400))
+                    .time_to_idle(Duration::from_secs(2 * 3_600))
+                    .build()
+            },
             shared_cache: crate::extensions::shared_cache::SharedExtensionCache::new(),
             limiters: RwLock::new(HashMap::new()),
             self_weak: RwLock::new(Weak::new()),
@@ -1119,6 +1141,12 @@ impl ExtensionHub {
         ));
         list.push(Arc::new(RainfallClimatologyAdapter));
         list.push(Arc::new(UsdaSoilMoistureAdapter));
+        list.push(Arc::new(
+            crate::modules::water_origin::WaterOriginAdapter,
+        ));
+        list.push(Arc::new(
+            crate::modules::earthquake::UsgsAsce7SeismicAdapter,
+        ));
         list
     }
 
@@ -1822,9 +1850,15 @@ impl ExtensionHub {
                 mark_denied();
                 return Ok(Vec::new());
             }
-            let exec_res = self
-                .execute_single_entry_internal(entry, query, &[], http, env, false)
-                .await;
+            let exec_res = Box::pin(self.execute_single_entry_internal(
+                entry,
+                query,
+                &[],
+                http,
+                env,
+                false,
+            ))
+            .await;
             match &exec_res {
                 Err(_) => mark_failed(),
                 Ok(Some(envs))
@@ -2295,21 +2329,19 @@ impl ExtensionHub {
 
         if has_active_scope {
             return if let Some(llm_spec) = manifest_to_active_llm_spec(&entry.manifest) {
-                with_active_llm_spec(
+                Box::pin(with_active_llm_spec(
                     llm_spec,
-                    self.execute_test_fetch_inner(entry, query, http, env, &ctx, true),
-                )
+                    Box::pin(self.execute_test_fetch_inner(entry, query, http, env, &ctx, true)),
+                ))
                 .await
             } else {
-                self.execute_test_fetch_inner(entry, query, http, env, &ctx, true)
-                    .await
+                Box::pin(self.execute_test_fetch_inner(entry, query, http, env, &ctx, true)).await
             };
         }
 
-        let (res, event) = MeterScope::run(ctx.clone(), async {
-            self.execute_test_fetch_inner(entry, query, http, env, &ctx, false)
-                .await
-        })
+        let (res, event) = Box::pin(MeterScope::run(ctx.clone(), async {
+            Box::pin(self.execute_test_fetch_inner(entry, query, http, env, &ctx, false)).await
+        }))
         .await;
         self.record_usage_event(&event).await;
         res
@@ -2467,10 +2499,16 @@ impl ExtensionHub {
         };
 
         let started = Instant::now();
-        let exec_res = self
-            .execute_single_entry_internal(&entry, &test_query, &upstream_envs, http, env, true)
-            .await
-            .map(|opt| opt.unwrap_or_default());
+        let exec_res = Box::pin(self.execute_single_entry_internal(
+            &entry,
+            &test_query,
+            &upstream_envs,
+            http,
+            env,
+            true,
+        ))
+        .await
+        .map(|opt| opt.unwrap_or_default());
         let latency_ms = started.elapsed().as_millis() as u32;
         let checked_at = now_iso();
 

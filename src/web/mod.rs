@@ -22,5 +22,6 @@ pub mod profile_api;
 pub mod redirect;
 pub mod render;
 pub mod server;
+pub mod slug_resolve;
 pub mod summary;
 pub mod ui;

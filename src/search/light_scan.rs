@@ -203,6 +203,9 @@ static DEFAULT_LIGHT_SCAN_TILE_CACHE: once_cell::sync::Lazy<Arc<SpatialTileCache
         Arc::new(SpatialTileCache::new(10_000, Duration::from_secs(3600)))
     });
 
+const COLD_REPORT_HYDRATE_CONCURRENCY: usize = 4;
+const BATCH_QUERY_CONCURRENCY: usize = 4;
+
 const FACTOR_INPUT_SECTIONS: &[ReportSectionKind] = &[
     ReportSectionKind::ReportSectionMeta,
     ReportSectionKind::ReportSectionSummary,
@@ -336,8 +339,17 @@ pub(crate) async fn fetch_report_headers_concurrent(
     if unique.len() <= 100 {
         return db.get_report_headers_batch(&unique).await;
     }
-    let futs = unique.chunks(100).map(|chunk| db.get_report_headers_batch(chunk));
-    let maps = futures::future::try_join_all(futs).await?;
+    let futs: Vec<_> = unique
+        .chunks(100)
+        .map(|chunk| db.get_report_headers_batch(chunk))
+        .collect();
+    let maps: Vec<HashMap<String, ReportHeaderProto>> = {
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        stream::iter(futs)
+            .buffer_unordered(BATCH_QUERY_CONCURRENCY)
+            .try_collect()
+            .await?
+    };
     let mut out = HashMap::with_capacity(unique.len());
     for m in maps {
         out.extend(m);
@@ -360,18 +372,27 @@ pub(crate) async fn load_factor_protos_by_sk_batch(
         return Ok(HashMap::new());
     }
     let cols = LISTING_FACTORS_COLS.join(", ");
-    let futs = valid.chunks(500).map(|chunk| {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
-        let sql = format!(
-            "SELECT {cols} FROM listing_factors WHERE listing_sk IN ({placeholders})"
-        );
-        let params: Vec<SqlParam> = chunk.iter().map(|&k| SqlParam::I64(k)).collect();
-        async move {
-            db.fetch_all_mapped_raw(&sql, &params, decode_factor_proto_row)
-                .await
-        }
-    });
-    let batches = futures::future::try_join_all(futs).await?;
+    let futs: Vec<_> = valid
+        .chunks(500)
+        .map(|chunk| {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {cols} FROM listing_factors WHERE listing_sk IN ({placeholders})"
+            );
+            let params: Vec<SqlParam> = chunk.iter().map(|&k| SqlParam::I64(k)).collect();
+            async move {
+                db.fetch_all_mapped_raw(&sql, &params, decode_factor_proto_row)
+                    .await
+            }
+        })
+        .collect();
+    let batches: Vec<Vec<HomeFactorsRowProto>> = {
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        stream::iter(futs)
+            .buffer_unordered(BATCH_QUERY_CONCURRENCY)
+            .try_collect()
+            .await?
+    };
     let mut out = HashMap::with_capacity(valid.len());
     for rows in batches {
         for r in rows {
@@ -398,18 +419,27 @@ pub(crate) async fn load_factor_protos_by_external_id_batch(
         return Ok(HashMap::new());
     }
     let cols = LISTING_FACTORS_COLS.join(", ");
-    let futs = valid.chunks(500).map(|chunk| {
-        let placeholders = vec!["?"; chunk.len()].join(", ");
-        let sql = format!(
-            "SELECT {cols} FROM listing_factors WHERE external_id IN ({placeholders})"
-        );
-        let params: Vec<SqlParam> = chunk.iter().map(|s| SqlParam::from(s.as_str())).collect();
-        async move {
-            db.fetch_all_mapped_raw(&sql, &params, decode_factor_proto_row)
-                .await
-        }
-    });
-    let batches = futures::future::try_join_all(futs).await?;
+    let futs: Vec<_> = valid
+        .chunks(500)
+        .map(|chunk| {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {cols} FROM listing_factors WHERE external_id IN ({placeholders})"
+            );
+            let params: Vec<SqlParam> = chunk.iter().map(|s| SqlParam::from(s.as_str())).collect();
+            async move {
+                db.fetch_all_mapped_raw(&sql, &params, decode_factor_proto_row)
+                    .await
+            }
+        })
+        .collect();
+    let batches: Vec<Vec<HomeFactorsRowProto>> = {
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        stream::iter(futs)
+            .buffer_unordered(BATCH_QUERY_CONCURRENCY)
+            .try_collect()
+            .await?
+    };
     let mut out = HashMap::with_capacity(valid.len());
     for rows in batches {
         for r in rows {
@@ -832,11 +862,18 @@ pub(crate) async fn resolve_area_factors_for_cores(
     }
 
     if !cold_reports.is_empty() {
-        let hydrate_futs = cold_reports.iter().map(|(core, hdr)| {
-            let ctx = HydrateListingCtx::from_core(core);
-            async move { hydrate_factors_from_report_header(db, &ctx, hdr).await }
-        });
-        let hydrated = futures::future::try_join_all(hydrate_futs).await?;
+        use futures::stream::{self, StreamExt, TryStreamExt};
+        let hydrate_futs: Vec<_> = cold_reports
+            .iter()
+            .map(|(core, hdr)| {
+                let ctx = HydrateListingCtx::from_core(core);
+                async move { hydrate_factors_from_report_header(db, &ctx, hdr).await }
+            })
+            .collect();
+        let hydrated: Vec<_> = stream::iter(hydrate_futs)
+            .buffer_unordered(COLD_REPORT_HYDRATE_CONCURRENCY)
+            .try_collect()
+            .await?;
         for (factors, row_proto, prov_proto, lf_row, maybe_bf) in hydrated {
             pending_protos.push((row_proto, Some(prov_proto)));
             if let Some(bf) = maybe_bf {
@@ -1012,16 +1049,23 @@ async fn light_scan_owned(
     }
 
     if !cold_reports.is_empty() {
+        use futures::stream::{self, StreamExt, TryStreamExt};
         let db_ref = &db;
-        let hydrate_futs = cold_reports.iter().map(|(listing, hdr)| {
-            let sk = sk_by_id
-                .get(&listing.id)
-                .copied()
-                .unwrap_or_else(|| deterministic_sk(&listing.id));
-            let ctx = HydrateListingCtx::from_listing_row(listing, sk);
-            async move { hydrate_factors_from_report_header(db_ref, &ctx, hdr).await }
-        });
-        let hydrated = futures::future::try_join_all(hydrate_futs).await?;
+        let hydrate_futs: Vec<_> = cold_reports
+            .iter()
+            .map(|(listing, hdr)| {
+                let sk = sk_by_id
+                    .get(&listing.id)
+                    .copied()
+                    .unwrap_or_else(|| deterministic_sk(&listing.id));
+                let ctx = HydrateListingCtx::from_listing_row(listing, sk);
+                async move { hydrate_factors_from_report_header(db_ref, &ctx, hdr).await }
+            })
+            .collect();
+        let hydrated: Vec<_> = stream::iter(hydrate_futs)
+            .buffer_unordered(COLD_REPORT_HYDRATE_CONCURRENCY)
+            .try_collect()
+            .await?;
         for (factors, row_proto, prov_proto, lf_row, maybe_bf) in hydrated {
             pending_protos.push((row_proto, Some(prov_proto)));
             if let Some(bf) = maybe_bf {

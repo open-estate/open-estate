@@ -352,7 +352,7 @@ fn extract_context<'a>(report: &'a Value) -> ReportContext<'a> {
     let property_type = val_str(facts.get("propertyType"))
         .or_else(|| val_str(facts.pointer("/buildingRegister/propertyType")))
         .or_else(|| val_str(facts.pointer("/listing/propertyType")))
-        .unwrap_or("Single-family")
+        .unwrap_or("")
         .to_string();
     let sqft = val_f64(facts.get("sqft"))
         .or_else(|| val_f64(facts.pointer("/buildingRegister/livingSqft")))
@@ -1041,32 +1041,22 @@ fn build_hoa_profile(ctx: &ReportContext, nonprofit_filings: &[Value]) -> Value 
     }
     if included.is_empty() && has_hoa {
         if pt_lc.contains("condo") || pt_lc.contains("co-op") {
-            included.extend([
-                "Exterior building envelope & roof maintenance".into(),
-                "Common-area landscaping, lighting & master liability/hazard policy".into(),
-                "Typically water, sewer, and/or trash (confirm on HOA budget)".into(),
-            ]);
             excluded_or_verify.extend([
+                "HOA budget inclusions not recorded in public facts — confirm whether water, sewer, trash, exterior, and roof are covered in HOA CC&Rs/budget.".into(),
                 "Interior unit electricity, gas/HVAC, and internet (unless bulk-billed)".into(),
                 "HO-6 walls-in coverage, personal property, & loss-assessment endorsement".into(),
                 "Earthquake / Flood master policy (frequently excluded — verify separately)".into(),
             ]);
         } else if pt_lc.contains("town") {
-            included.extend([
-                "Common grounds, private street/driveway paving & exterior maintenance (verify roof/paint split)".into(),
-                "Shared amenities (pool, clubhouse, gate if applicable)".into(),
-            ]);
             excluded_or_verify.extend([
+                "HOA budget inclusions not recorded in public facts — verify exterior/roof/paint and shared-amenity scope in HOA CC&Rs.".into(),
                 "Unit electricity, gas, water/sewer/trash (often individually metered)".into(),
                 "Interior appliances, HVAC, and roof/siding if HOA is exterior-exempt".into(),
             ]);
         } else {
-            included.push(
-                "Common-area upkeep, neighborhood entry/landscaping & shared amenities".into(),
-            );
             excluded_or_verify.extend([
-                "All home structural maintenance, roof, lot landscaping & utilities".into(),
-                "Full HO-3 dwelling, earthquake & flood insurance".into(),
+                "HOA inclusions not recorded in public facts — confirm exact dues coverage in CC&Rs and HOA budget.".into(),
+                "Verify responsibility for roof, exterior, landscaping, utilities, and HO-3/earthquake/flood insurance.".into(),
             ]);
         }
     } else if !has_hoa {
@@ -1074,25 +1064,6 @@ fn build_hoa_profile(ctx: &ReportContext, nonprofit_filings: &[Value]) -> Value 
             "Owner responsible for 100% of utilities, roof, exterior, landscaping, and insurance."
                 .into(),
         );
-    }
-    for kw in [
-        "water",
-        "trash",
-        "sewer",
-        "pool",
-        "roof",
-        "cable",
-        "internet",
-        "earthquake",
-    ] {
-        if has_hoa
-            && low_text.contains(kw)
-            && !included.iter().any(|x| x.to_ascii_lowercase().contains(kw))
-        {
-            included.push(format!(
-                "Mentioned in listing/HOA notes: {kw} (verify exact scope)"
-            ));
-        }
     }
 
     // Reserves & financial health
@@ -1449,7 +1420,7 @@ fn build_hoa_profile(ctx: &ReportContext, nonprofit_filings: &[Value]) -> Value 
 
     json!({
         "hasHoa": has_hoa,
-        "propertyType": ctx.property_type,
+        "propertyType": if ctx.property_type.is_empty() { Value::Null } else { json!(ctx.property_type) },
         "hoaMonthly": round_n(hoa_monthly, 2),
         "hoaAnnual": hoa_annual,
         "hoaPerSqftMonth": hoa_per_sqft_month,
@@ -3136,7 +3107,17 @@ fn build_ongoing_costs(
             == Some(true)
         || {
             let low = ctx.combined_text.to_ascii_lowercase();
-            low.contains("solar") || low.contains("photovoltaic")
+            let negated = low.contains("no solar")
+                || low.contains("without solar")
+                || low.contains("no pv array");
+            !negated
+                && (low.contains("solar panel")
+                    || low.contains("solar pv")
+                    || low.contains("solar array")
+                    || low.contains("rooftop solar")
+                    || low.contains("owned solar")
+                    || low.contains("leased solar")
+                    || low.contains("photovoltaic"))
         };
 
     let u_inp = UtilityLookupInput {
@@ -3311,7 +3292,12 @@ fn build_ongoing_costs(
     };
     let cdd_opt = climate_dd.map(|(c, _)| c);
     let hdd_opt = climate_dd.map(|(_, h)| h);
-    let has_pool = RE_POOL.is_match(&ctx.combined_text);
+    let low_pool = ctx.combined_text.to_ascii_lowercase();
+    let has_pool = RE_POOL.is_match(&ctx.combined_text)
+        && !low_pool.contains("no pool")
+        && !low_pool.contains("no swimming pool")
+        && !low_pool.contains("community pool")
+        && !low_pool.contains("hoa pool");
     let pool_and_lot_mo: i64 = (if has_pool { 175 } else { 0 })
         + if ctx.lot_sqft.map(|l| l >= 12_000.0).unwrap_or(false) {
             85
@@ -3319,7 +3305,7 @@ fn build_ongoing_costs(
             0
         };
 
-    let nem_self_credit = if ctx.state == "CA" && ctx.year_built.unwrap_or(2020) >= 2023 {
+    let nem_self_credit = if ctx.state == "CA" && ctx.year_built.map(|y| y >= 2023).unwrap_or(false) {
         0.65
     } else {
         0.85
@@ -4100,17 +4086,15 @@ fn build_utilities_and_mandates(
             .unwrap_or(false);
     let large_rural_lot = ctx.lot_acres.map(|a| a >= 0.75).unwrap_or(false);
 
-    // Suburban/urban parcels never get misclassified as "Likely Private Well" merely because an SDWIS polygon query returned null
-    let is_private_well = well_explicit || (!has_public_water && large_rural_lot);
+    // Strict provenance: never fabricate private well / septic solely from lot size when water/sewer records are absent
+    let is_private_well = well_explicit;
 
     let water_class = if well_explicit {
         "Confirmed / Reported Private Well"
-    } else if !has_public_water && large_rural_lot {
-        "Likely Private Well (No Public Water System Boundary + >=0.75 ac Lot)"
-    } else if !has_public_water {
-        "Unverified — Confirm Municipal Water Utility"
-    } else {
+    } else if has_public_water {
         "Municipal / Community Water System"
+    } else {
+        "Unknown — Confirm Municipal Water Utility vs. Private Well"
     };
 
     let mut water_tests = Vec::new();
@@ -4119,6 +4103,8 @@ fn build_utilities_and_mandates(
             "Certified lab water test for PFAS, nitrates/nitrites, arsenic, coliform/E. coli, and lead".to_string(),
             "Well pump flow-rate (GPM) & static water-level yield test + casing inspection".to_string(),
         ]);
+    } else if !has_public_water && large_rural_lot {
+        water_tests.push("Water source is unverified in public records for this >=0.75-acre lot — confirm whether parcel connects to a public water main or private well (if well, order certified lab water & flow-rate testing).".to_string());
     } else {
         water_tests.push("Review EPA SDWIS Consumer Confidence Report & test interior solder/galvanized pipes for lead if pre-1986.".to_string());
     }
@@ -4135,25 +4121,26 @@ fn build_utilities_and_mandates(
         .unwrap_or(false);
     let live_sewer_name = live_water.and_then(|w| w.sewer_carrier_name.as_deref());
     let live_sewer_verified = live_water.map(|w| w.sewer_verified).unwrap_or(false);
-    let is_private_septic =
-        septic_explicit || (!muni_sewer_explicit && live_sewer_name.is_none() && large_rural_lot);
+    let is_private_septic = septic_explicit;
 
     let sewer_class = if septic_explicit {
         "Confirmed Private Septic System".to_string()
-    } else if is_private_septic {
-        "Likely Private Septic System (Lot >= 0.75 Acres / Rural Indicators)".to_string()
     } else if let Some(dist) = live_sewer_name {
         format!("Verified Municipal Sewer District — {dist}")
     } else if muni_sewer_explicit {
         "Confirmed Municipal Sanitary Sewer (Recommend Camera Lateral Scope)".to_string()
     } else {
-        "Municipal Sewer Unverified — Confirm Sanitation District on County Tax Bill".to_string()
+        "Unknown — Confirm Municipal Sanitary Sewer vs. Private Septic".to_string()
     };
 
     let septic_recs = if is_private_septic {
         vec![
             "Require full septic tank pump-out, baffle check, and hydraulic leach-field load inspection.".to_string(),
             "Verify county septic permit bedroom-count capacity; reserve $20,000–$45,000 capital risk if drainfield fails or requires engineered mound replacement.".to_string(),
+        ]
+    } else if !muni_sewer_explicit && live_sewer_name.is_none() && large_rural_lot {
+        vec![
+            "Sewer/septic type is unverified in public records for this >=0.75-acre parcel — confirm municipal sanitary sewer connection vs. county septic permit before waiving contingencies.".to_string(),
         ]
     } else {
         vec![
@@ -4181,8 +4168,7 @@ fn build_utilities_and_mandates(
         ctx.state.as_str(),
         "NJ" | "PA" | "NY" | "CT" | "MA" | "RI" | "NH" | "VT" | "ME" | "MD" | "DE" | "WA" | "OR"
     );
-    let pre_1985 = ctx.year_built.map(|y| y < 1985).unwrap_or(false);
-    if is_ne_pnw_oil && pre_1985 {
+    if let Some(yb) = ctx.year_built.filter(|&y| is_ne_pnw_oil && y < 1985) {
         jflags.push("PRE_1985_OIL_TANK_SWEEP".into());
         mandates.push(json!({
             "key": "buried_heating_oil_tank_sweep",
@@ -4191,8 +4177,7 @@ fn build_utilities_and_mandates(
             "requiredAtSale": ctx.state == "NJ",
             "estCostRangeUsd": "$250–$600 sweep; $15,000–$100,000+ if soil remediation needed",
             "detail": format!(
-                "Built in {} (pre-1985) in {}: legacy buried #2 heating-oil tanks frequently create strict environmental remediation liability and lender blocks. Order a magnetometer + ground-penetrating radar (GPR) oil-tank sweep before inspection contingency expires.",
-                ctx.year_built.unwrap_or(1970),
+                "Built in {yb} (pre-1985) in {}: legacy buried #2 heating-oil tanks frequently create strict environmental remediation liability and lender blocks. Order a magnetometer + ground-penetrating radar (GPR) oil-tank sweep before inspection contingency expires.",
                 ctx.state
             ),
         }));
@@ -4208,7 +4193,7 @@ fn build_utilities_and_mandates(
             "estCostRangeUsd": "$150–$450 retrofit",
             "detail": "California sellers must brace, anchor, or strap all tank-style water heaters to resist earthquake displacement and certify compliance in writing prior to transfer.",
         }));
-        if ctx.year_built.map(|y| y <= 1994).unwrap_or(true) {
+        if ctx.year_built.map(|y| y <= 1994).unwrap_or(false) {
             mandates.push(json!({
                 "key": "ca_low_flow_plumbing",
                 "title": "CA Water-Conserving Plumbing Fixture Certification",
@@ -4248,7 +4233,13 @@ fn build_utilities_and_mandates(
             "sewerDistrictVerified": live_sewer_verified || live_sewer_name.is_some(),
             "isLikelyPrivateSeptic": is_private_septic,
             "lotAcres": ctx.lot_acres.map(|a| round_n(a, 2)),
-            "replacementCostRangeUsd": if is_private_septic { "$20,000–$45,000" } else { "$5,000–$18,000 (lateral)" },
+            "replacementCostRangeUsd": if is_private_septic {
+                json!("$20,000–$45,000")
+            } else if live_sewer_name.is_some() || muni_sewer_explicit {
+                json!("$5,000–$18,000 (lateral)")
+            } else {
+                Value::Null
+            },
             "inspectionRecommendations": septic_recs,
         },
         "pointOfSaleMandates": {
@@ -4313,10 +4304,9 @@ fn build_neighborhood_pipeline(ctx: &ReportContext) -> Value {
             }
         }
     }
-    if ctx.year_built.map(|y| y < 1940).unwrap_or(false) {
+    if let Some(yb) = ctx.year_built.filter(|&y| y < 1940) {
         historic_signals.push(format!(
-            "Pre-1940 construction ({}) may trigger municipal historic-resource screening prior to exterior demolition or window swaps.",
-            ctx.year_built.unwrap_or(1930)
+            "Pre-1940 construction ({yb}) may trigger municipal historic-resource screening prior to exterior demolition or window swaps."
         ));
     }
 
@@ -5564,11 +5554,18 @@ pub async fn run_buyer_diligence_and_hoa(
             || ptype_lc.contains("attached");
         let well_explicit = RE_WELL.is_match(&ctx.combined_text);
         let septic_explicit = RE_SEPTIC.is_match(&ctx.combined_text);
-        let explicit_hoa_mo = extract_hoa_monthly(&ctx).unwrap_or(0.0);
-        let hoa_covers_wt = is_condo_attached && explicit_hoa_mo >= 300.0 && {
-            let low = ctx.combined_text.to_ascii_lowercase();
-            low.contains("water") && low.contains("trash")
-        };
+        let hoa_covers_wt = ctx
+            .facts
+            .pointer("/hoa/includes")
+            .or_else(|| ctx.facts.pointer("/hoa/amenities"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter().any(|x| {
+                    let s = x.as_str().unwrap_or("").to_ascii_lowercase();
+                    s.contains("water") || s.contains("trash") || s.contains("sewer")
+                })
+            })
+            .unwrap_or(false);
 
         let live_util_query = LiveUtilityQuery {
             state: state.clone(),

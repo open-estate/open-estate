@@ -1,5 +1,6 @@
 #![recursion_limit = "512"]
 pub mod extensions;
+pub mod memory_guard;
 pub mod registry;
 pub mod shared;
 pub mod proxy_pool;

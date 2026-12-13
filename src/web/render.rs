@@ -269,8 +269,507 @@ pub fn normalize_stored_report(report: &mut Value) -> bool {
                 }
             }
         }
+        if report
+            .pointer("/modules/renterIntel/data")
+            .map(Value::is_null)
+            .unwrap_or(true)
+            || report.get("renterIntel").map(Value::is_null).unwrap_or(true)
+        {
+            let stored_overrides = report
+                .get("rentalInputs")
+                .or_else(|| report.pointer("/facts/rentalInputs"))
+                .and_then(extract_renter_overrides_from_value);
+            let ri_out = crate::modules::renter_intel::build_renter_intel_deterministic(
+                report,
+                stored_overrides.as_ref(),
+            );
+            let clean_warns = sanitize_user_warnings(&ri_out.warnings);
+            if let Some(root) = report.as_object_mut() {
+                if !root.get("modules").is_some_and(Value::is_object) {
+                    root.insert("modules".into(), serde_json::json!({}));
+                }
+                if let Some(mobj) = root.get_mut("modules").and_then(Value::as_object_mut) {
+                    mobj.insert(
+                        "renterIntel".into(),
+                        serde_json::json!({
+                            "data": ri_out.data.clone(),
+                            "warnings": clean_warns,
+                        }),
+                    );
+                }
+                root.insert("renterIntel".into(), ri_out.data);
+            }
+        }
+        if report.get("summary").is_some_and(Value::is_object)
+            && report.pointer("/summary/renterSummary").is_none()
+        {
+            if let Some(rs) = crate::web::summary::build_renter_summary(report) {
+                if let Some(sobj) = report.get_mut("summary").and_then(Value::as_object_mut) {
+                    sobj.insert("renterSummary".into(), rs);
+                }
+            }
+        }
     }
     before != report_display_fingerprint(report)
+}
+
+/// Rental-only override keys stripped from `given_facts` before parcel/MLS fact assembly so
+/// user unit overrides (`unitSqft`, `unitBeds`, `unitBaths`) never corrupt whole-building parcel records.
+pub const RENTER_OVERRIDE_KEYS: &[&str] = &[
+    "mode",
+    "rentalInputs",
+    "rental_inputs",
+    "askingRent",
+    "asking_rent",
+    "deposit",
+    "securityDeposit",
+    "security_deposit",
+    "leaseMonths",
+    "lease_months",
+    "petRent",
+    "pet_rent",
+    "parkingFee",
+    "parking_fee",
+    "otherFees",
+    "other_fees",
+    "petDeposit",
+    "pet_deposit",
+    "adminAppFees",
+    "admin_app_fees",
+    "lastMonthRequired",
+    "last_month_required",
+    "concessionMonthsFree",
+    "concession_months_free",
+    "includedUtilities",
+    "included_utilities",
+    "unitSqft",
+    "unit_sqft",
+    "unitBeds",
+    "unit_beds",
+    "unitBaths",
+    "unit_baths",
+];
+
+fn clean_opt_nonneg_f64(v: Option<f64>, max_val: f64) -> Option<f64> {
+    v.filter(|x| x.is_finite() && *x >= 0.0 && *x <= max_val)
+}
+
+fn clean_opt_pos_f64(v: Option<f64>, min_val: f64, max_val: f64) -> Option<f64> {
+    v.filter(|x| x.is_finite() && *x >= min_val && *x <= max_val)
+}
+
+fn clean_included_utilities<I, S>(iter: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in iter {
+        for part in raw.as_ref().split(',') {
+            let tok: String = part
+                .trim()
+                .to_ascii_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(32)
+                .collect();
+            if !tok.is_empty() && seen.insert(tok.clone()) {
+                out.push(tok);
+                if out.len() >= 12 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Sanitizes and bounds a [`crate::modules::renter_intel::RenterInputOverrides`] struct.
+pub fn sanitize_renter_overrides(
+    raw: &crate::modules::renter_intel::RenterInputOverrides,
+) -> crate::modules::renter_intel::RenterInputOverrides {
+    let mode = raw.mode.as_deref().and_then(|m| {
+        let lc = m.trim().to_ascii_lowercase();
+        match lc.as_str() {
+            "rental" | "renter" | "rent" => Some("rental".to_string()),
+            "standard" | "buyer" | "buy" => Some("standard".to_string()),
+            _ => None,
+        }
+    });
+    let lease_months = raw.lease_months.map(|m| m.clamp(1, 120));
+    let max_free = lease_months.map(|m| m as f64).unwrap_or(12.0).min(12.0);
+    crate::modules::renter_intel::RenterInputOverrides {
+        mode,
+        asking_rent: clean_opt_pos_f64(raw.asking_rent, 1.0, 250_000.0),
+        deposit: clean_opt_nonneg_f64(raw.deposit, 1_000_000.0),
+        lease_months,
+        pet_rent: clean_opt_nonneg_f64(raw.pet_rent, 10_000.0),
+        parking_fee: clean_opt_nonneg_f64(raw.parking_fee, 10_000.0),
+        other_fees: clean_opt_nonneg_f64(raw.other_fees, 50_000.0),
+        pet_deposit: clean_opt_nonneg_f64(raw.pet_deposit, 50_000.0),
+        admin_app_fees: clean_opt_nonneg_f64(raw.admin_app_fees, 50_000.0),
+        last_month_required: raw.last_month_required,
+        concession_months_free: clean_opt_nonneg_f64(raw.concession_months_free, max_free),
+        included_utilities: clean_included_utilities(&raw.included_utilities),
+        unit_sqft: clean_opt_pos_f64(raw.unit_sqft, 50.0, 50_000.0),
+        unit_beds: clean_opt_nonneg_f64(raw.unit_beds, 20.0),
+        unit_baths: clean_opt_nonneg_f64(raw.unit_baths, 20.0),
+    }
+}
+
+pub fn renter_overrides_is_empty(o: &crate::modules::renter_intel::RenterInputOverrides) -> bool {
+    o.mode.is_none()
+        && o.asking_rent.is_none()
+        && o.deposit.is_none()
+        && o.lease_months.is_none()
+        && o.pet_rent.is_none()
+        && o.parking_fee.is_none()
+        && o.other_fees.is_none()
+        && o.pet_deposit.is_none()
+        && o.admin_app_fees.is_none()
+        && o.last_month_required.is_none()
+        && o.concession_months_free.is_none()
+        && o.included_utilities.is_empty()
+        && o.unit_sqft.is_none()
+        && o.unit_beds.is_none()
+        && o.unit_baths.is_none()
+}
+
+fn json_opt_f64(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f64> {
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            if let Some(n) = v.as_f64() {
+                return Some(n);
+            }
+            if let Some(i) = v.as_i64() {
+                return Some(i as f64);
+            }
+            if let Some(s) = v.as_str() {
+                let t = s.trim();
+                if !t.is_empty() {
+                    if let Ok(n) = t.parse::<f64>() {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn json_opt_bool(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<bool> {
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            if let Some(b) = v.as_bool() {
+                return Some(b);
+            }
+            if let Some(s) = v.as_str() {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => return Some(true),
+                    "0" | "false" | "no" | "off" => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+fn json_opt_u16(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u16> {
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            if let Some(n) = v.as_u64() {
+                return u16::try_from(n).ok();
+            }
+            if let Some(f) = v.as_f64() {
+                if f.is_finite() && f >= 1.0 && f <= u16::MAX as f64 {
+                    return Some(f.round() as u16);
+                }
+            }
+            if let Some(s) = v.as_str() {
+                if let Ok(n) = s.trim().parse::<u16>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts optional [`crate::modules::renter_intel::RenterInputOverrides`] from a JSON object
+/// (either nested under `rentalInputs`/`rental_inputs`/`overrides` or top-level camelCase/snake_case keys).
+pub fn extract_renter_overrides_from_value(
+    val: &Value,
+) -> Option<crate::modules::renter_intel::RenterInputOverrides> {
+    let src = val
+        .get("rentalInputs")
+        .or_else(|| val.get("rental_inputs"))
+        .or_else(|| val.get("overrides"))
+        .filter(|v| v.is_object())
+        .unwrap_or(val);
+    let obj = src.as_object()?;
+
+    let mut out = crate::modules::renter_intel::RenterInputOverrides {
+        mode: obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|s| s.to_string())
+            .or_else(|| {
+                val.get("mode")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string())
+            }),
+        asking_rent: json_opt_f64(obj, &["askingRent", "asking_rent"]),
+        deposit: json_opt_f64(
+            obj,
+            &["deposit", "securityDeposit", "security_deposit"],
+        ),
+        lease_months: json_opt_u16(obj, &["leaseMonths", "lease_months"]),
+        pet_rent: json_opt_f64(obj, &["petRent", "pet_rent"]),
+        parking_fee: json_opt_f64(obj, &["parkingFee", "parking_fee"]),
+        other_fees: json_opt_f64(obj, &["otherFees", "other_fees"]),
+        pet_deposit: json_opt_f64(obj, &["petDeposit", "pet_deposit"]),
+        admin_app_fees: json_opt_f64(obj, &["adminAppFees", "admin_app_fees"]),
+        last_month_required: json_opt_bool(
+            obj,
+            &["lastMonthRequired", "last_month_required"],
+        ),
+        concession_months_free: json_opt_f64(
+            obj,
+            &["concessionMonthsFree", "concession_months_free"],
+        ),
+        included_utilities: Vec::new(),
+        unit_sqft: json_opt_f64(obj, &["unitSqft", "unit_sqft"]),
+        unit_beds: json_opt_f64(obj, &["unitBeds", "unit_beds"]),
+        unit_baths: json_opt_f64(obj, &["unitBaths", "unit_baths"]),
+    };
+
+    if let Some(inc) = obj
+        .get("includedUtilities")
+        .or_else(|| obj.get("included_utilities"))
+    {
+        if let Some(arr) = inc.as_array() {
+            let items: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+            out.included_utilities = clean_included_utilities(items);
+        } else if let Some(csv) = inc.as_str() {
+            out.included_utilities = clean_included_utilities([csv]);
+        }
+    }
+
+    let clean = sanitize_renter_overrides(&out);
+    if renter_overrides_is_empty(&clean) {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Parses optional rental mode & cost overrides directly from a raw URL query string.
+pub fn parse_renter_overrides_from_query(
+    raw_query: &str,
+) -> Option<crate::modules::renter_intel::RenterInputOverrides> {
+    let q = raw_query.trim().trim_start_matches('?');
+    if q.is_empty() {
+        return None;
+    }
+    let mut raw = crate::modules::renter_intel::RenterInputOverrides::default();
+    let mut utils_acc: Vec<String> = Vec::new();
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "mode" => raw.mode = Some(val.to_string()),
+            "askingRent" | "asking_rent" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.asking_rent = Some(n);
+                }
+            }
+            "deposit" | "securityDeposit" | "security_deposit" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.deposit = Some(n);
+                }
+            }
+            "leaseMonths" | "lease_months" => {
+                if let Ok(n) = val.parse::<u16>() {
+                    raw.lease_months = Some(n);
+                }
+            }
+            "petRent" | "pet_rent" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.pet_rent = Some(n);
+                }
+            }
+            "parkingFee" | "parking_fee" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.parking_fee = Some(n);
+                }
+            }
+            "otherFees" | "other_fees" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.other_fees = Some(n);
+                }
+            }
+            "petDeposit" | "pet_deposit" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.pet_deposit = Some(n);
+                }
+            }
+            "adminAppFees" | "admin_app_fees" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.admin_app_fees = Some(n);
+                }
+            }
+            "lastMonthRequired" | "last_month_required" => {
+                match val.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => raw.last_month_required = Some(true),
+                    "0" | "false" | "no" | "off" => raw.last_month_required = Some(false),
+                    _ => {}
+                }
+            }
+            "concessionMonthsFree" | "concession_months_free" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.concession_months_free = Some(n);
+                }
+            }
+            "includedUtilities" | "included_utilities" => {
+                utils_acc.push(val.to_string());
+            }
+            "unitSqft" | "unit_sqft" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.unit_sqft = Some(n);
+                }
+            }
+            "unitBeds" | "unit_beds" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.unit_beds = Some(n);
+                }
+            }
+            "unitBaths" | "unit_baths" => {
+                if let Ok(n) = val.parse::<f64>() {
+                    raw.unit_baths = Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !utils_acc.is_empty() {
+        raw.included_utilities = clean_included_utilities(utils_acc);
+    }
+    let clean = sanitize_renter_overrides(&raw);
+    if renter_overrides_is_empty(&clean) {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Encodes sanitized rental overrides into a safe URL query string (without leading `?`).
+pub fn encode_renter_overrides_query_string(
+    o: &crate::modules::renter_intel::RenterInputOverrides,
+) -> String {
+    let clean = sanitize_renter_overrides(o);
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(ref m) = clean.mode {
+        pairs.push(("mode".into(), m.clone()));
+    }
+    if let Some(v) = clean.asking_rent {
+        pairs.push(("askingRent".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.deposit {
+        pairs.push(("deposit".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.lease_months {
+        pairs.push(("leaseMonths".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.pet_rent {
+        pairs.push(("petRent".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.parking_fee {
+        pairs.push(("parkingFee".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.other_fees {
+        pairs.push(("otherFees".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.pet_deposit {
+        pairs.push(("petDeposit".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.admin_app_fees {
+        pairs.push(("adminAppFees".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.last_month_required {
+        pairs.push(("lastMonthRequired".into(), if v { "true" } else { "false" }.into()));
+    }
+    if let Some(v) = clean.concession_months_free {
+        pairs.push(("concessionMonthsFree".into(), format!("{v}")));
+    }
+    if !clean.included_utilities.is_empty() {
+        pairs.push(("includedUtilities".into(), clean.included_utilities.join(",")));
+    }
+    if let Some(v) = clean.unit_sqft {
+        pairs.push(("unitSqft".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.unit_beds {
+        pairs.push(("unitBeds".into(), format!("{v}")));
+    }
+    if let Some(v) = clean.unit_baths {
+        pairs.push(("unitBaths".into(), format!("{v}")));
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        ser.append_pair(&k, &v);
+    }
+    ser.finish()
+}
+
+/// Applies sanitized rental overrides onto an in-memory `report` JSON:
+/// - Persists `report.rentalInputs` (preserving `unitSqft`/`unitBeds`/`unitBaths` cleanly without
+///   corrupting whole-building parcel records in `facts`).
+/// - Sets `report.mode` / `report.meta.mode` to `"rental"` when rental mode is requested.
+/// - Recomputes deterministic `modules.renterIntel` + top-level `renterIntel` + `summary.renterSummary`.
+pub fn apply_renter_overrides_to_report(
+    report: &mut Value,
+    overrides: &crate::modules::renter_intel::RenterInputOverrides,
+) -> crate::shared::ModuleOutput {
+    let clean = sanitize_renter_overrides(overrides);
+    if let Some(root) = report.as_object_mut() {
+        if let Ok(ov_val) = serde_json::to_value(&clean) {
+            root.insert("rentalInputs".into(), ov_val);
+        }
+        if clean.mode.as_deref() == Some("rental") {
+            root.insert("mode".into(), serde_json::json!("rental"));
+            if let Some(meta) = root.get_mut("meta").and_then(Value::as_object_mut) {
+                meta.insert("mode".into(), serde_json::json!("rental"));
+            }
+        }
+    }
+    let ri_out = crate::modules::renter_intel::build_renter_intel_deterministic(report, Some(&clean));
+    let clean_warns = sanitize_user_warnings(&ri_out.warnings);
+    if let Some(root) = report.as_object_mut() {
+        if !root.get("modules").is_some_and(Value::is_object) {
+            root.insert("modules".into(), serde_json::json!({}));
+        }
+        if let Some(mobj) = root.get_mut("modules").and_then(Value::as_object_mut) {
+            mobj.insert(
+                "renterIntel".into(),
+                serde_json::json!({
+                    "data": ri_out.data.clone(),
+                    "warnings": clean_warns,
+                }),
+            );
+        }
+        root.insert("renterIntel".into(), ri_out.data.clone());
+    }
+    if report.get("summary").is_some_and(Value::is_object) {
+        if let Some(rs) = crate::web::summary::build_renter_summary(report) {
+            if let Some(sobj) = report.get_mut("summary").and_then(Value::as_object_mut) {
+                sobj.insert("renterSummary".into(), rs);
+            }
+        }
+    }
+    ri_out
 }
 
 /// Applies runtime `system_modules` enablement from `RuntimeRegistrySnapshot` onto a report payload
@@ -359,6 +858,70 @@ pub fn apply_runtime_module_filter(
         }
     } else if let Some(obj) = report.as_object_mut() {
         obj.remove("usdaSoilMoistureDisabled");
+    }
+
+    if !snap.is_enabled("natural_hazards") || !snap.is_extension_enabled("water_origin") {
+        if let Some(hz_data) = report
+            .pointer_mut("/modules/hazards/data")
+            .and_then(Value::as_object_mut)
+        {
+            hz_data.remove("waterOrigin");
+        }
+        if let Some(hz_top) = report.get_mut("hazards").and_then(Value::as_object_mut) {
+            hz_top.remove("waterOrigin");
+        }
+        if let Some(obj) = report.as_object_mut() {
+            obj.remove("waterOrigin");
+            obj.insert("waterOriginDisabled".to_string(), Value::Bool(true));
+        }
+    } else if let Some(obj) = report.as_object_mut() {
+        obj.remove("waterOriginDisabled");
+    }
+
+    if !snap.is_enabled("natural_hazards") || !snap.is_extension_enabled("usgs_asce7_seismic") {
+        for base_ptr in ["/modules/hazards/data", "/hazards"] {
+            if let Some(eq_obj) = report
+                .pointer_mut(&format!("{base_ptr}/earthquake"))
+                .and_then(Value::as_object_mut)
+            {
+                eq_obj.remove("designMaps");
+                eq_obj.remove("recentLast10");
+                eq_obj.remove("recentRadiusKm");
+                eq_obj.remove("recentMinMag");
+                eq_obj.remove("recentChecked");
+                if let Some(hi) = eq_obj.get_mut("history").and_then(Value::as_object_mut) {
+                    hi.remove("recentLast10");
+                    hi.remove("recentRadiusKm");
+                }
+            }
+            if let Some(checks) = report
+                .pointer_mut(&format!("{base_ptr}/checks"))
+                .and_then(Value::as_object_mut)
+            {
+                checks.remove("asce");
+                checks.remove("recentQuakes");
+            }
+            if let Some(lyrs) = report
+                .pointer_mut(&format!("{base_ptr}/layers"))
+                .and_then(Value::as_object_mut)
+            {
+                lyrs.remove("recentQuakes");
+            }
+            if let Some(arr) = report
+                .pointer_mut(&format!("{base_ptr}/mapLayers"))
+                .and_then(Value::as_array_mut)
+            {
+                arr.retain(|lyr| {
+                    lyr.get("id").and_then(Value::as_str)
+                        != Some(crate::modules::earthquake::RECENT_EARTHQUAKES_LAYER_ID)
+                });
+            }
+        }
+        if let Some(obj) = report.as_object_mut() {
+            obj.insert("usgsAsce7SeismicDisabled".to_string(), Value::Bool(true));
+        }
+    } else if let Some(obj) = report.as_object_mut() {
+        obj.remove("usgsAsce7SeismicDisabled");
     }
 
     let strip_map_layers_at = |rep: &mut Value, ptrs: &[&str], drop_ids: &[&str]| {
@@ -643,6 +1206,9 @@ fn report_display_fingerprint(report: &Value) -> String {
         "/liquidityAndRateStress/baseNoteRatePct",
         "/titleLegalRadar",
         "/buyerLivingIntel",
+        "/modules/renterIntel/data",
+        "/renterIntel",
+        "/summary/renterSummary",
         "/sellerSuite",
         "/agentSuite",
     ] {
@@ -673,8 +1239,11 @@ pub const NOISE_WIDGET_JS: &str = include_str!("../../assets/noise_widget.js");
 /// Standalone rainfall climatology, design storms & USDA soil moisture enhancer (`#risk`, `assets/rainfall_moisture_widget.js`).
 pub const RAINFALL_MOISTURE_WIDGET_JS: &str =
     include_str!("../../assets/rainfall_moisture_widget.js");
+/// Standalone Origin of Water enhancer (`#risk`, `assets/water_origin_widget.js`).
+pub const WATER_ORIGIN_WIDGET_JS: &str = include_str!("../../assets/water_origin_widget.js");
 pub const REPORT_WORKSPACE_JS: &str = include_str!("../../assets/report_workspace.js");
 pub const WALKIN_MEDIA_JS: &str = include_str!("../../assets/walkin_media.js");
+pub const FLOORPLAN_WALKTHROUGH_JS: &str = include_str!("../../assets/floorplan_walkthrough.js");
 pub const PDF_STUDIO_JS: &str = include_str!("../../assets/pdf_studio.js");
 pub const BUYER_COPILOT_JS: &str = include_str!("../../assets/buyer_copilot.js");
 pub const REPORT_MOTION_JS: &str = include_str!("../../assets/report_motion.js");
@@ -684,6 +1253,8 @@ pub const FFLATE_MIN_JS: &str = include_str!("../../assets/vendor/fflate.min.js"
 pub const PDFJS_MIN_MJS: &str = include_str!("../../assets/vendor/pdf.min.mjs");
 pub const PDFJS_WORKER_MIN_MJS: &str = include_str!("../../assets/vendor/pdf.worker.min.mjs");
 pub const PDFJS_VIEWER_MIN_CSS: &str = include_str!("../../assets/vendor/pdf_viewer.min.css");
+pub const THREE_MODULE_JS: &str = include_str!("../../assets/vendor/three.module.js");
+pub const THREE_CORE_JS: &str = include_str!("../../assets/vendor/three.core.js");
 pub const I18N_EN_JSON: &str = include_str!("../../assets/locales/en.json");
 pub const I18N_ZH_JSON: &str = include_str!("../../assets/locales/zh-CN.json");
 pub const I18N_ES_JSON: &str = include_str!("../../assets/locales/es.json");
@@ -814,8 +1385,10 @@ impl CompiledReportTemplate {
         solar_widget_js: &str,
         noise_widget_js: &str,
         rainfall_moisture_widget_js: &str,
+        water_origin_widget_js: &str,
         report_workspace_js: &str,
         walkin_media_js: &str,
+        floorplan_walkthrough_js: &str,
         pdf_studio_js: &str,
         buyer_copilot_js: &str,
         report_motion_js: &str,
@@ -831,8 +1404,9 @@ impl CompiledReportTemplate {
         let safe_solar_widget = safe_inline_js(solar_widget_js);
         let safe_noise_widget = safe_inline_js(noise_widget_js);
         let safe_rainfall_moisture_widget = safe_inline_js(rainfall_moisture_widget_js);
+        let safe_water_origin_widget = safe_inline_js(water_origin_widget_js);
         let combined_workspace_js = format!(
-            "{report_workspace_js}\n;\n{walkin_media_js}\n;\n{pdf_studio_js}\n;\n{buyer_copilot_js}"
+            "{report_workspace_js}\n;\n{walkin_media_js}\n;\n{floorplan_walkthrough_js}\n;\n{pdf_studio_js}\n;\n{buyer_copilot_js}"
         );
         let safe_report_workspace = safe_inline_js(&combined_workspace_js);
         let safe_report_motion = safe_inline_js(report_motion_js);
@@ -858,7 +1432,7 @@ impl CompiledReportTemplate {
             Slot(ReportTemplatePart),
         }
 
-        let specs: [(&str, Action<'_>); 21] = [
+        let specs: [(&str, Action<'_>); 22] = [
             ("__REPORT_TITLE__", Action::Slot(ReportTemplatePart::Title)),
             ("__REPORT_DESC__", Action::Slot(ReportTemplatePart::Desc)),
             (
@@ -902,6 +1476,10 @@ impl CompiledReportTemplate {
             (
                 "__RAINFALL_MOISTURE_WIDGET_JS__",
                 Action::Static(safe_rainfall_moisture_widget.as_str()),
+            ),
+            (
+                "__WATER_ORIGIN_WIDGET_JS__",
+                Action::Static(safe_water_origin_widget.as_str()),
             ),
             (
                 "__REPORT_WORKSPACE_JS__",
@@ -1073,8 +1651,10 @@ static COMPILED_EMBEDDED_TEMPLATE: Lazy<CompiledReportTemplate> = Lazy::new(|| {
         SOLAR_WIDGET_JS,
         NOISE_WIDGET_JS,
         RAINFALL_MOISTURE_WIDGET_JS,
+        WATER_ORIGIN_WIDGET_JS,
         REPORT_WORKSPACE_JS,
         WALKIN_MEDIA_JS,
+        FLOORPLAN_WALKTHROUGH_JS,
         PDF_STUDIO_JS,
         BUYER_COPILOT_JS,
         REPORT_MOTION_JS,
@@ -1126,8 +1706,15 @@ fn load_live_compiled_template(dir: &Path) -> CompiledReportTemplate {
         "rainfall_moisture_widget.js",
         RAINFALL_MOISTURE_WIDGET_JS,
     );
+    let water_origin_widget =
+        read_asset_or_fallback(dir, "water_origin_widget.js", WATER_ORIGIN_WIDGET_JS);
     let workspace = read_asset_or_fallback(dir, "report_workspace.js", REPORT_WORKSPACE_JS);
     let walkin = read_asset_or_fallback(dir, "walkin_media.js", WALKIN_MEDIA_JS);
+    let floorplan = read_asset_or_fallback(
+        dir,
+        "floorplan_walkthrough.js",
+        FLOORPLAN_WALKTHROUGH_JS,
+    );
     let pdf_studio = read_asset_or_fallback(dir, "pdf_studio.js", PDF_STUDIO_JS);
     let copilot = read_asset_or_fallback(dir, "buyer_copilot.js", BUYER_COPILOT_JS);
     let motion = read_asset_or_fallback(dir, "report_motion.js", REPORT_MOTION_JS);
@@ -1145,8 +1732,10 @@ fn load_live_compiled_template(dir: &Path) -> CompiledReportTemplate {
         &solar_widget,
         &noise_widget,
         &rainfall_moisture_widget,
+        &water_origin_widget,
         &workspace,
         &walkin,
+        &floorplan,
         &pdf_studio,
         &copilot,
         &motion,
@@ -1157,7 +1746,7 @@ fn load_live_compiled_template(dir: &Path) -> CompiledReportTemplate {
     )
 }
 
-const LIVE_ASSET_REL_PATHS: [&str; 17] = [
+const LIVE_ASSET_REL_PATHS: [&str; 19] = [
     "template.html",
     "vendor/i18next.min.js",
     "shared/open_estate_core.js",
@@ -1166,8 +1755,10 @@ const LIVE_ASSET_REL_PATHS: [&str; 17] = [
     "solar_widget.js",
     "noise_widget.js",
     "rainfall_moisture_widget.js",
+    "water_origin_widget.js",
     "report_workspace.js",
     "walkin_media.js",
+    "floorplan_walkthrough.js",
     "pdf_studio.js",
     "buyer_copilot.js",
     "report_motion.js",
@@ -1177,7 +1768,7 @@ const LIVE_ASSET_REL_PATHS: [&str; 17] = [
     "locales/es.json",
 ];
 
-type LiveAssetMetadata = [Option<(u64, Option<SystemTime>)>; 17];
+type LiveAssetMetadata = [Option<(u64, Option<SystemTime>)>; 19];
 
 struct LiveTemplateCache {
     dir: PathBuf,
@@ -1494,6 +2085,8 @@ fn is_internal_id_or_url_key(k: &str) -> bool {
             | "zillowUrl"
             | "realtorUrl"
             | "homesUrl"
+            | "openHouseUrl"
+            | "virtualOpenHouseUrl"
     )
 }
 
@@ -1831,6 +2424,7 @@ pub fn localize_i18n_json_for_brand(
         out = out.replace("open-estate.local", &esc_domain);
     }
     if eff_name != "Open Estate" {
+        out = out.replace("Open Estate AI", &esc_name);
         out = out.replace("Open Estate", &esc_name);
     }
     out
@@ -1841,6 +2435,7 @@ pub fn localize_i18n_json_for_brand(
 pub fn localize_report_value_for_brand(val: &mut Value, brand_name: &str, brand_domain: &str) {
     let eff_name = effective_brand_name(brand_name);
     let eff_domain = effective_brand_domain(brand_domain);
+    let eff_ai_name = crate::shared::brand_ai_name(eff_name);
     if let Some(obj) = val.as_object_mut() {
         let mut brand_obj = obj
             .get("brand")
@@ -1849,6 +2444,7 @@ pub fn localize_report_value_for_brand(val: &mut Value, brand_name: &str, brand_
             .unwrap_or_default();
         brand_obj.insert("name".to_string(), Value::String(eff_name.to_string()));
         brand_obj.insert("domain".to_string(), Value::String(eff_domain.to_string()));
+        brand_obj.insert("aiName".to_string(), Value::String(eff_ai_name.clone()));
         obj.insert("brand".to_string(), Value::Object(brand_obj.clone()));
         if let Some(meta) = obj.get_mut("meta").and_then(Value::as_object_mut) {
             let mut mbrand = meta
@@ -1858,6 +2454,7 @@ pub fn localize_report_value_for_brand(val: &mut Value, brand_name: &str, brand_
                 .unwrap_or_default();
             mbrand.insert("name".to_string(), Value::String(eff_name.to_string()));
             mbrand.insert("domain".to_string(), Value::String(eff_domain.to_string()));
+            mbrand.insert("aiName".to_string(), Value::String(eff_ai_name));
             meta.insert("brand".to_string(), Value::Object(mbrand));
         }
     }
@@ -1906,6 +2503,386 @@ pub fn localize_report_value_for_brand(val: &mut Value, brand_name: &str, brand_
         }
     }
     walk(val, None, eff_name, eff_domain);
+}
+
+/// Computes a deterministic 12-hex-char SHA-256 content hash for immutable static asset filenames.
+pub fn hash_static_asset_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(&digest[..6])
+}
+
+/// Content-hashed static asset bundle extracted from `assets/template.html` and the 18 report
+/// JS/i18n bundles so Cloudflare Workers Static Assets (or `/static/:file`) can serve the ~3.5 MiB
+/// static shell with `Cache-Control: public, max-age=31536000, immutable`.
+#[derive(Debug, Clone)]
+pub struct ExternalizedAssetEntry {
+    pub logical_name: &'static str,
+    pub filename: String,
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalizedReportAssets {
+    pub shell_css_filename: String,
+    pub i18next_js_filename: String,
+    pub i18n_res_js_filename: String,
+    pub report_app_js_filename: String,
+    pub report_widgets_js_filename: String,
+    pub entries: Vec<ExternalizedAssetEntry>,
+    shell_template_html: String,
+}
+
+fn sanitize_static_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if (trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with('/'))
+        && !trimmed.chars().any(|c| matches!(c, '"' | '\'' | '<' | '>' | ' ' | '\r' | '\n'))
+    {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn build_externalized_report_assets() -> ExternalizedReportAssets {
+    let tpl = REPORT_TEMPLATE_HTML;
+
+    // 1. Extract the top-level static `<style>...</style>` block (~120 KB)
+    let (shell_css, tpl_no_style) = if let (Some(s_start), Some(s_end)) =
+        (tpl.find("<style>"), tpl.find("</style>"))
+    {
+        if s_end > s_start + "<style>".len() {
+            let css = tpl[s_start + "<style>".len()..s_end].to_string();
+            let mut replaced = String::with_capacity(tpl.len().saturating_sub(css.len()) + 128);
+            replaced.push_str(&tpl[..s_start]);
+            replaced.push_str("<link rel=\"stylesheet\" href=\"__STATIC_SHELL_CSS_URL__\">");
+            replaced.push_str(&tpl[s_end + "</style>".len()..]);
+            (css, replaced)
+        } else {
+            (String::new(), tpl.to_string())
+        }
+    } else {
+        (String::new(), tpl.to_string())
+    };
+
+    // 2. Extract the ~1.25 MB inline report app `<script>...</script>` block after echarts.min.js
+    let echarts_marker = "<script src=\"https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js\"></script>";
+    let widgets_start_marker = "<script>__OPEN_ESTATE_CORE_JS__</script>";
+    let (report_app_js, tpl_thin) = if let (Some(ec_pos), Some(ws_pos)) = (
+        tpl_no_style.find(echarts_marker),
+        tpl_no_style.find(widgets_start_marker),
+    ) {
+        let search_from = ec_pos + echarts_marker.len();
+        let between = &tpl_no_style[search_from..ws_pos];
+        if let (Some(sc_rel), Some(sc_end_rel)) = (between.find("<script>"), between.rfind("</script>"))
+        {
+            let js_raw = &between[sc_rel + "<script>".len()..sc_end_rel];
+            // Replace compile-time brand placeholders with runtime window globals set in the thin shell
+            let js_external = js_raw
+                .replace("__REPORT_BRAND_NAME_JSON__", "window.__OE_TPL_BRAND__")
+                .replace("__REPORT_BRAND_DOMAIN_JSON__", "window.__OE_TPL_DOMAIN__");
+            let abs_start = search_from + sc_rel;
+            let abs_end = search_from + sc_end_rel + "</script>".len();
+            let mut replaced = String::with_capacity(tpl_no_style.len().saturating_sub(js_raw.len()) + 256);
+            replaced.push_str(&tpl_no_style[..abs_start]);
+            replaced.push_str("<script src=\"__STATIC_REPORT_APP_JS_URL__\"></script>");
+            replaced.push_str(&tpl_no_style[abs_end..]);
+            (js_external, replaced)
+        } else {
+            (String::new(), tpl_no_style)
+        }
+    } else {
+        (String::new(), tpl_no_style)
+    };
+
+    // 3. Replace inline i18next, i18n JSON resources, and 11 widget `<script>` tags with external URLs
+    let mut shell_html = tpl_thin;
+    shell_html = shell_html.replace(
+        "<script>__I18NEXT_JS__</script>",
+        "<script src=\"__STATIC_I18NEXT_JS_URL__\"></script>",
+    );
+    if let (Some(i18n_s), Some(i18n_e)) = (
+        shell_html.find("<script>\nwindow.__OPEN_ESTATE_I18N_RES__"),
+        shell_html.find("<script id=\"report-data\""),
+    ) {
+        if i18n_e > i18n_s {
+            let mut next = String::with_capacity(shell_html.len() + 160);
+            next.push_str(&shell_html[..i18n_s]);
+            next.push_str("<script>window.__OE_TPL_BRAND__=__REPORT_BRAND_NAME_JSON__;window.__OE_TPL_DOMAIN__=__REPORT_BRAND_DOMAIN_JSON__;</script>\n<script src=\"__STATIC_I18N_RES_JS_URL__\"></script>\n");
+            next.push_str(&shell_html[i18n_e..]);
+            shell_html = next;
+        }
+    }
+    let inline_widgets_block = "<script>__OPEN_ESTATE_CORE_JS__</script>\n<script>__HOUSE3D_JS__</script>\n<script>__REPORT_WORKSPACE_JS__</script>\n<script>__REPORT_MOTION_JS__</script>\n<script>__REPORT_DASHBOARD_JS__</script>\n<script>__WEATHER_WIDGET_JS__</script>\n<script>__SOLAR_WIDGET_JS__</script>\n<script>__NOISE_WIDGET_JS__</script>\n<script>__RAINFALL_MOISTURE_WIDGET_JS__</script>\n<script>__WATER_ORIGIN_WIDGET_JS__</script>";
+    if shell_html.contains(inline_widgets_block) {
+        shell_html = shell_html.replace(
+            inline_widgets_block,
+            "<script src=\"__STATIC_REPORT_WIDGETS_JS_URL__\"></script>__STATIC_EXTRA_SCRIPT_TAG__",
+        );
+    } else {
+        // Fallback line-by-line removal if line endings differ
+        for needle in [
+            "<script>__OPEN_ESTATE_CORE_JS__</script>",
+            "<script>__HOUSE3D_JS__</script>",
+            "<script>__REPORT_WORKSPACE_JS__</script>",
+            "<script>__REPORT_MOTION_JS__</script>",
+            "<script>__REPORT_DASHBOARD_JS__</script>",
+            "<script>__WEATHER_WIDGET_JS__</script>",
+            "<script>__SOLAR_WIDGET_JS__</script>",
+            "<script>__NOISE_WIDGET_JS__</script>",
+            "<script>__RAINFALL_MOISTURE_WIDGET_JS__</script>",
+            "<script>__WATER_ORIGIN_WIDGET_JS__</script>",
+        ] {
+            shell_html = shell_html.replace(needle, "");
+        }
+        shell_html = shell_html.replace(
+            "</body>",
+            "<script src=\"__STATIC_REPORT_WIDGETS_JS_URL__\"></script>__STATIC_EXTRA_SCRIPT_TAG__\n</body>",
+        );
+    }
+
+    // 4. Assemble content-hashed asset bytes (with runtime white-label brand localization for i18n-res)
+    let i18n_res_js = format!(
+        "(function(){{\nvar res={{\n  en:{{translation:{}}},\n  'zh-CN':{{translation:{}}},\n  es:{{translation:{}}}\n}};\nvar bn=window.__OE_TPL_BRAND__;\nvar bd=window.__OE_TPL_DOMAIN__;\nif((bn&&bn!=='Open Estate')||(bd&&bd!=='open-estate.local')){{\n  try{{\n    var s=JSON.stringify(res);\n    if(bn&&bn!=='Open Estate')s=s.split('Open Estate').join(bn);\n    if(bd&&bd!=='open-estate.local')s=s.split('open-estate.local').join(bd);\n    res=JSON.parse(s);\n  }}catch(_e){{}}\n}}\nwindow.__OPEN_ESTATE_I18N_RES__=res;\n}})();\n",
+        localize_i18n_json_for_brand(I18N_EN_JSON, "Open Estate", "open-estate.local"),
+        localize_i18n_json_for_brand(I18N_ZH_JSON, "Open Estate", "open-estate.local"),
+        localize_i18n_json_for_brand(I18N_ES_JSON, "Open Estate", "open-estate.local"),
+    );
+
+    let report_widgets_js = [
+        OPEN_ESTATE_CORE_JS,
+        HOUSE3D_JS,
+        REPORT_WORKSPACE_JS,
+        WALKIN_MEDIA_JS,
+        FLOORPLAN_WALKTHROUGH_JS,
+        PDF_STUDIO_JS,
+        BUYER_COPILOT_JS,
+        REPORT_MOTION_JS,
+        REPORT_DASHBOARD_JS,
+        WEATHER_WIDGET_JS,
+        SOLAR_WIDGET_JS,
+        NOISE_WIDGET_JS,
+        RAINFALL_MOISTURE_WIDGET_JS,
+        WATER_ORIGIN_WIDGET_JS,
+    ]
+    .join("\n;\n");
+
+    let shell_css_bytes = shell_css.into_bytes();
+    let i18next_bytes = I18NEXT_JS.as_bytes().to_vec();
+    let i18n_res_bytes = i18n_res_js.into_bytes();
+    let report_app_bytes = report_app_js.into_bytes();
+    let report_widgets_bytes = report_widgets_js.into_bytes();
+
+    let shell_css_filename = format!("report-shell.{}.css", hash_static_asset_bytes(&shell_css_bytes));
+    let i18next_js_filename = format!("i18next.{}.js", hash_static_asset_bytes(&i18next_bytes));
+    let i18n_res_js_filename = format!("i18n-res.{}.js", hash_static_asset_bytes(&i18n_res_bytes));
+    let report_app_js_filename = format!("report-app.{}.js", hash_static_asset_bytes(&report_app_bytes));
+    let report_widgets_js_filename = format!(
+        "report-widgets.{}.js",
+        hash_static_asset_bytes(&report_widgets_bytes)
+    );
+
+    let entries = vec![
+        ExternalizedAssetEntry {
+            logical_name: "report-shell.css",
+            filename: shell_css_filename.clone(),
+            content_type: "text/css; charset=utf-8",
+            bytes: shell_css_bytes,
+        },
+        ExternalizedAssetEntry {
+            logical_name: "i18next.js",
+            filename: i18next_js_filename.clone(),
+            content_type: "application/javascript; charset=utf-8",
+            bytes: i18next_bytes,
+        },
+        ExternalizedAssetEntry {
+            logical_name: "i18n-res.js",
+            filename: i18n_res_js_filename.clone(),
+            content_type: "application/javascript; charset=utf-8",
+            bytes: i18n_res_bytes,
+        },
+        ExternalizedAssetEntry {
+            logical_name: "report-app.js",
+            filename: report_app_js_filename.clone(),
+            content_type: "application/javascript; charset=utf-8",
+            bytes: report_app_bytes,
+        },
+        ExternalizedAssetEntry {
+            logical_name: "report-widgets.js",
+            filename: report_widgets_js_filename.clone(),
+            content_type: "application/javascript; charset=utf-8",
+            bytes: report_widgets_bytes,
+        },
+    ];
+
+    ExternalizedReportAssets {
+        shell_css_filename,
+        i18next_js_filename,
+        i18n_res_js_filename,
+        report_app_js_filename,
+        report_widgets_js_filename,
+        entries,
+        shell_template_html: shell_html,
+    }
+}
+
+static EXTERNALIZED_REPORT_ASSETS: Lazy<ExternalizedReportAssets> =
+    Lazy::new(build_externalized_report_assets);
+
+/// Returns the precomputed content-hashed static asset bundle for report pages.
+pub fn externalized_report_assets() -> &'static ExternalizedReportAssets {
+    &EXTERNALIZED_REPORT_ASSETS
+}
+
+/// Resolves an embedded content-hashed static asset by filename (e.g. `report-app.<hash>.js`)
+/// for local fallback serving at `GET /static/:filename` (`Cache-Control: public, max-age=31536000, immutable`).
+pub fn resolve_embedded_static_asset(filename: &str) -> Option<(&'static str, &'static [u8])> {
+    let clean = filename.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
+        return None;
+    }
+    EXTERNALIZED_REPORT_ASSETS
+        .entries
+        .iter()
+        .find(|e| e.filename == clean)
+        .map(|e| (e.content_type, e.bytes.as_slice()))
+}
+
+/// Exports all content-hashed report static assets (plus optional extra assets such as Cloud
+/// `commercial-ui.<hash>.js`) and a `manifest.json` to `out_dir` for Cloudflare Workers Static Assets.
+pub fn export_externalized_static_assets(
+    out_dir: &Path,
+    extra_assets: &[(&str, &str, &[u8])],
+) -> anyhow::Result<serde_json::Value> {
+    std::fs::create_dir_all(out_dir)?;
+    let mut manifest = serde_json::Map::new();
+    let mut total_bytes = 0usize;
+    for entry in &EXTERNALIZED_REPORT_ASSETS.entries {
+        let dest = out_dir.join(&entry.filename);
+        std::fs::write(&dest, &entry.bytes)?;
+        total_bytes += entry.bytes.len();
+        manifest.insert(
+            entry.logical_name.to_string(),
+            serde_json::json!({
+                "filename": entry.filename,
+                "url": format!("/static/{}", entry.filename),
+                "contentType": entry.content_type,
+                "bytes": entry.bytes.len(),
+            }),
+        );
+    }
+    for &(stem, content_type, bytes) in extra_assets {
+        let ext = if content_type.contains("css") { "css" } else { "js" };
+        let hash = hash_static_asset_bytes(bytes);
+        let filename = format!("{stem}.{hash}.{ext}");
+        let dest = out_dir.join(&filename);
+        std::fs::write(&dest, bytes)?;
+        total_bytes += bytes.len();
+        manifest.insert(
+            format!("{stem}.{ext}"),
+            serde_json::json!({
+                "filename": filename,
+                "url": format!("/static/{filename}"),
+                "contentType": content_type,
+                "bytes": bytes.len(),
+            }),
+        );
+    }
+    let summary = serde_json::json!({
+        "ok": true,
+        "fileCount": manifest.len(),
+        "totalBytes": total_bytes,
+        "assets": manifest,
+    });
+    std::fs::write(
+        out_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&summary)?,
+    )?;
+    Ok(summary)
+}
+
+/// Renders the thin HTML report shell referencing content-hashed static assets served from
+/// Cloudflare Workers Static Assets (or `/static/*` fallback), cutting static HTML payload by >99%.
+pub fn render_report_html_externalized(
+    report: &Value,
+    brand_name: &str,
+    brand_domain: &str,
+    static_base_url: &str,
+    extra_script_url: Option<&str>,
+) -> String {
+    let eff_name = effective_brand_name(brand_name);
+    let eff_domain = effective_brand_domain(brand_domain);
+    let display_addr = report
+        .pointer("/meta/displayAddress")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Property");
+
+    let title = format!("{display_addr} — {eff_name} Property Intelligence Report");
+    let desc = format!(
+        "Value, upside/downside, hazards, pollution, neighborhood, buyer diligence and feng shui for {display_addr}"
+    );
+
+    let mut sanitized =
+        if report.get("propertyFeatures").is_none() || report.get("propertyTags").is_none() {
+            let mut with_features = report.clone();
+            crate::modules::property_features::attach_property_features_and_tags(&mut with_features);
+            sanitize_report_for_html(&with_features)
+        } else {
+            sanitize_report_for_html(report)
+        };
+    localize_report_value_for_brand(&mut sanitized, eff_name, eff_domain);
+
+    let wordmark_html = crate::shared::format_brand_wordmark_html(eff_name);
+    let raw_json = serde_json::to_string(&sanitized).unwrap_or_else(|_| "{}".to_string());
+    let safe_json = safe_inline_json(&raw_json);
+    let esc_title = encode_double_quoted_attribute(&title);
+    let esc_desc = encode_double_quoted_attribute(&desc);
+    let esc_brand_name = encode_double_quoted_attribute(eff_name);
+    let esc_brand_domain = encode_double_quoted_attribute(eff_domain);
+    let brand_name_js = safe_inline_json(
+        &serde_json::to_string(eff_name).unwrap_or_else(|_| "\"Open Estate\"".into()),
+    );
+    let brand_domain_js = safe_inline_json(
+        &serde_json::to_string(eff_domain).unwrap_or_else(|_| "\"open-estate.local\"".into()),
+    );
+
+    let base = sanitize_static_base_url(static_base_url);
+    let ext = externalized_report_assets();
+    let css_url = format!("{base}/static/{}", ext.shell_css_filename);
+    let i18next_url = format!("{base}/static/{}", ext.i18next_js_filename);
+    let i18n_res_url = format!("{base}/static/{}", ext.i18n_res_js_filename);
+    let app_url = format!("{base}/static/{}", ext.report_app_js_filename);
+    let widgets_url = format!("{base}/static/{}", ext.report_widgets_js_filename);
+    let extra_tag = match extra_script_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url)
+            if !url
+                .chars()
+                .any(|c| matches!(c, '"' | '\'' | '<' | '>' | ' ' | '\r' | '\n')) =>
+        {
+            format!("\n<script src=\"{url}\"></script>")
+        }
+        _ => String::new(),
+    };
+
+    ext.shell_template_html
+        .replace("__REPORT_TITLE__", esc_title.as_ref())
+        .replace("__REPORT_DESC__", esc_desc.as_ref())
+        .replace("__REPORT_BRAND_WORDMARK__", wordmark_html.as_str())
+        .replace("__REPORT_BRAND_NAME__", esc_brand_name.as_ref())
+        .replace("__REPORT_BRAND_DOMAIN__", esc_brand_domain.as_ref())
+        .replace("__REPORT_BRAND_NAME_JSON__", brand_name_js.as_str())
+        .replace("__REPORT_BRAND_DOMAIN_JSON__", brand_domain_js.as_str())
+        .replace("__STATIC_SHELL_CSS_URL__", &css_url)
+        .replace("__STATIC_I18NEXT_JS_URL__", &i18next_url)
+        .replace("__STATIC_I18N_RES_JS_URL__", &i18n_res_url)
+        .replace("__STATIC_REPORT_APP_JS_URL__", &app_url)
+        .replace("__STATIC_REPORT_WIDGETS_JS_URL__", &widgets_url)
+        .replace("__STATIC_EXTRA_SCRIPT_TAG__", &extra_tag)
+        .replace("__REPORT_JSON__", safe_json.as_str())
 }
 
 /// Injects `report` JSON and vendored `i18next` bundles into `assets/template.html` safely.
@@ -2269,5 +3246,172 @@ mod tests {
         assert!(filtered.pointer("/buyerDiligence/closingContingencyCalendar").is_none());
         assert!(filtered.pointer("/valuation/liquidityAndRateStress").is_none());
         assert!(filtered.pointer("/modules/valuation/data/liquidityAndRateStress").is_none());
+    }
+
+    #[test]
+    fn report_template_layout_satisfies_reorg_and_summary_removal_invariants() {
+        // 1. Auto-generated summary blurb (#verdictFindingLine) is deleted from template & workspace JS
+        assert!(
+            !REPORT_TEMPLATE_HTML.contains("id=\"verdictFindingLine\""),
+            "template.html must not contain #verdictFindingLine"
+        );
+        assert!(
+            !REPORT_WORKSPACE_JS.contains("verdictFindingLine"),
+            "report_workspace.js must not build #verdictFindingLine"
+        );
+        assert!(
+            !REPORT_WORKSPACE_JS.contains("Estimated near "),
+            "report_workspace.js must not contain the deleted summary blurb text"
+        );
+
+        // 2. Solar section sits inside #qDrawerLiving ("What is it like to live here?"), NOT #qDrawerPotential
+        let living_start = REPORT_TEMPLATE_HTML
+            .find("id=\"qDrawerLiving\"")
+            .expect("qDrawerLiving");
+        let pot_start = REPORT_TEMPLATE_HTML
+            .find("id=\"qDrawerPotential\"")
+            .expect("qDrawerPotential");
+        let pot_end = REPORT_TEMPLATE_HTML[pot_start..]
+            .find("</article>")
+            .map(|o| pot_start + o)
+            .expect("qDrawerPotential closing article");
+        let living_slice = &REPORT_TEMPLATE_HTML[living_start..pot_start];
+        let pot_slice = &REPORT_TEMPLATE_HTML[pot_start..pot_end];
+        assert!(
+            living_slice.contains("<section id=\"solar\" class=\"sec\"></section>"),
+            "#solar must be inside #qDrawerLiving"
+        );
+        assert!(
+            !pot_slice.contains("<section id=\"solar\""),
+            "#solar must be removed from #qDrawerPotential"
+        );
+
+        // 3. Dedicated lazy section guard + ready status never renders fallback stub
+        assert!(REPORT_TEMPLATE_HTML.contains("'solar',"));
+        assert!(!REPORT_TEMPLATE_HTML.contains("This section is ready."));
+        assert!(REPORT_TEMPLATE_HTML.contains("status === 'ready' || status === 'succeeded'"));
+
+        // 4. Natural Hazards checklist and Origin of Water hook live in #risk (Climate & seismic)
+        assert!(REPORT_TEMPLATE_HTML.contains("id=\"climateNaturalHazardChecks\""));
+        assert!(REPORT_TEMPLATE_HTML.contains("window.OpenEstateWaterOrigin?.mount?.()"));
+        assert!(REPORT_TEMPLATE_HTML.contains("__WATER_ORIGIN_WIDGET_JS__"));
+    }
+
+    #[test]
+    fn report_summary_removes_flags_and_public_record_checks_completely() {
+        assert!(
+            !REPORT_TEMPLATE_HTML.contains("id=\"verdictFlagsChecks\""),
+            "template.html must not render #verdictFlagsChecks in summary"
+        );
+        assert!(
+            !REPORT_WORKSPACE_JS.contains("verdictFlagsChecks"),
+            "report_workspace.js must not populate #verdictFlagsChecks"
+        );
+        assert!(
+            !REPORT_WORKSPACE_JS.contains("Flags & Public-Record Checks"),
+            "report_workspace.js must not render 'Flags & Public-Record Checks' title"
+        );
+        assert!(
+            REPORT_TEMPLATE_HTML.contains("id=\"climateNaturalHazardChecks\""),
+            "Natural Hazards Screening inside #risk must remain intact"
+        );
+    }
+
+    #[test]
+    fn report_debug_mode_gates_unverified_warnings_and_api_errors_behind_query_flag() {
+        assert!(
+            OPEN_ESTATE_CORE_JS.contains("isDebugModeEnabled"),
+            "open_estate_core.js must export isDebugModeEnabled()"
+        );
+        assert!(
+            REPORT_TEMPLATE_HTML.contains("dataset.debug="),
+            "template.html early bootstrap must set html[data-debug] from ?debug=true"
+        );
+        assert!(
+            REPORT_WORKSPACE_JS.contains("function isDebugModeOn()"),
+            "report_workspace.js must expose isDebugModeOn() helper"
+        );
+        assert!(
+            REPORT_TEMPLATE_HTML.contains("isDebugModeEnabled() && warn.length"),
+            "Warnings & data gaps section must only render when ?debug=true is enabled"
+        );
+        assert!(
+            WATER_ORIGIN_WIDGET_JS.contains("isDebugModeEnabled"),
+            "water_origin_widget.js must gate completely unverified mount behind ?debug=true"
+        );
+        assert!(
+            SOLAR_WIDGET_JS.contains("isDebugModeEnabled"),
+            "solar_widget.js must gate unavailable state behind ?debug=true"
+        );
+        assert!(
+            HOUSE3D_JS.contains("isDebugModeEnabled"),
+            "house3d.js must gate #h3dWarn behind ?debug=true"
+        );
+    }
+
+    #[test]
+    fn externalized_static_assets_shrink_html_shell_and_match_cloudflare_manifest() {
+        let rep = json!({
+            "meta": { "slug": "100-synthmain-st-san-jose-ca-95118", "displayAddress": "100 Synthmain St, San Jose, CA 95118" },
+            "geo": { "state": "CA", "city": "San Jose", "zip": "95118" },
+            "facts": { "listPrice": 1_500_000 }
+        });
+        let inline_html = render_report_html_with_brand(&rep, "HomeScope", "homescope.example");
+        let external_html = render_report_html_externalized(
+            &rep,
+            "HomeScope",
+            "homescope.example",
+            "",
+            Some("/static/commercial-ui.deadbeef1234.js"),
+        );
+
+        // Externalized HTML must cut the ~3.5 MiB static shell by >95%
+        assert!(
+            inline_html.len() > 2_500_000,
+            "expected large inline HTML baseline, got {} B",
+            inline_html.len()
+        );
+        assert!(
+            external_html.len() < 120_000,
+            "externalized HTML shell should be tiny, got {} B",
+            external_html.len()
+        );
+        let ext = externalized_report_assets();
+        assert!(external_html.contains(&format!("/static/{}", ext.shell_css_filename)));
+        assert!(external_html.contains(&format!("/static/{}", ext.i18next_js_filename)));
+        assert!(external_html.contains(&format!("/static/{}", ext.i18n_res_js_filename)));
+        assert!(external_html.contains(&format!("/static/{}", ext.report_app_js_filename)));
+        assert!(external_html.contains(&format!("/static/{}", ext.report_widgets_js_filename)));
+        assert!(external_html.contains("/static/commercial-ui.deadbeef1234.js"));
+        assert!(external_html.contains("window.__OE_TPL_BRAND__=\"HomeScope\""));
+        assert!(external_html.contains("id=\"report-data\""));
+
+        // All 5 content-hashed bundles must resolve cleanly and reject path traversal
+        for entry in &ext.entries {
+            let (ct, bytes) = resolve_embedded_static_asset(&entry.filename)
+                .expect("embedded static asset must resolve");
+            assert_eq!(ct, entry.content_type);
+            assert_eq!(bytes.len(), entry.bytes.len());
+            assert!(bytes.len() > 1024);
+        }
+        assert!(resolve_embedded_static_asset("../etc/passwd").is_none());
+        assert!(resolve_embedded_static_asset("static/foo.js").is_none());
+
+        // If `cloudflare/dist-assets/static/manifest.json` exists, verify 100% hash parity with Node builder
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cloudflare/dist-assets/static/manifest.json");
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            let manifest: Value = serde_json::from_str(&raw).expect("valid CF manifest.json");
+            for entry in &ext.entries {
+                let cf_file = manifest["staticAssets"][entry.logical_name]["filename"]
+                    .as_str()
+                    .unwrap_or("");
+                assert_eq!(
+                    cf_file, entry.filename,
+                    "Cloudflare static asset hash mismatch for {}",
+                    entry.logical_name
+                );
+            }
+        }
     }
 }

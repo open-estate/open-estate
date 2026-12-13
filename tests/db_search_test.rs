@@ -431,6 +431,76 @@ async fn test_1_sqlite_wal_bootstrap_and_cached_report_lifecycle() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].slug, cohort_slug);
 
+    // 1e. Live structured progress persistence (`update_build_queue_progress`) + terminal guard
+    let encoded_prog = open_estate::shared::encode_build_queue_progress_msg(
+        5,
+        18,
+        7,
+        "dddddrr...............",
+        "Amenities & FEMA flood, earthquake & wildfire…",
+    );
+    db.update_build_queue_progress(
+        &cohort_slug,
+        Some("job-synthcohort03-95118"),
+        Some("w-replica-a"),
+        &encoded_prog,
+    )
+    .await
+    .unwrap();
+    let updated_job = db
+        .get_build_queue_job_by_id("job-synthcohort03-95118")
+        .await
+        .unwrap()
+        .expect("updated job exists");
+    assert_eq!(
+        updated_job.step,
+        "Amenities & FEMA flood, earthquake & wildfire…"
+    );
+    assert_eq!(updated_job.worker_id.as_deref(), Some("w-replica-a"));
+    assert_eq!(updated_job.completed_stages, 5);
+    assert_eq!(updated_job.total_stages, 18);
+    assert_eq!(updated_job.seq, 7);
+    assert!(updated_job.progress_pct > 20 && updated_job.progress_pct < 96);
+    assert!(!updated_job.stages.is_empty());
+
+    // Mark job complete and confirm late progress flushes NEVER overwrite terminal status
+    db.upsert_build_queue_job(&BuildQueueJobInput {
+        slug: cohort_slug.clone(),
+        address: cohort_addr.to_string(),
+        job_id: Some("job-synthcohort03-95118".to_string()),
+        status: "complete".to_string(),
+        step: Some("complete".to_string()),
+        ai_requested: true,
+        increment_attempts: false,
+        last_error: None,
+    })
+    .await
+    .unwrap();
+    let late_stale_prog = open_estate::shared::encode_build_queue_progress_msg(
+        1,
+        18,
+        2,
+        "dr....................",
+        "Verifying street address & parcel location…",
+    );
+    db.update_build_queue_progress(
+        &cohort_slug,
+        Some("job-synthcohort03-95118"),
+        Some("w-replica-a"),
+        &late_stale_prog,
+    )
+    .await
+    .unwrap();
+    let final_job = db
+        .get_build_queue_job_by_id("job-synthcohort03-95118")
+        .await
+        .unwrap()
+        .expect("completed job exists");
+    assert_eq!(final_job.status, "complete");
+    assert!(final_job.done);
+    assert_eq!(final_job.progress_pct, 100);
+    assert_eq!(final_job.step, "Opening your property report…");
+
     cleanup_sqlite_files(&db_path);
 }
 

@@ -244,7 +244,31 @@ pub trait ServerExtensionHooks: Send + Sync + 'static {
         None
     }
 
+    /// Optional static asset descriptor `(stem, content_type, bytes)` for externalizing
+    /// `extra_client_script` to `/static/<stem>.<hash>.js` (e.g. Cloudflare Workers Static Assets).
+    fn extra_client_script_static_asset(&self) -> Option<(&'static str, &'static str, &'static [u8])> {
+        None
+    }
+
+    /// Optional externalized content-hashed URL for [`Self::extra_client_script`]
+    /// (e.g. `/static/commercial-ui.<hash>.js` served from Cloudflare Workers Static Assets).
+    fn extra_client_script_static_url(&self, _static_base_url: &str) -> Option<String> {
+        None
+    }
+
+    /// Resolves an extension-owned content-hashed static asset served at `GET /static/:filename`
+    /// as a local fallback when Cloudflare Workers Static Assets is not fronting the origin.
+    fn resolve_static_asset(&self, _filename: &str) -> Option<(&'static str, &'static [u8])> {
+        None
+    }
+
     fn extend_health_json(&self, _state: &AppState, _health: &mut serde_json::Value) {}
+
+    /// Returns true if the request carries host-specific auth headers or session cookies that must
+    /// bypass anonymous public edge caching.
+    fn has_viewer_auth_credentials(&self, _headers: &HeaderMap, _raw_query: &str) -> bool {
+        false
+    }
 
     fn resolve_authenticated_actor<'a>(
         &'a self,
@@ -338,6 +362,21 @@ pub trait ServerExtensionHooks: Send + Sync + 'static {
         _state: &'a AppState,
         _headers: &'a HeaderMap,
         _email: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<(), Response>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Optional paywall/entitlement gate invoked before running paid OCR/LLM/compute actions
+    /// (e.g. `inspect`, `title_review`, `hoa_review`, `packet_review`, `repair_addendum`,
+    /// `move_in_quote`, `cre_underwrite`, `cre_business_eval`, `cre_review`, `batch_scan`).
+    /// Default OSS implementation allows all actions (`Ok(())`).
+    fn authorize_paid_action<'a>(
+        &'a self,
+        _state: &'a AppState,
+        _headers: &'a HeaderMap,
+        _raw_query: &'a str,
+        _slug: Option<&'a str>,
+        _action: &'a str,
     ) -> BoxFuture<'a, std::result::Result<(), Response>> {
         Box::pin(async { Ok(()) })
     }

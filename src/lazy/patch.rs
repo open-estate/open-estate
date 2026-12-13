@@ -160,6 +160,114 @@ fn merge_hazard_summary(report: &mut Value, hz: &Map<String, Value>) {
             }
         }
     }
+    if let Some(recent_arr) = hz.get("recentEarthquakes").and_then(Value::as_array) {
+        if !recent_arr.is_empty() {
+            let radius_km = hz
+                .get("recentEarthquakesRadiusKm")
+                .and_then(Value::as_f64)
+                .map(|r| r.round() as u32)
+                .unwrap_or(100);
+            let parsed_events: Vec<crate::modules::earthquake::RecentEarthquake> = recent_arr
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    let id = item.get("id").and_then(Value::as_str)?.to_string();
+                    let mag = item.get("mag").and_then(Value::as_f64)?;
+                    let place = item
+                        .get("place")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Unknown location")
+                        .to_string();
+                    let time_ms = item.get("timeMs").and_then(Value::as_i64)?;
+                    let time_iso = item.get("timeIso").and_then(Value::as_str)?.to_string();
+                    let date = item.get("date").and_then(Value::as_str)?.to_string();
+                    let lat = item.get("lat").and_then(Value::as_f64)?;
+                    let lon = item.get("lon").and_then(Value::as_f64)?;
+                    let dist_km = item.get("distKm").and_then(Value::as_f64).unwrap_or(0.0);
+                    let dist_mi = item.get("distMi").and_then(Value::as_f64).unwrap_or(0.0);
+                    Some(crate::modules::earthquake::RecentEarthquake {
+                        rank: (idx + 1) as u32,
+                        id,
+                        mag,
+                        mag_type: item
+                            .get("magType")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        place,
+                        time_ms,
+                        time_iso,
+                        date,
+                        lat,
+                        lon,
+                        depth_km: item.get("depthKm").and_then(Value::as_f64),
+                        dist_km,
+                        dist_mi,
+                        direction: item
+                            .get("direction")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        url: item.get("url").and_then(Value::as_str).map(String::from),
+                        felt: item
+                            .get("felt")
+                            .and_then(Value::as_i64)
+                            .map(|v| v as i32),
+                        mmi: item.get("mmi").and_then(Value::as_f64),
+                        tsunami: item.get("tsunami").and_then(Value::as_bool),
+                    })
+                })
+                .collect();
+            if !parsed_events.is_empty() {
+                let recent_val = serde_json::to_value(&parsed_events).unwrap_or_else(|_| json!([]));
+                if !data.get("earthquake").map(|v| v.is_object()).unwrap_or(false) {
+                    data.insert("earthquake".to_string(), json!({}));
+                }
+                if let Some(eq) = data.get_mut("earthquake").and_then(Value::as_object_mut) {
+                    eq.insert("checked".to_string(), json!(true));
+                    eq.insert("recentLast10".to_string(), recent_val.clone());
+                    eq.insert("recentRadiusKm".to_string(), json!(radius_km));
+                    eq.insert(
+                        "recentMinMag".to_string(),
+                        json!(crate::modules::earthquake::RECENT_EARTHQUAKES_MIN_MAG),
+                    );
+                    eq.insert("recentChecked".to_string(), json!(true));
+                    if !eq.get("history").map(|v| v.is_object()).unwrap_or(false) {
+                        eq.insert("history".to_string(), json!({}));
+                    }
+                    if let Some(hi) = eq.get_mut("history").and_then(Value::as_object_mut) {
+                        hi.insert("recentLast10".to_string(), recent_val);
+                        hi.insert("recentRadiusKm".to_string(), json!(radius_km));
+                    }
+                }
+                if !data.get("checks").map(|v| v.is_object()).unwrap_or(false) {
+                    data.insert("checks".to_string(), json!({}));
+                }
+                if let Some(ch) = data.get_mut("checks").and_then(Value::as_object_mut) {
+                    ch.insert("recentQuakes".to_string(), json!(true));
+                }
+                if let Some(lyr) = crate::modules::earthquake::build_recent_earthquakes_map_layer(
+                    &parsed_events,
+                    radius_km,
+                ) {
+                    if !data.get("layers").map(|v| v.is_object()).unwrap_or(false) {
+                        data.insert("layers".to_string(), json!({}));
+                    }
+                    if let Some(lyrs) = data.get_mut("layers").and_then(Value::as_object_mut) {
+                        lyrs.insert("recentQuakes".to_string(), lyr.clone());
+                    }
+                    if !data.get("mapLayers").map(|v| v.is_array()).unwrap_or(false) {
+                        data.insert("mapLayers".to_string(), json!([]));
+                    }
+                    if let Some(arr) = data.get_mut("mapLayers").and_then(Value::as_array_mut) {
+                        arr.retain(|l| {
+                            l.get("id").and_then(Value::as_str)
+                                != Some(crate::modules::earthquake::RECENT_EARTHQUAKES_LAYER_ID)
+                        });
+                        arr.push(lyr);
+                    }
+                }
+            }
+        }
+    }
     if let Some(wf) = hz.get("wildfireZone").and_then(Value::as_str) {
         if !data.get("wildfire").map(|v| v.is_object()).unwrap_or(false) {
             data.insert("wildfire".to_string(), json!({}));
@@ -270,6 +378,71 @@ fn is_reserved_top_level_key(key: &str) -> bool {
     )
 }
 
+fn solar_provenance_rank(val: &Value) -> u8 {
+    if val.get("lidarMeasured").and_then(Value::as_bool) == Some(true) {
+        return 3;
+    }
+    match val
+        .get("provenance")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "lidar_3dep_measured" => 3,
+        "estimated_footprint" => 2,
+        "irradiance_only_no_footprint" => 1,
+        _ => 0,
+    }
+}
+
+fn extract_solar_payload(payload: &Value) -> Option<Value> {
+    if let Some(sec) = payload.get("sectionData").filter(|v| v.is_object()) {
+        if sec.get("provenance").is_some()
+            || sec.get("recommendedSystemKw").is_some()
+            || sec.get("annualKwh").is_some()
+            || sec.get("climateSummary").is_some()
+        {
+            return Some(sec.clone());
+        }
+    }
+    if let Some(arr) = payload.get("envelopes").and_then(Value::as_array) {
+        for env_entry in arr {
+            let raw = env_entry
+                .pointer("/envelope/payload/rawJson")
+                .or_else(|| env_entry.pointer("/envelope/payload/RawJson"))
+                .or_else(|| env_entry.pointer("/envelope/payload/raw_json"))
+                .or_else(|| env_entry.pointer("/payload/rawJson"))
+                .or_else(|| env_entry.pointer("/payload/RawJson"));
+            if let Some(r) = raw {
+                let parsed = match r {
+                    Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                    Value::Object(_) => Some(r.clone()),
+                    _ => None,
+                };
+                if let Some(obj) = parsed.filter(|v| v.is_object()) {
+                    if obj.get("provenance").is_some()
+                        || obj.get("recommendedSystemKw").is_some()
+                        || obj.get("annualKwh").is_some()
+                        || obj.get("climateSummary").is_some()
+                    {
+                        return Some(obj);
+                    }
+                }
+            }
+        }
+    }
+    if payload.is_object()
+        && (payload.get("provenance").is_some()
+            || payload.get("recommendedSystemKw").is_some()
+            || payload.get("annualKwh").is_some())
+    {
+        return Some(payload.clone());
+    }
+    None
+}
+
 /// Applies a single ready `PropertyLazyArtifactRow` payload into `report` at its canonical
 /// section/module path without duplicating paywalled data into `report.lazySections`.
 pub fn apply_artifact_payload_to_report(report: &mut Value, artifact: &PropertyLazyArtifactRow) {
@@ -279,6 +452,34 @@ pub fn apply_artifact_payload_to_report(report: &mut Value, artifact: &PropertyL
     let Ok(payload) = serde_json::from_str::<Value>(&artifact.payload_json) else {
         return;
     };
+
+    if artifact.extension_id == "solar_potential" || artifact.section_id.trim() == "solar" {
+        if let Some(solar_val) = extract_solar_payload(&payload) {
+            let existing = report
+                .get("solarPotential")
+                .or_else(|| report.pointer("/modules/solar/data"));
+            let existing_rank = existing.map(solar_provenance_rank).unwrap_or(0);
+            let incoming_rank = solar_provenance_rank(&solar_val);
+            if existing.is_none() || incoming_rank >= existing_rank {
+                if let Some(rep_obj) = report.as_object_mut() {
+                    rep_obj.insert("solarPotential".to_string(), solar_val.clone());
+                }
+                let solar_mod = ensure_object_at(report, &["modules", "solar"]);
+                solar_mod.insert("data".to_string(), solar_val.clone());
+                solar_mod.entry("warnings".to_string()).or_insert_with(|| json!([]));
+            }
+            if let Some(srcs) = solar_val.get("sources").and_then(Value::as_array) {
+                append_unique_sources(report, srcs);
+            }
+        }
+        if let Some(attrs) = payload.get("attributions").and_then(Value::as_array) {
+            append_unique_sources(report, attrs);
+        }
+        if let Some(srcs) = payload.get("sources").and_then(Value::as_array) {
+            append_unique_sources(report, srcs);
+        }
+        return;
+    }
 
     let mut applied_explicit = false;
     if let Some(sec_data) = payload.get("sectionData") {
@@ -510,4 +711,94 @@ pub async fn merge_ready_artifacts_into_report(db: &DbStore, report: &mut Value)
     Ok(apply_artifacts_and_jobs_to_report(
         report, &artifacts, &jobs,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_solar_artifact(payload: Value) -> PropertyLazyArtifactRow {
+        PropertyLazyArtifactRow {
+            id: "art-solar-1".to_string(),
+            slug: "test-slug".to_string(),
+            extension_id: "solar_potential".to_string(),
+            section_id: "solar".to_string(),
+            status: "ready".to_string(),
+            payload_json: serde_json::to_string(&payload).unwrap(),
+            required_tier: None,
+            source_fingerprint: "fp".to_string(),
+            fetched_at: "2026-11-19T00:00:00Z".to_string(),
+            expires_at: None,
+            created_at: "2026-11-19T00:00:00Z".to_string(),
+            updated_at: "2026-11-19T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn solar_lazy_artifact_unwraps_raw_json_and_never_downgrades_provenance() {
+        let mut report = json!({
+            "meta": { "slug": "test-slug" },
+            "modules": {}
+        });
+        let raw_fp = json!({
+            "provenance": "estimated_footprint",
+            "lidarMeasured": false,
+            "recommendedSystemKw": 6.4,
+            "annualKwh": 9800,
+            "sources": [{ "name": "NASA POWER", "url": "https://power.larc.nasa.gov/" }]
+        });
+        let art_fp = mk_solar_artifact(json!({
+            "extensionId": "solar_potential",
+            "sectionId": "solar",
+            "reportPatch": {},
+            "envelopes": [{
+                "extensionId": "solar_potential",
+                "envelope": {
+                    "payload": { "rawJson": serde_json::to_string(&raw_fp).unwrap() }
+                }
+            }]
+        }));
+        apply_artifact_payload_to_report(&mut report, &art_fp);
+        assert_eq!(
+            report.pointer("/solarPotential/provenance"),
+            Some(&json!("estimated_footprint"))
+        );
+        assert_eq!(
+            report.pointer("/modules/solar/data/recommendedSystemKw"),
+            Some(&json!(6.4))
+        );
+        assert!(report.get("solar").is_none());
+
+        // Lower-provenance artifact must NOT overwrite `estimated_footprint`
+        let art_low = mk_solar_artifact(json!({
+            "sectionData": {
+                "provenance": "irradiance_only_no_footprint",
+                "lidarMeasured": false,
+                "recommendedSystemKw": 0.0
+            }
+        }));
+        apply_artifact_payload_to_report(&mut report, &art_low);
+        assert_eq!(
+            report.pointer("/solarPotential/provenance"),
+            Some(&json!("estimated_footprint"))
+        );
+
+        // Higher-provenance LiDAR artifact MUST upgrade `estimated_footprint`
+        let art_lidar = mk_solar_artifact(json!({
+            "sectionData": {
+                "provenance": "lidar_3dep_measured",
+                "lidarMeasured": true,
+                "recommendedSystemKw": 7.2
+            }
+        }));
+        apply_artifact_payload_to_report(&mut report, &art_lidar);
+        assert_eq!(
+            report.pointer("/solarPotential/provenance"),
+            Some(&json!("lidar_3dep_measured"))
+        );
+        assert_eq!(
+            report.pointer("/modules/solar/data/recommendedSystemKw"),
+            Some(&json!(7.2))
+        );
+    }
 }

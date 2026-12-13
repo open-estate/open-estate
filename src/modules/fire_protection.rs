@@ -960,7 +960,9 @@ pub fn evaluate_lidar_canopy_overhang(
     })
 }
 
-/// Evaluates roof lifecycle via `permit_roof_extractor` (`extract_roof_lifecycle`) against 15/20-year admitted-carrier underwriting cutoffs.
+/// Evaluates roof lifecycle via `permit_roof_extractor` (`extract_roof_lifecycle`) against 15/20-year
+/// admitted-carrier underwriting cutoffs. Strict provenance: never fabricates roof age from
+/// `yearBuilt` or defaults missing roof material to composition shingle.
 pub fn evaluate_roof_cliff_check(
     facts: &Value,
     condition: Option<&Value>,
@@ -977,37 +979,46 @@ pub fn evaluate_roof_cliff_check(
         .map(|y| y as i32)
         .filter(|&y| y >= 1700 && y <= now_year + 1);
 
-    let roof_raw = json_str(f.get("roof")).unwrap_or("");
-    let roof_lc = roof_raw.to_ascii_lowercase();
-    let material_class = if roof_lc.contains("wood") || roof_lc.contains("shake") {
-        "wood_shake"
+    let roof_raw_opt = json_str(f.get("roof"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let roof_lc = roof_raw_opt.unwrap_or("").to_ascii_lowercase();
+    let material_class: Option<&'static str> = if roof_lc.is_empty() {
+        None
+    } else if roof_lc.contains("wood") || roof_lc.contains("shake") {
+        Some("wood_shake")
     } else if roof_lc.contains("tile") || roof_lc.contains("clay") || roof_lc.contains("slate") {
-        "tile_or_slate"
+        Some("tile_or_slate")
     } else if roof_lc.contains("metal") || roof_lc.contains("standing seam") {
-        "metal"
+        Some("metal")
     } else if roof_lc.contains("flat")
         || roof_lc.contains("tar")
         || roof_lc.contains("foam")
         || roof_lc.contains("tpo")
+        || roof_lc.contains("membrane")
+        || roof_lc.contains("bitumen")
     {
-        "flat_membrane"
+        Some("flat_membrane")
     } else if roof_lc.contains("class 4") || roof_lc.contains("impact") {
-        "impact_class4"
+        Some("impact_class4")
+    } else if roof_lc.contains("comp")
+        || roof_lc.contains("shingle")
+        || roof_lc.contains("asphalt")
+    {
+        Some("composition_shingle")
     } else {
-        "composition_shingle"
+        None
     };
 
-    let cutoff_yrs: i32 = match material_class {
-        "tile_or_slate" | "metal" => 25,
-        "wood_shake" | "flat_membrane" => 15,
-        _ => {
-            if is_coastal_wind {
-                15
-            } else {
-                20
-            }
+    let cutoff_yrs_opt: Option<i32> = match material_class {
+        Some("tile_or_slate") | Some("metal") => Some(25),
+        Some("wood_shake") | Some("flat_membrane") => Some(15),
+        Some("composition_shingle") | Some("impact_class4") => {
+            Some(if is_coastal_wind { 15 } else { 20 })
         }
+        _ => None,
     };
+    let eval_cutoff_yrs = cutoff_yrs_opt.unwrap_or(if is_coastal_wind { 15 } else { 20 });
 
     let mut permits_vec: Vec<Value> = Vec::new();
     for arr_opt in [
@@ -1027,18 +1038,19 @@ pub fn evaluate_roof_cliff_check(
             &permits_vec,
             yb_opt,
             None,
-            (!roof_raw.is_empty()).then_some(roof_raw),
+            roof_raw_opt,
             now_year,
         ))
     } else {
         None
     };
 
-    let mut verified_reroof_year = f
+    let explicit_roof_year = f
         .get("roofYear")
         .and_then(Value::as_i64)
         .map(|y| y as i32)
         .filter(|&y| y >= yb_opt.unwrap_or(1940) && y <= now_year);
+    let mut verified_reroof_year: Option<i32> = None;
 
     if let Some(ref ri) = roof_intel {
         if let Some(vy) = ri.verified_reroof_year {
@@ -1066,50 +1078,60 @@ pub fn evaluate_roof_cliff_check(
 
     let effective_age = explicit_age
         .or_else(|| verified_reroof_year.map(|ry| (now_year - ry).max(0)))
+        .or_else(|| explicit_roof_year.map(|ry| (now_year - ry).max(0)))
         .or_else(|| {
             roof_intel
                 .as_ref()
                 .and_then(|ri| ri.new_construction_permit_year)
+                .filter(|&ny| (now_year - ny) <= 15)
                 .map(|ny| (now_year - ny).max(0))
-        })
-        .or_else(|| yb_opt.map(|yb| (now_year - yb).max(0)));
+        });
 
-    let exceeds = effective_age.map(|a| a > cutoff_yrs).unwrap_or(false)
-        || material_class == "wood_shake";
-    let approaching = !exceeds
-        && effective_age
-            .map(|a| a >= (cutoff_yrs - 4).max(10))
-            .unwrap_or(false);
+    let exceeds_opt: Option<bool> = if material_class == Some("wood_shake") {
+        Some(true)
+    } else {
+        effective_age.map(|a| a > eval_cutoff_yrs)
+    };
+    let approaching_opt: Option<bool> = match (exceeds_opt, effective_age) {
+        (Some(true), _) => Some(false),
+        (Some(false), Some(a)) => Some(a >= (eval_cutoff_yrs - 4).max(10)),
+        _ => None,
+    };
+    let acv_risk_opt: Option<bool> = match (exceeds_opt, approaching_opt) {
+        (Some(e), Some(a)) => Some(e || a),
+        (Some(e), None) => Some(e),
+        _ => None,
+    };
 
-    let (status, summary) = if material_class == "wood_shake" {
+    let (status, summary) = if material_class == Some("wood_shake") {
         (
             "exceeds_cutoff",
             "Wood shake roof material triggers admitted-carrier declination across fire and wind markets."
                 .to_string(),
         )
     } else if let Some(age) = effective_age {
-        if exceeds {
+        if exceeds_opt == Some(true) {
             (
                 "exceeds_cutoff",
                 format!(
-                    "Estimated roof age (~{age} yrs{}) exceeds the {cutoff_yrs}-yr carrier underwriting cliff — expect ACV depreciation schedule, roof-life certification requirement, or non-renewal.",
+                    "Recorded roof age ({age} yrs{}) exceeds the {eval_cutoff_yrs}-yr carrier underwriting cliff — expect ACV depreciation schedule, roof-life certification requirement, or non-renewal.",
                     verified_reroof_year
                         .map(|y| format!(", last permitted reroof {y}"))
-                        .unwrap_or_else(|| ", no verified reroof permit on file".to_string())
+                        .unwrap_or_default()
                 ),
             )
-        } else if approaching {
+        } else if approaching_opt == Some(true) {
             (
                 "approaching_cutoff",
                 format!(
-                    "Estimated roof age (~{age} yrs) is approaching the {cutoff_yrs}-yr carrier inspection cliff; obtain a 3–5 yr roof certification during contingency."
+                    "Recorded roof age ({age} yrs) is approaching the {eval_cutoff_yrs}-yr carrier inspection cliff; obtain a 3–5 yr roof certification during contingency."
                 ),
             )
         } else {
             (
                 "within_cutoff",
                 format!(
-                    "Roof age (~{age} yrs{}) sits within the {cutoff_yrs}-yr standard Replacement Cost Value (RCV) carrier window.",
+                    "Roof age ({age} yrs{}) sits within the {eval_cutoff_yrs}-yr standard Replacement Cost Value (RCV) carrier window.",
                     verified_reroof_year
                         .map(|y| format!(", permitted reroof {y}"))
                         .unwrap_or_default()
@@ -1118,22 +1140,23 @@ pub fn evaluate_roof_cliff_check(
         }
     } else {
         (
-            "unverified",
-            "Roof installation year is absent from public parcel records; verify roof age and permit final card during inspection."
+            "unknown",
+            "Roof age and reroof history unknown — no verified reroof permit found in checked records; verify roof age and permit final card during inspection."
                 .to_string(),
         )
     };
 
     json!({
-        "evaluated": effective_age.is_some() || verified_reroof_year.is_some(),
+        "evaluated": effective_age.is_some() || verified_reroof_year.is_some() || material_class == Some("wood_shake"),
+        "material": roof_raw_opt,
         "materialClass": material_class,
         "verifiedReroofYear": verified_reroof_year,
         "hasVerifiedReroofPermit": verified_reroof_year.is_some(),
         "effectiveRoofAgeYears": effective_age,
-        "carrierCutoffYears": cutoff_yrs,
-        "exceedsCarrierCutoff": exceeds,
-        "approachingCarrierCutoff": approaching,
-        "acvOrNonRenewalRisk": exceeds || approaching,
+        "carrierCutoffYears": cutoff_yrs_opt,
+        "exceedsCarrierCutoff": exceeds_opt,
+        "approachingCarrierCutoff": approaching_opt,
+        "acvOrNonRenewalRisk": acv_risk_opt,
         "status": status,
         "summary": summary,
     })
@@ -1876,13 +1899,48 @@ mod tests {
             fused["lidarCanopyOverhang"]["underwritingFlag"].as_bool(),
             Some(true)
         );
-        assert_eq!(
-            fused["roofCliffCheck"]["exceedsCarrierCutoff"].as_bool(),
-            Some(true)
-        );
+        // Strict provenance: Solar PV permit on 1998 home must NOT fabricate roof age or cutoff cliff!
+        assert!(fused["roofCliffCheck"]["effectiveRoofAgeYears"].is_null());
+        assert!(fused["roofCliffCheck"]["exceedsCarrierCutoff"].is_null());
+        assert_eq!(fused["roofCliffCheck"]["status"].as_str(), Some("unknown"));
         assert_eq!(
             fused["roofCliffCheck"]["hasVerifiedReroofPermit"].as_bool(),
             Some(false)
+        );
+
+        // Concrete older verified reroof permit (2002 -> 24 yrs old) DOES exceed 20-yr cutoff!
+        let facts_old_reroof = json!({
+            "yearBuilt": 1998,
+            "roof": "Composition shingle",
+            "permits": [{
+                "category": "reroof",
+                "description": "Tear off and reroof comp shingle",
+                "year": 2002,
+                "status": "Finaled",
+                "finaled": true,
+                "verified": true,
+                "sourceVerified": true
+            }]
+        });
+        let fused_old = fuse_parcel_fire_protection(
+            &cell,
+            Some(37.282147),
+            Some(-121.961797),
+            &facts_old_reroof,
+            &Value::Null,
+            &Value::Null,
+            None,
+            None,
+            false,
+            2026,
+        );
+        assert_eq!(
+            fused_old["roofCliffCheck"]["exceedsCarrierCutoff"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            fused_old["roofCliffCheck"]["status"].as_str(),
+            Some("exceeds_cutoff")
         );
 
         // Now fuse with verified 2023 finaled reroof permit -> clears roof cliff!

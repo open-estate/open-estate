@@ -66,6 +66,7 @@ static CLIMATE_5YR_CACHE: Lazy<Cache<String, FiveYearClimateNormals>> = Lazy::ne
     Cache::builder()
         .max_capacity(2_048)
         .time_to_live(Duration::from_secs(30 * 86_400))
+        .time_to_idle(Duration::from_secs(6 * 3_600))
         .build()
 });
 
@@ -844,8 +845,13 @@ async fn resolve_tariffs_for_query(
     out
 }
 
-/// Evaluates 200A electrical service panel readiness vs. UL-listed NEC 625.42 load-management
-/// splitter options from building vintage and `permit_mep_extractor` (`MepIntelProto`).
+/// Evaluates electrical service panel readiness vs. UL-listed NEC 625.42 load-management
+/// splitter options strictly from `permit_mep_extractor` (`MepIntelProto`).
+///
+/// Strict provenance: NEVER fabricates panel amperage (`100A_to_125A_vintage_likely`,
+/// `200A_modern_standard`, or `200A_upgraded_likely`) solely from `year_built` or from a
+/// generic electrical permit lacking amperage specifications. Reports `unknown` / `null`
+/// unless a 200A+ panel rating is explicitly documented in verified permit records.
 pub fn evaluate_panel_readiness(
     year_built: Option<i64>,
     mep: Option<&MepIntelProto>,
@@ -855,17 +861,35 @@ pub fn evaluate_panel_readiness(
     let has_ev = mep.map(|m| m.has_ev_charger).unwrap_or(false);
     let has_hp = mep.map(|m| m.has_heat_pump).unwrap_or(false);
 
-    let (status, est_class, upgrade_needed, splitter_applicable, rec) = if has_elec_upg {
+    let verified_200a_permit = mep
+        .map(|m| {
+            m.permits.iter().any(|p| {
+                let txt = format!("{} {}", p.raw_type, p.description).to_ascii_lowercase();
+                txt.contains("200a")
+                    || txt.contains("200 a")
+                    || txt.contains("200-a")
+                    || txt.contains("200 amp")
+                    || txt.contains("200-amp")
+                    || txt.contains("400a")
+                    || txt.contains("400 amp")
+                    || txt.contains("400-amp")
+            })
+        })
+        .unwrap_or(false);
+
+    let valid_yb = year_built.filter(|&y| (1700..=2035).contains(&y));
+
+    let (status, est_class, upgrade_needed, splitter_applicable, rec) = if verified_200a_permit {
         let yr_txt = latest_elec_yr
             .map(|y| format!(" ({y})"))
             .unwrap_or_default();
         (
-            "verified_electrical_upgrade_permit",
-            Some("200A_upgraded_likely"),
+            "verified_200a_electrical_permit",
+            Some("200A_verified_permit"),
             Some(false),
             false,
             format!(
-                "Permitted electrical upgrade on file{yr_txt}{}: verify main breaker rating (>=200A) and open 240V spaces for dedicated 48A EVSE and heat-pump circuits.",
+                "Verified 200A+ electrical panel permit on file{yr_txt}{}: confirm open 240V breaker spaces for dedicated 48A EVSE and heat-pump circuits.",
                 if has_ev {
                     " including permitted EV charger circuit"
                 } else {
@@ -873,45 +897,36 @@ pub fn evaluate_panel_readiness(
                 }
             ),
         )
-    } else if let Some(yb) = year_built.filter(|&y| (1700..=2035).contains(&y)) {
-        if yb < 1980 {
-            (
-                "pre_1980_unupgraded_panel_risk",
-                Some("100A_to_125A_vintage_likely"),
-                Some(true),
-                true,
-                format!(
-                    "Built in {yb} with no electrical panel upgrade permit on file: legacy 100A–125A main panels typically require either a 200A service upgrade (eligible for IRA §25C up to $600 tax credit) OR a UL-listed NEC 625.42 automatic EV load-management splitter ($400–$1,100) before adding a 40A–48A Level-2 EV charger + heat-pump HVAC."
-                ),
-            )
-        } else if yb < 2005 {
-            (
-                "verify_125a_or_200a_main_breaker",
-                Some("125A_to_200A_mixed_era"),
-                Some(false),
-                true,
-                format!(
-                    "Built in {yb}: inspect main service breaker (125A vs. 200A) and physical busbar space; if rated 125A–150A, a UL-listed NEC 625.42 EVEMS load-splitter avoids utility trenching/panel replacement."
-                ),
-            )
-        } else {
-            (
-                "modern_200a_standard_likely",
-                Some("200A_modern_standard"),
-                Some(false),
-                false,
-                format!(
-                    "Built in {yb}: modern 200A service panel standard; verify garage 240V 50A pre-wire/conduit for plug-and-play Level-2 EV charging."
-                ),
-            )
-        }
-    } else {
+    } else if has_elec_upg {
+        let yr_txt = latest_elec_yr
+            .map(|y| format!(" ({y})"))
+            .unwrap_or_default();
         (
-            "unverified_inspect_main_breaker",
+            "verified_electrical_upgrade_permit",
             None,
             None,
             true,
-            "Year built and electrical permit history are unverified; inspect main service amperage (>=200A preferred for full electrification, or use a UL-listed NEC 625.42 load-splitter on 100A–125A panels).".to_string(),
+            format!(
+                "Permitted electrical work on file{yr_txt}{}, but main breaker amperage is not stated in the permit record; inspect main panel label (>=200A preferred for full electrification, or UL-listed NEC 625.42 load-splitter on smaller panels).",
+                if has_ev {
+                    " including permitted EV charger circuit"
+                } else {
+                    ""
+                }
+            ),
+        )
+    } else {
+        let yb_ctx = valid_yb
+            .map(|yb| format!(" (home built {yb})"))
+            .unwrap_or_default();
+        (
+            "unknown",
+            None,
+            None,
+            true,
+            format!(
+                "Main electrical panel amperage unknown — no panel amperage record or verified panel upgrade permit on file{yb_ctx}. Inspect the main breaker rating on-site (>=200A preferred for EV + heat-pump loads, or use a UL-listed NEC 625.42 load-management splitter on 100A–125A panels)."
+            ),
         )
     };
 
@@ -921,6 +936,7 @@ pub fn evaluate_panel_readiness(
         "panelUpgradeLikelyNeeded": upgrade_needed,
         "loadSplitterAlternativeApplicable": splitter_applicable,
         "hasPermittedElectricalUpgrade": has_elec_upg,
+        "hasVerified200AmpPermit": verified_200a_permit,
         "latestElectricalPermitYear": latest_elec_yr,
         "hasPermittedEvCharger": has_ev,
         "hasPermittedHeatPump": has_hp,
@@ -1604,24 +1620,44 @@ mod tests {
 
     #[test]
     fn panel_readiness_distinguishes_permitted_upgrade_vs_pre_1980_vintage_and_missing_sqft() {
-        // Pre-1980 unupgraded panel -> flags 200A upgrade or UL load-splitter
+        // Strict provenance: without an explicit panel permit/amperage record, panel class &
+        // upgrade need are Unknown (`null`) rather than guessed from `year_built`.
         let pre80 = evaluate_panel_readiness(Some(1972), None);
-        assert_eq!(pre80["status"], "pre_1980_unupgraded_panel_risk");
-        assert_eq!(pre80["panelUpgradeLikelyNeeded"], true);
+        assert_eq!(pre80["status"], "unknown");
+        assert!(pre80["estimatedPanelClass"].is_null());
+        assert!(pre80["panelUpgradeLikelyNeeded"].is_null());
         assert_eq!(pre80["loadSplitterAlternativeApplicable"], true);
 
-        // Pre-1980 WITH verified electrical permit from permit_mep_extractor
-        let mep = MepIntelProto {
+        // Generic electrical permit without explicit amperage records permit year without inventing 200A
+        let mep_generic = MepIntelProto {
             has_electrical_upgrade: true,
             latest_electrical_year: Some(2022),
             has_ev_charger: true,
             ..Default::default()
         };
-        let upgraded = evaluate_panel_readiness(Some(1972), Some(&mep));
-        assert_eq!(upgraded["status"], "verified_electrical_upgrade_permit");
+        let upgraded_generic = evaluate_panel_readiness(Some(1972), Some(&mep_generic));
+        assert_eq!(upgraded_generic["status"], "verified_electrical_upgrade_permit");
+        assert!(upgraded_generic["estimatedPanelClass"].is_null());
+        assert!(upgraded_generic["panelUpgradeLikelyNeeded"].is_null());
+        assert_eq!(upgraded_generic["latestElectricalPermitYear"], 2022);
+        assert_eq!(upgraded_generic["hasPermittedEvCharger"], true);
+
+        // Explicit verified 200A panel permit DOES confirm 200A readiness
+        let mep_200a = MepIntelProto {
+            has_electrical_upgrade: true,
+            latest_electrical_year: Some(2022),
+            has_ev_charger: true,
+            permits: vec![crate::extensions::proto::PermitRecordProto {
+                raw_type: "Electrical Panel Upgrade".to_string(),
+                description: "Upgrade main service panel to 200A + EV charger circuit".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let upgraded = evaluate_panel_readiness(Some(1972), Some(&mep_200a));
+        assert_eq!(upgraded["status"], "verified_200a_electrical_permit");
+        assert_eq!(upgraded["estimatedPanelClass"], "200A_verified_permit");
         assert_eq!(upgraded["panelUpgradeLikelyNeeded"], false);
-        assert_eq!(upgraded["latestElectricalPermitYear"], 2022);
-        assert_eq!(upgraded["hasPermittedEvCharger"], true);
 
         // Missing sqft omits whole-home kWh/therms rather than inventing house size
         let clim = FiveYearClimateNormals {
@@ -1848,10 +1884,8 @@ mod tests {
                 > 1_000
         );
         assert_eq!(res_no_byok["homeEvCharging"]["costPer1000MiUsd"], 88);
-        assert_eq!(
-            res_no_byok["panelReadiness"]["status"],
-            "pre_1980_unupgraded_panel_risk"
-        );
+        assert_eq!(res_no_byok["panelReadiness"]["status"], "unknown");
+        assert!(res_no_byok["panelReadiness"]["estimatedPanelClass"].is_null());
 
         // 2. Verify real BYOK NREL_API_KEY calls developer.nlr.gov and merges 4th station
         let mut env_byok_map = HashMap::new();

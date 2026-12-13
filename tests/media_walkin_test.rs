@@ -12,7 +12,7 @@ use open_estate::web::media_api::{
     detect_image_format, detect_is_pano_360, is_disallowed_ip, parse_allowlisted_tour_url,
     parse_image_dimensions, validate_permitted_remote_media_url, ImageFormat,
 };
-use open_estate::web::render::{render_report_html, WALKIN_MEDIA_JS};
+use open_estate::web::render::{render_report_html, FLOORPLAN_WALKTHROUGH_JS, WALKIN_MEDIA_JS};
 use open_estate::web::server::{build_router, AppState};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -1108,9 +1108,16 @@ async fn tour_endpoint_accepts_allowlisted_3d_hosts_and_rejects_portals_and_unkn
 #[tokio::test]
 async fn rendered_report_html_contains_walkin_viewer_and_zero_forbidden_tokens() {
     assert_clean_text("assets/walkin_media.js", WALKIN_MEDIA_JS);
+    assert_clean_text("assets/floorplan_walkthrough.js", FLOORPLAN_WALKTHROUGH_JS);
     assert!(
         !WALKIN_MEDIA_JS.to_ascii_lowercase().contains("</script"),
         "assets/walkin_media.js must never contain literal `</script`"
+    );
+    assert!(
+        !FLOORPLAN_WALKTHROUGH_JS
+            .to_ascii_lowercase()
+            .contains("</script"),
+        "assets/floorplan_walkthrough.js must never contain literal `</script`"
     );
 
     let srv = TestServerHandle::start(true, Vec::new()).await;
@@ -1141,12 +1148,32 @@ async fn rendered_report_html_contains_walkin_viewer_and_zero_forbidden_tokens()
         "三维实景漫游",
         "Recorrido 3D",
         "+ Upload Photos / 360°",
+        "<option value=\"floorplan\"",
+        "ensureThree: loadThreeEngine",
+        "__OPEN_ESTATE_FLOORPLAN_WALKTHROUGH_INIT__",
+        "mediaTabFloorplan",
+        "heroFloorplanStage",
+        "Schematic 3D from 2D floor plan — authentic photos shown at viewpoints",
+        "3D Dollhouse",
+        "Walk Inside",
+        "Analyze & Map Photos",
     ] {
         assert!(
             html.contains(expected_marker),
-            "Rendered `/r/{CAMPBELL_SLUG}/` HTML missing expected Walk-In marker `{expected_marker}`"
+            "Rendered `/r/{CAMPBELL_SLUG}/` HTML missing expected Walk-In / Floor Plan marker `{expected_marker}`"
         );
     }
+
+    let walkin_pos = html
+        .find("__OPEN_ESTATE_WALKIN_MEDIA_INIT__")
+        .expect("walkin_media.js present");
+    let fp_pos = html
+        .find("__OPEN_ESTATE_FLOORPLAN_WALKTHROUGH_INIT__")
+        .expect("floorplan_walkthrough.js present");
+    assert!(
+        walkin_pos < fp_pos,
+        "floorplan_walkthrough.js must be appended immediately after walkin_media.js"
+    );
 
     let lower_html = html.to_ascii_lowercase();
     for tok in forbidden_tech_tokens() {
@@ -1154,5 +1181,74 @@ async fn rendered_report_html_contains_walkin_viewer_and_zero_forbidden_tokens()
             !lower_html.contains(&tok.to_ascii_lowercase()),
             "Rendered `/r/{CAMPBELL_SLUG}/` HTML leaked forbidden token `{tok}`"
         );
+    }
+}
+
+#[test]
+fn floorplan_walkthrough_js_enforces_contract_theme_honesty_and_valid_syntax() {
+    assert_clean_text("assets/floorplan_walkthrough.js", FLOORPLAN_WALKTHROUGH_JS);
+    let lower_fp = FLOORPLAN_WALKTHROUGH_JS.to_ascii_lowercase();
+    for extra_banned in [
+        &format!("google {}", "street view"),
+        &format!("matter{}", "port"),
+        &format!("ai {}", "assistant"),
+    ] {
+        assert!(
+            !lower_fp.contains(extra_banned),
+            "assets/floorplan_walkthrough.js must not leak `{extra_banned}`"
+        );
+    }
+    assert!(
+        !open_estate::shared::has_retired_brand(FLOORPLAN_WALKTHROUGH_JS),
+        "assets/floorplan_walkthrough.js must not leak retired brand tokens"
+    );
+
+    for contract_marker in [
+        "parseRasterPixelsProgrammatic",
+        "analyzeFloorPlanImageProgrammatic",
+        "simplifyPolygonRdp",
+        "/floorplan/analyze",
+        "/floorplan/",
+        "clientGeometry",
+        "photoPlacements",
+        "polygonUv",
+        "cameraUv",
+        "yawDeg",
+        "fovDeg",
+        "prefers-color-scheme: dark",
+        "onSystemColorSchemeChange",
+        "Schematic 3D from 2D floor plan — authentic photos shown at viewpoints",
+        "fpFrustumPath",
+        "fpMiniRadar",
+        "fpWalkChevronsLayer",
+    ] {
+        assert!(
+            FLOORPLAN_WALKTHROUGH_JS.contains(contract_marker),
+            "assets/floorplan_walkthrough.js missing expected contract/UI marker `{contract_marker}`"
+        );
+    }
+
+    for (name, raw_js) in [
+        ("walkin_media.js", WALKIN_MEDIA_JS),
+        ("floorplan_walkthrough.js", FLOORPLAN_WALKTHROUGH_JS),
+    ] {
+        if let Ok(mut child) = std::process::Command::new("node")
+            .arg("-e")
+            .arg("const fs=require('fs'),vm=require('vm');new vm.Script(fs.readFileSync(0,'utf8'));")
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(raw_js.as_bytes());
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{name} failed node vm.Script syntax validation: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

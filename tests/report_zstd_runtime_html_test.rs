@@ -30,10 +30,10 @@ use open_estate::shared::{round_geojson_coordinates_6dec, EnvConfig, HttpClient}
 use open_estate::web::render::{
     live_template_compile_count, localize_i18n_json_for_brand, render_report_html,
     render_template_single_pass, safe_inline_json, sanitize_report_for_html, BUYER_COPILOT_JS,
-    HOUSE3D_JS, I18NEXT_JS, I18N_EN_JSON, I18N_ES_JSON, I18N_ZH_JSON, NOISE_WIDGET_JS,
-    OPEN_ESTATE_CORE_JS, PDF_STUDIO_JS, RAINFALL_MOISTURE_WIDGET_JS, REPORT_DASHBOARD_JS,
-    REPORT_MOTION_JS, REPORT_TEMPLATE_HTML, REPORT_WORKSPACE_JS, SOLAR_WIDGET_JS, WALKIN_MEDIA_JS,
-    WEATHER_WIDGET_JS,
+    FLOORPLAN_WALKTHROUGH_JS, HOUSE3D_JS, I18NEXT_JS, I18N_EN_JSON, I18N_ES_JSON, I18N_ZH_JSON,
+    NOISE_WIDGET_JS, OPEN_ESTATE_CORE_JS, PDF_STUDIO_JS, RAINFALL_MOISTURE_WIDGET_JS,
+    REPORT_DASHBOARD_JS, REPORT_MOTION_JS, REPORT_TEMPLATE_HTML, REPORT_WORKSPACE_JS,
+    SOLAR_WIDGET_JS, WALKIN_MEDIA_JS, WATER_ORIGIN_WIDGET_JS, WEATHER_WIDGET_JS,
 };
 use open_estate::web::server::{build_router, AppState};
 use serde_json::{json, Value};
@@ -326,7 +326,7 @@ async fn zstd_roundtrip_compression_ratio_null_html_and_compiled_template_parity
 
     let wordmark = open_estate::shared::format_brand_wordmark_html("Open Estate");
     let combined_ws = format!(
-        "{REPORT_WORKSPACE_JS}\n;\n{WALKIN_MEDIA_JS}\n;\n{PDF_STUDIO_JS}\n;\n{BUYER_COPILOT_JS}"
+        "{REPORT_WORKSPACE_JS}\n;\n{WALKIN_MEDIA_JS}\n;\n{FLOORPLAN_WALKTHROUGH_JS}\n;\n{PDF_STUDIO_JS}\n;\n{BUYER_COPILOT_JS}"
     );
     let en_json = open_estate::web::render::safe_inline_json(&localize_i18n_json_for_brand(
         I18N_EN_JSON,
@@ -365,6 +365,7 @@ async fn zstd_roundtrip_compression_ratio_null_html_and_compiled_template_parity
             ("__SOLAR_WIDGET_JS__", &open_estate::web::render::safe_inline_js(SOLAR_WIDGET_JS)),
             ("__NOISE_WIDGET_JS__", &open_estate::web::render::safe_inline_js(NOISE_WIDGET_JS)),
             ("__RAINFALL_MOISTURE_WIDGET_JS__", &open_estate::web::render::safe_inline_js(RAINFALL_MOISTURE_WIDGET_JS)),
+            ("__WATER_ORIGIN_WIDGET_JS__", &open_estate::web::render::safe_inline_js(WATER_ORIGIN_WIDGET_JS)),
             ("__I18N_EN_JSON__", &en_json),
             ("__I18N_ZH_JSON__", &zh_json),
             ("__I18N_ES_JSON__", &es_json),
@@ -374,6 +375,23 @@ async fn zstd_roundtrip_compression_ratio_null_html_and_compiled_template_parity
     assert_eq!(
         html_fast, legacy_single_pass,
         "Pre-compiled template must produce byte-for-byte identical HTML to 13-placeholder single-pass"
+    );
+    for forbidden in [
+        "Debug: Reference Links",
+        "Reference Links On",
+        "debugDisplayLinksBtn",
+        "oe-debug-links-btn",
+        "data-oe-debug-links-toggle",
+    ] {
+        assert!(
+            !html_fast.contains(forbidden),
+            "Rendered report HTML must never contain debug footer banner token `{forbidden}`"
+        );
+    }
+    assert!(
+        html_fast.contains("dataset.displayLinks=on?'1':'0'")
+            && html_fast.contains("function isDisplayLinksEnabled()"),
+        "Rendered report HTML must preserve display_link=1 reference-link support"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -461,6 +479,10 @@ async fn legacy_uncompressed_db_upgrade_runtime_html_live_template_reload_and_re
     };
     assert!(!html_default.contains("STALE_DB_RENDERED_HTML_V0"));
     assert!(html_default.contains(common::SYNTH_SECONDARY_ADDRESS));
+    assert!(
+        !html_default.contains("Debug: Reference Links"),
+        "Runtime /r/:slug HTML must never expose Debug: Reference Links banner"
+    );
 
     // 4. Modify `template.html` via `OPEN_ESTATE_ASSETS_DIR` WITHOUT regenerating or touching DB rows ->
     //    `/r/:slug` compiles ONCE across ETag + render, caches steady-state requests (0 recompiles),

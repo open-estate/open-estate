@@ -327,6 +327,21 @@ async fn api_serves_cached_scene_with_etag_validation_and_access_control() {
     assert_eq!(st5, StatusCode::BAD_REQUEST, "{body5}");
     assert_eq!(body5["code"], "INVALID_REPORT_SLUG");
 
+    // Self-hosted Three.js r187 MIT modules must be served cleanly from `/vendor/*`
+    for (uri, marker) in [
+        ("/vendor/three.module.js", "SPDX-License-Identifier: MIT"),
+        ("/vendor/three.core.js", "SPDX-License-Identifier: MIT"),
+    ] {
+        let (st_v, hdrs_v, body_v) = get_raw(&app, uri, &[]).await;
+        assert_eq!(st_v, StatusCode::OK, "{uri} must return 200");
+        assert_eq!(
+            hdrs_v.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("application/javascript; charset=utf-8")
+        );
+        let text = String::from_utf8_lossy(&body_v);
+        assert!(text.contains(marker), "{uri} missing `{marker}`");
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -417,6 +432,18 @@ fn template_and_render_contract() {
     assert!(!HOUSE3D_JS.contains("location.search"));
     assert!(HOUSE3D_JS.contains("sandbox=\"allow-scripts allow-same-origin"));
     assert!(!HOUSE3D_JS.contains("allow-top-navigation"));
+    assert!(
+        HOUSE3D_JS.contains("'/vendor/three.module.js'"),
+        "assets/house3d.js must load self-hosted Three.js r187 first"
+    );
+    assert!(
+        !HOUSE3D_JS.contains("three@0.170.0"),
+        "assets/house3d.js must not reference outdated three@0.170.0"
+    );
+    assert!(
+        !HOUSE3D_JS.contains("function decryptG3dInMemory"),
+        "assets/house3d.js must delegate encrypted .g3d decryption to external runtime"
+    );
 
     let html = render_report_html(&fixture(SJ));
     assert!(!html.contains("__HOUSE3D_JS__"));

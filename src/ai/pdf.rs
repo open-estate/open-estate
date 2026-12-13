@@ -2367,7 +2367,7 @@ fn finalize_upload_batch(
             let pii = redact_title_pii(&scrubbed.sanitized_text);
             (pii.masked_text, pii.pii_redacted_count)
         }
-        DocumentKind::Hoa | DocumentKind::Packet => {
+        DocumentKind::Hoa | DocumentKind::Packet | DocumentKind::Lease => {
             let mut page_pii_total = 0usize;
             for doc in &mut extracted_docs {
                 for page in &mut doc.pages {
@@ -2872,18 +2872,28 @@ pub async fn extract_document_pages_async(
     }
 
     if let Some(ref b64) = doc.base64 {
-        let bytes = decode_base64_payload(b64)?;
-        let looks_like_pdf = bytes.starts_with(b"%PDF")
-            || bytes.windows(4).take(1024).any(|w| w == b"%PDF")
-            || safe_name.to_lowercase().ends_with(".pdf")
-            || b64
-                .trim_start()
-                .to_lowercase()
-                .starts_with("data:application/pdf");
+        let b64_owned = b64.clone();
+        let safe_name_for_probe = safe_name.clone();
+        let (bytes, looks_like_pdf) = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, bool)> {
+            let bytes = decode_base64_payload(&b64_owned)?;
+            let looks_like_pdf = bytes.starts_with(b"%PDF")
+                || bytes.windows(4).take(1024).any(|w| w == b"%PDF")
+                || safe_name_for_probe.to_lowercase().ends_with(".pdf")
+                || b64_owned
+                    .trim_start()
+                    .to_lowercase()
+                    .starts_with("data:application/pdf");
+            Ok((bytes, looks_like_pdf))
+        })
+        .await
+        .map_err(|e| anyhow!("PDF decode worker failed: {e}"))??;
 
         if looks_like_pdf {
+            let probe_bytes = bytes.clone();
             let (digital_pages, digital_method, digital_chars, digital_complete, preloaded_state) =
-                inspect_digital_pdf_pages_only(&bytes)?;
+                tokio::task::spawn_blocking(move || inspect_digital_pdf_pages_only(&probe_bytes))
+                    .await
+                    .map_err(|e| anyhow!("PDF inspection worker failed: {e}"))??;
 
             if digital_complete {
                 let formatted = format_pages_with_citations(&digital_pages);
@@ -3011,7 +3021,12 @@ pub async fn extract_and_ocr_uploads_async(
     max_docs: usize,
     max_total_chars: usize,
 ) -> Result<NormalizedUploadBatch> {
-    let expanded = expand_uploaded_documents_with_zip(documents, max_docs)?;
+    let docs_owned = documents.to_vec();
+    let expanded = tokio::task::spawn_blocking(move || {
+        expand_uploaded_documents_with_zip(&docs_owned, max_docs)
+    })
+    .await
+    .map_err(|e| anyhow!("Archive unpack worker failed: {e}"))??;
 
     let mut extracted_docs = Vec::with_capacity(expanded.len());
     for doc in &expanded {

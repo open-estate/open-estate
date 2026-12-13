@@ -32,6 +32,6 @@ let out = geocode_address(&http, &address_input).await?;
 - If several Census candidates match, `warnings` records the candidate count and the module uses the first match
   (`matches[0]`); interactive callers can disambiguate via typeahead before continuing.
 - **Address typeahead (`src/property/suggest.rs` → `suggest_addresses`, served at `GET /api/suggest`)**: provides
-  Google-Maps-style US street autocomplete — uses Google Places API (New) when `GOOGLE_MAPS_API_KEY` is set, with
+  interactive US street autocomplete — uses Google Places API (New) when `GOOGLE_MAPS_API_KEY` is set, with
   automatic keyless parallel fallback to Esri ArcGIS World Geocoder `suggest` and OpenStreetMap Photon.
 - Not supported: PO boxes, non-US addresses, very new streets (fall back to asking for coordinates).
