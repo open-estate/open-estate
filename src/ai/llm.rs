@@ -274,7 +274,10 @@ pub fn parse_model_spec(spec: &str, default_effort: Option<&str>) -> ModelSpec {
 /// Resolves ordered primary -> fallback [`ModelSpec`] chain from `env`, optionally overriding
 /// the primary model's reasoning effort (stripping any `@high` / `@max` suffix embedded in
 /// `LLM_MODEL`), splitting `LLM_FALLBACK_MODEL` on `','`, ignoring `"none"`, and deduplicating.
-pub fn resolve_models_with_effort(env: &EnvConfig, effort_override: Option<&str>) -> Vec<ModelSpec> {
+pub fn resolve_models_with_effort(
+    env: &EnvConfig,
+    effort_override: Option<&str>,
+) -> Vec<ModelSpec> {
     let primary_raw = env.get("LLM_MODEL").unwrap_or(DEFAULT_LLM_MODEL);
     let primary = match effort_override {
         Some(eff) => {
@@ -385,7 +388,13 @@ impl EffortSlot {
 fn norm_env_segment(raw: &str) -> String {
     raw.trim()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -746,12 +755,7 @@ pub fn resolve_llm_spec_for_call(
 /// Resolves ordered primary -> fallback model chain from `env` or explicit override list.
 pub fn resolve_models(env: &EnvConfig, explicit: &[String]) -> Vec<ModelSpec> {
     if !explicit.is_empty() {
-        dedup_model_specs(
-            explicit
-                .iter()
-                .map(|m| parse_model_spec(m, None))
-                .collect(),
-        )
+        dedup_model_specs(explicit.iter().map(|m| parse_model_spec(m, None)).collect())
     } else {
         resolve_models_with_effort(env, None)
     }
@@ -932,14 +936,9 @@ pub fn compute_llm_cache_key_for_spec(
     primary_effort: Option<&str>,
 ) -> String {
     let effort_str = primary_effort.unwrap_or("none");
-    let canonical = serde_json::to_string(&(
-        schema_name,
-        system,
-        prompt,
-        primary_model,
-        effort_str,
-    ))
-    .unwrap_or_default();
+    let canonical =
+        serde_json::to_string(&(schema_name, system, prompt, primary_model, effort_str))
+            .unwrap_or_default();
     let mut hasher = Sha256::new();
     hasher.update(canonical.as_bytes());
     let hex_digest = hex::encode(hasher.finalize());
@@ -981,6 +980,7 @@ pub struct LlmCallOptions {
     pub models: Vec<String>,
     pub timeout_ms: Option<u64>,
     pub max_output_tokens: Option<u32>,
+    pub fallback_max_output_tokens: Option<u32>,
     pub cache: Option<Arc<dyn LlmCacheBackend>>,
     pub refresh: bool,
     pub use_cache: bool,
@@ -1007,6 +1007,7 @@ impl LlmCallOptions {
             models: Vec::new(),
             timeout_ms: None,
             max_output_tokens: None,
+            fallback_max_output_tokens: None,
             cache: None,
             refresh: false,
             use_cache: true,
@@ -1206,12 +1207,7 @@ pub fn validate_json_schema(schema: &Value, value: &Value) -> Vec<String> {
     errors
 }
 
-fn validate_schema_inner(
-    schema: &Value,
-    value: &Value,
-    path: &str,
-    errors: &mut Vec<String>,
-) {
+fn validate_schema_inner(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) {
     if errors.len() > 25 {
         return;
     }
@@ -1267,10 +1263,8 @@ fn validate_schema_inner(
                 }
             }
         }
-        let forbid_extra = s_obj
-            .get("additionalProperties")
-            .and_then(|a| a.as_bool())
-            == Some(false);
+        let forbid_extra =
+            s_obj.get("additionalProperties").and_then(|a| a.as_bool()) == Some(false);
         for (k, v) in val_obj {
             if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
                 validate_schema_inner(prop_schema, v, &format!("{path}.{k}"), errors);
@@ -1362,26 +1356,25 @@ async fn call_responses_once(
         body["max_output_tokens"] = json!(max_tok);
     }
 
-    let j = super::responses_sdk::execute_responses_via_sdk(
-        http, base_url, api_key, &body, timeout_ms,
-    )
-    .await
-    .map_err(|err| {
-        let low = err.message.to_lowercase();
-        let unsupported_effort = matches!(err.status, Some(400 | 422))
-            && effort.is_some()
-            && (low.contains("reasoning")
-                || low.contains("effort")
-                || low.contains("unsupported")
-                || low.contains("unknown parameter"));
-        LlmError {
-            code: err.code.to_string(),
-            message: err.message,
-            status: err.status,
-            retryable: err.retryable,
-            unsupported_effort,
-        }
-    })?;
+    let j =
+        super::responses_sdk::execute_responses_via_sdk(http, base_url, api_key, &body, timeout_ms)
+            .await
+            .map_err(|err| {
+                let low = err.message.to_lowercase();
+                let unsupported_effort = matches!(err.status, Some(400 | 422))
+                    && effort.is_some()
+                    && (low.contains("reasoning")
+                        || low.contains("effort")
+                        || low.contains("unsupported")
+                        || low.contains("unknown parameter"));
+                LlmError {
+                    code: err.code.to_string(),
+                    message: err.message,
+                    status: err.status,
+                    retryable: err.retryable,
+                    unsupported_effort,
+                }
+            })?;
 
     if let Some(err_obj) = j.get("error").filter(|v| !v.is_null()) {
         let msg = err_obj
@@ -1459,17 +1452,18 @@ pub async fn responses_json_with_cache(
         .into());
     }
 
-    let guarded_instructions =
-        if opts.instructions.contains("IMMUTABLE SECURITY & PURPOSE-LOCK CONSTITUTION") {
-            opts.instructions.clone()
-        } else if opts.instructions.trim().is_empty() {
-            IMMUTABLE_SYSTEM_PREAMBLE.to_string()
-        } else {
-            format!("{IMMUTABLE_SYSTEM_PREAMBLE}\n\n{}", opts.instructions)
-        };
+    let guarded_instructions = if opts
+        .instructions
+        .contains("IMMUTABLE SECURITY & PURPOSE-LOCK CONSTITUTION")
+    {
+        opts.instructions.clone()
+    } else if opts.instructions.trim().is_empty() {
+        IMMUTABLE_SYSTEM_PREAMBLE.to_string()
+    } else {
+        format!("{IMMUTABLE_SYSTEM_PREAMBLE}\n\n{}", opts.instructions)
+    };
 
     let normalized_input = normalize_input(&opts.input)?;
-    let prompt_canonical = serde_json::to_string(&normalized_input).unwrap_or_default();
 
     let (chain, effective_max_tokens, effective_profile, effective_task) = if opts.models.is_empty()
     {
@@ -1481,14 +1475,16 @@ pub async fn responses_json_with_cache(
         );
         (
             resolved.models,
-            opts.max_output_tokens.or(resolved.max_output_tokens),
+            opts.max_output_tokens
+                .or(resolved.max_output_tokens)
+                .or(opts.fallback_max_output_tokens),
             resolved.profile,
             resolved.task,
         )
     } else {
         (
             resolve_models(env, &opts.models),
-            opts.max_output_tokens,
+            opts.max_output_tokens.or(opts.fallback_max_output_tokens),
             opts.profile.clone(),
             opts.task.clone(),
         )
@@ -1496,13 +1492,18 @@ pub async fn responses_json_with_cache(
     if chain.is_empty() {
         return Err(LlmError::new("no_model", "No LLM model configured").into());
     }
-    let cache_key = compute_llm_cache_key_for_spec(
-        &opts.schema_name,
-        &guarded_instructions,
-        &prompt_canonical,
-        &chain[0].model,
-        chain[0].effort.as_deref(),
-    );
+    let cache_key = if opts.use_cache {
+        let prompt_canonical = serde_json::to_string(&normalized_input).unwrap_or_default();
+        compute_llm_cache_key_for_spec(
+            &opts.schema_name,
+            &guarded_instructions,
+            &prompt_canonical,
+            &chain[0].model,
+            chain[0].effort.as_deref(),
+        )
+    } else {
+        String::new()
+    };
 
     let t0 = Instant::now();
 
@@ -1536,7 +1537,10 @@ pub async fn responses_json_with_cache(
 
     let timeout_ms = opts
         .timeout_ms
-        .or_else(|| env.get("LLM_TIMEOUT_MS").and_then(|s| s.parse::<u64>().ok()))
+        .or_else(|| {
+            env.get("LLM_TIMEOUT_MS")
+                .and_then(|s| s.parse::<u64>().ok())
+        })
         .unwrap_or(DEFAULT_TIMEOUT_MS);
 
     let retries_per_model = if chain.len() > 1 { 0usize } else { 1usize };
@@ -1693,10 +1697,7 @@ pub async fn responses_json_with_cache(
 
     Err(anyhow!(LlmError::new(
         "all_failed",
-        format!(
-            "All LLM models failed — {}",
-            attempt_errors.join(" | ")
-        ),
+        format!("All LLM models failed — {}", attempt_errors.join(" | ")),
     )))
 }
 
