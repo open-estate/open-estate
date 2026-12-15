@@ -437,6 +437,28 @@ fn sdk_never_logs_secrets_in_tracing_and_validates_urls_and_error_caps() {
                         let b = oversized_body.clone();
                         async move { (StatusCode::BAD_REQUEST, b) }
                     }),
+                )
+                .route(
+                    "/num200/responses",
+                    post({
+                        let body = format!(r#"{{"n":1e9999,"secret":"{secret}"}}"#);
+                        move || {
+                            let b = body.clone();
+                            async move { (StatusCode::OK, b) }
+                        }
+                    }),
+                )
+                .route(
+                    "/deep200/responses",
+                    post({
+                        let open = r#"{"a":"#.repeat(130);
+                        let close = "}".repeat(130);
+                        let body = format!(r#"{open}"{secret}"{close}"#);
+                        move || {
+                            let b = body.clone();
+                            async move { (StatusCode::OK, b) }
+                        }
+                    }),
                 );
 
             let base = spawn_test_router(app).await;
@@ -449,6 +471,9 @@ fn sdk_never_logs_secrets_in_tracing_and_validates_urls_and_error_caps() {
                 "https://example.com\n/v1",
                 "https://example.com/v1?x=1",
                 "https://example.com/v1#frag",
+                "https://example.com\\v1",
+                "https://example.com\u{00a0}/v1",
+                "https://example.com\u{0085}/v1",
                 "https://@example.com/v1",
                 " https://example.com/v1",
             ] {
@@ -460,23 +485,32 @@ fn sdk_never_logs_secrets_in_tracing_and_validates_urls_and_error_caps() {
                     "expected bad_config for {bad_url:?}"
                 );
             }
-            let space_key_err = execute_responses_via_sdk(
-                &http,
-                &format!("{base}/err500"),
+            for bad_key in [
                 "sk bad space",
-                &payload,
-                3_000,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(space_key_err.code, "bad_config");
+                " sk-key ",
+                "\u{00a0}sk-key",
+                "\u{0085}sk-key",
+            ] {
+                let key_err = execute_responses_via_sdk(
+                    &http,
+                    &format!("{base}/err500"),
+                    bad_key,
+                    &payload,
+                    3_000,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(key_err.code, "bad_config", "expected bad_config for {bad_key:?}");
+            }
 
-            // Trigger 500, plain 429, non-JSON 200, and >64KiB 400
+            // Trigger 500, plain 429, non-JSON 200, >64KiB 400, 1e9999 200, and 130-nested 200
             for (path, expect_status, expect_code) in [
                 ("/err500", Some(500), "http"),
                 ("/err429", Some(429), "http"),
                 ("/html200", Some(200), "bad_response"),
                 ("/big400", Some(400), "http"),
+                ("/num200", Some(200), "bad_response"),
+                ("/deep200", Some(200), "bad_response"),
             ] {
                 let endpoint = format!("{base}{path}");
                 let err = execute_responses_via_sdk(&http, &endpoint, secret, &payload, 3_000)

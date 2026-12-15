@@ -12,7 +12,6 @@ use async_openai::Client as OpenAiClient;
 use futures::future::BoxFuture;
 use once_cell::sync::Lazy;
 use secrecy::{ExposeSecret, SecretString};
-use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::fmt;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -213,7 +212,7 @@ impl tower::Service<HttpRequestFactory> for SdkResponsesService {
                 body_buf.extend_from_slice(&chunk);
             }
 
-            if serde_json::from_slice::<IgnoredAny>(&body_buf).is_err() {
+            if serde_json::from_slice::<Value>(&body_buf).is_err() {
                 return Err(OpenAIError::Boxed(Box::new(SdkResponsesError {
                     code: "bad_response",
                     status: Some(status_u16),
@@ -230,7 +229,10 @@ impl tower::Service<HttpRequestFactory> for SdkResponsesService {
                 OpenAIError::Boxed(Box::new(SdkResponsesError {
                     code: "network",
                     status: Some(status_u16),
-                    message: format!("failed to reconstruct upstream HTTP response: {e}"),
+                    message: scrub_sdk_message(
+                        &format!("failed to reconstruct upstream HTTP response: {e}"),
+                        &scrub,
+                    ),
                     retryable: true,
                 }))
             })?;
@@ -264,7 +266,7 @@ fn extract_error_message_from_body(raw_text: &str) -> String {
                         .and_then(Value::as_str)
                 })
                 .or_else(|| j.get("detail").and_then(Value::as_str))
-                .map(str::to_string)
+                .map(|s| s.chars().take(240).collect())
         })
         .unwrap_or_else(|| raw_text.chars().take(240).collect())
 }
@@ -327,28 +329,31 @@ fn map_openai_error(
         OpenAIError::Boxed(boxed) => {
             if let Some(sdk_err) = boxed.downcast_ref::<SdkResponsesError>() {
                 sdk_err.clone()
-            } else if let Some(re) = boxed.downcast_ref::<reqwest_013::Error>() {
-                let code = if re.is_timeout() {
-                    "timeout"
-                } else {
-                    "network"
-                };
-                let status = re.status().map(|s| s.as_u16()).or(last_status);
-                SdkResponsesError {
-                    code,
-                    status,
-                    message: scrub_sdk_message(
-                        &format!("upstream {code} error: {re}"),
-                        scrub,
-                    ),
-                    retryable: true,
-                }
             } else {
-                SdkResponsesError {
-                    code: "network",
-                    status: last_status,
-                    message: scrub_sdk_message(&format!("upstream error: {boxed}"), scrub),
-                    retryable: true,
+                match boxed.downcast::<reqwest_013::Error>() {
+                    Ok(re) => {
+                        let code = if re.is_timeout() {
+                            "timeout"
+                        } else {
+                            "network"
+                        };
+                        let status = re.status().map(|s| s.as_u16()).or(last_status);
+                        SdkResponsesError {
+                            code,
+                            status,
+                            message: scrub_sdk_message(
+                                &format!("upstream {code} error: {}", re.without_url()),
+                                scrub,
+                            ),
+                            retryable: true,
+                        }
+                    }
+                    Err(boxed) => SdkResponsesError {
+                        code: "network",
+                        status: last_status,
+                        message: scrub_sdk_message(&format!("upstream error: {boxed}"), scrub),
+                        retryable: true,
+                    },
                 }
             }
         }
@@ -375,7 +380,9 @@ pub(crate) async fn execute_responses_via_sdk(
     body: &Value,
     timeout_ms: u64,
 ) -> std::result::Result<Value, SdkResponsesError> {
-    if base_url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+    if base_url.bytes().any(|b| b <= 0x20 || b >= 0x7f)
+        || base_url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(SdkResponsesError {
             code: "bad_config",
             status: None,
@@ -391,7 +398,7 @@ pub(crate) async fn execute_responses_via_sdk(
         .split('/')
         .next()
         .unwrap_or("");
-    if clean_base.contains(['?', '#']) || authority_part.contains('@') {
+    if clean_base.contains(['?', '#', '\\']) || authority_part.contains('@') {
         return Err(SdkResponsesError {
             code: "bad_config",
             status: None,
@@ -432,7 +439,7 @@ pub(crate) async fn execute_responses_via_sdk(
         });
     }
 
-    if api_key.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if api_key.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
         return Err(SdkResponsesError {
             code: "bad_config",
             status: None,
@@ -440,9 +447,8 @@ pub(crate) async fn execute_responses_via_sdk(
             retryable: false,
         });
     }
-    let clean_key = api_key.trim();
+    let clean_key = api_key;
     if clean_key.is_empty()
-        || clean_key.bytes().any(|b| b <= 0x20 || b >= 0x7f)
         || reqwest_013::header::HeaderValue::from_str(&format!("Bearer {clean_key}")).is_err()
     {
         return Err(SdkResponsesError {
