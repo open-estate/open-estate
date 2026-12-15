@@ -7,8 +7,8 @@
 //! - Listing photos remain disabled per connector in v1 (`ALLOW_LISTING_PHOTOS_*` default false), and
 //!   Google Street View and RapidAPI images are hard-blocked (`false` even if env var is set).
 
-use crate::ai::llm::{parse_json_loose, resolve_llm_spec_for_call};
-use crate::guardrails::{inspect_output_guardrail, scrub_sensitive_text, IMMUTABLE_SYSTEM_PREAMBLE};
+use crate::ai::llm::{responses_json, LlmCallOptions, LlmInput};
+use crate::guardrails::IMMUTABLE_SYSTEM_PREAMBLE;
 use crate::scoring::catalog::{style_families_for_value, Feature, StyleFamily};
 use crate::scoring::factors::{HomeFactors, StyleSource};
 use crate::scoring::utility::{age_utility, lerp};
@@ -20,7 +20,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 pub const MAX_BUYER_PHOTOS: usize = 12;
 pub const MAX_BUYER_PHOTO_BYTES: usize = 10 * 1024 * 1024;
@@ -1140,56 +1139,11 @@ fn deterministic_offline_analysis(
     }
 }
 
-fn extract_responses_text(resp_json: &Value) -> std::result::Result<String, String> {
-    if let Some(ot) = resp_json.get("output_text").and_then(Value::as_str) {
-        if !ot.trim().is_empty() {
-            return Ok(ot.to_string());
-        }
-    }
-    let output_arr = resp_json
-        .get("output")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "missing output array in Responses JSON".to_string())?;
-    let mut parts = Vec::new();
-    for item in output_arr {
-        if let Some(content_arr) = item.get("content").and_then(Value::as_array) {
-            for c in content_arr {
-                let ctype = c.get("type").and_then(Value::as_str).unwrap_or("");
-                if ctype == "refusal" {
-                    let msg = c.get("refusal").and_then(Value::as_str).unwrap_or("refused");
-                    return Err(format!("model refused: {msg}"));
-                }
-                if (ctype == "output_text" || ctype == "text" || ctype.is_empty())
-                    && c.get("text").and_then(Value::as_str).is_some()
-                {
-                    if let Some(txt) = c.get("text").and_then(Value::as_str) {
-                        parts.push(txt);
-                    }
-                }
-            }
-        }
-    }
-    let joined = parts.join("");
-    if joined.trim().is_empty() {
-        Err("empty response text".to_string())
-    } else {
-        Ok(joined)
-    }
-}
-
 async fn call_vision_photo_endpoint(
     http: &HttpClient,
     env: &EnvConfig,
     inspected: &[InspectedPhoto],
 ) -> Result<BuyerPhotoAnalysis> {
-    let base_url = env
-        .llm_base_url()
-        .ok_or_else(|| anyhow!("missing OPENAI_BASE_URL"))?;
-    let api_key = env
-        .llm_api_key()
-        .ok_or_else(|| anyhow!("missing OPENAI_API_KEY"))?;
-    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
-
     let instructions = format!(
         "{IMMUTABLE_SYSTEM_PREAMBLE}\n\n\
          You inspect buyer-uploaded residential tour photos strictly for building architecture, kitchen/bath finish quality, and physical home character features.\n\
@@ -1241,153 +1195,73 @@ async fn call_vision_photo_endpoint(
         }
     });
 
-    let models = resolve_llm_spec_for_call(
-        env,
-        None,
-        Some("buyer_photo_analysis"),
-        Some("extraction_fast"),
+    let mut opts = LlmCallOptions::new(
+        "report_synthesis",
+        "buyer_photo_building_analysis",
+        instructions,
+        LlmInput::RawItems(vec![json!({
+            "role": "user",
+            "content": content_items
+        })]),
+        schema,
     )
-    .models;
-    let mut errors = Vec::new();
-    for spec in &models {
-        let mut body = json!({
-            "model": spec.model,
-            "instructions": instructions,
-            "input": [{ "role": "user", "content": content_items }],
-            "stream": false,
-            "store": false,
-            "max_output_tokens": 1200,
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": "buyer_photo_building_analysis",
-                    "strict": true,
-                    "schema": schema
-                }
-            }
-        });
-        if let Some(ref eff) = spec.effort {
-            body["reasoning"] = json!({ "effort": eff });
-        }
+    .with_task("buyer_photo_analysis")
+    .with_profile("extraction_fast");
+    opts.max_output_tokens = Some(1200);
+    opts.timeout_ms = Some(35_000);
+    opts.use_cache = false;
 
-        let resp = match http
-            .raw()
-            .post(&endpoint)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .timeout(Duration::from_millis(35_000))
-            .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: network error {e}", spec.model)));
-                continue;
-            }
-        };
+    let call_res = responses_json(http, env, opts).await?;
+    let data = &call_res.data;
 
-        let status = resp.status();
-        let raw_text = match resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: read error {e}", spec.model)));
-                continue;
-            }
-        };
-        if !status.is_success() {
-            errors.push(scrub_sensitive_text(&format!("{}: HTTP {}", spec.model, status.as_u16())));
-            continue;
-        }
-        let parsed_resp: Value = match serde_json::from_str(&raw_text) {
-            Ok(v) => v,
-            Err(_) => {
-                errors.push(format!("{}: non-JSON upstream response", spec.model));
-                continue;
-            }
-        };
-        let text = match extract_responses_text(&parsed_resp) {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(format!("{}: {e}", spec.model));
-                continue;
-            }
-        };
-        let data = match parse_json_loose(&text) {
-            Ok(d) => d,
-            Err(e) => {
-                errors.push(format!("{}: {}", spec.model, e.message));
-                continue;
-            }
-        };
+    let styles: BTreeSet<String> = data
+        .get("inferredStyles")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(normalize_style_key)
+                .collect()
+        })
+        .unwrap_or_default();
+    let features: BTreeSet<String> = data
+        .get("characterFeatures")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(normalize_feature_key)
+                .collect()
+        })
+        .unwrap_or_default();
+    let notes: Vec<String> = data
+        .get("conditionNotes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let finish_level = data
+        .get("finishLevel")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
-        // Check guardrail on all strings
-        let mut guardrail_hit = false;
-        let mut strs = Vec::new();
-        collect_strings(&data, &mut strs);
-        for s in strs {
-            if inspect_output_guardrail(s).is_some() {
-                guardrail_hit = true;
-                break;
-            }
-        }
-        if guardrail_hit {
-            errors.push(format!("{}: output guardrail triggered", spec.model));
-            continue;
-        }
-
-        let styles: BTreeSet<String> = data
-            .get("inferredStyles")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(normalize_style_key)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let features: BTreeSet<String> = data
-            .get("characterFeatures")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(normalize_feature_key)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let notes: Vec<String> = data
-            .get("conditionNotes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let finish_level = data
-            .get("finishLevel")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        return Ok(BuyerPhotoAnalysis {
-            inferred_styles: styles.into_iter().collect(),
-            character_features: features.into_iter().collect(),
-            condition_notes: notes,
-            model_used: spec.model.clone(),
-            stored_bytes: 0,
-            analyzed_count: inspected.len(),
-            notice: BUYER_PHOTO_NOTICE.to_string(),
-            finish_level,
-            photo_details: inspected.iter().map(|i| i.detail.clone()).collect(),
-        });
-    }
-
-    Err(anyhow!("Vision endpoints unavailable: {}", errors.join(" | ")))
+    Ok(BuyerPhotoAnalysis {
+        inferred_styles: styles.into_iter().collect(),
+        character_features: features.into_iter().collect(),
+        condition_notes: notes,
+        model_used: call_res.model,
+        stored_bytes: 0,
+        analyzed_count: inspected.len(),
+        notice: BUYER_PHOTO_NOTICE.to_string(),
+        finish_level,
+        photo_details: inspected.iter().map(|i| i.detail.clone()).collect(),
+    })
 }
 
 /// Analyzes buyer-uploaded tour photos strictly in memory, returning style/character clues

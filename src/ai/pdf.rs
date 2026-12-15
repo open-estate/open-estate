@@ -2442,7 +2442,7 @@ fn extract_responses_output_text(j: &Value) -> std::result::Result<String, Strin
 async fn send_vision_ocr_once(
     http: &HttpClient,
     env: &EnvConfig,
-    endpoint: &str,
+    base_url: &str,
     api_key: &str,
     model: &str,
     effort: Option<&str>,
@@ -2470,69 +2470,25 @@ async fn send_vision_ocr_once(
         body["reasoning"] = json!({ "effort": eff });
     }
 
-    let resp = http
-        .raw()
-        .post(endpoint)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .timeout(Duration::from_millis(timeout_ms))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| VisionHttpError {
-            status: None,
-            message: scrub_sensitive_text(&format!("Vision OCR network error: {e}")),
-            unsupported_effort: false,
-            rejected_input_file: false,
-        })?;
-
-    let status = resp.status();
-    let raw_text = resp.text().await.map_err(|e| VisionHttpError {
-        status: Some(status.as_u16()),
-        message: scrub_sensitive_text(&format!("Vision OCR read error: {e}")),
-        unsupported_effort: false,
-        rejected_input_file: false,
-    })?;
-
-    if !status.is_success() {
-        let parsed_msg = serde_json::from_str::<Value>(&raw_text)
-            .ok()
-            .and_then(|j| {
-                j.get("error")
-                    .and_then(|er| {
-                        er.get("message")
-                            .or_else(|| er.get("type"))
-                            .and_then(|m| m.as_str())
-                    })
-                    .or_else(|| j.get("detail").and_then(|d| d.as_str()))
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| raw_text.chars().take(240).collect());
-
-        let low = parsed_msg.to_lowercase();
-        let code_u16 = status.as_u16();
-        let unsupported_effort = (code_u16 == 400 || code_u16 == 422)
+    let j = super::responses_sdk::execute_responses_via_sdk(
+        http, base_url, api_key, &body, timeout_ms,
+    )
+    .await
+    .map_err(|err| {
+        let low = err.message.to_lowercase();
+        let unsupported_effort = matches!(err.status, Some(400 | 422))
             && effort.is_some()
             && (low.contains("reasoning") || low.contains("effort"))
             && !low.contains("input_file");
         let rejected_input_file = sent_input_file
-            && matches!(code_u16, 400 | 404 | 413 | 415 | 422)
+            && matches!(err.status, Some(400 | 404 | 413 | 415 | 422))
             && !unsupported_effort;
-
-        return Err(VisionHttpError {
-            status: Some(code_u16),
-            message: scrub_sensitive_text(&format!("HTTP {code_u16}: {parsed_msg}")),
+        VisionHttpError {
+            status: err.status,
+            message: err.message,
             unsupported_effort,
             rejected_input_file,
-        });
-    }
-
-    let j: Value = serde_json::from_str(&raw_text).map_err(|_| VisionHttpError {
-        status: Some(status.as_u16()),
-        message: format!("non-JSON Vision OCR response ({} bytes)", raw_text.len()),
-        unsupported_effort: false,
-        rejected_input_file: false,
+        }
     })?;
 
     if let Some(err_obj) = j.get("error").filter(|v| !v.is_null()) {
@@ -2543,7 +2499,7 @@ async fn send_vision_ocr_once(
             .unwrap_or("unknown Vision OCR API error");
         let low = msg.to_lowercase();
         return Err(VisionHttpError {
-            status: Some(status.as_u16()),
+            status: Some(200),
             message: scrub_sensitive_text(msg),
             unsupported_effort: false,
             rejected_input_file: sent_input_file
@@ -2554,7 +2510,7 @@ async fn send_vision_ocr_once(
     }
 
     let text = extract_responses_output_text(&j).map_err(|msg| VisionHttpError {
-        status: Some(status.as_u16()),
+        status: Some(200),
         message: scrub_sensitive_text(&msg),
         unsupported_effort: false,
         rejected_input_file: false,
@@ -2588,7 +2544,7 @@ async fn send_vision_ocr_once(
 async fn send_vision_ocr_with_effort_fallback(
     http: &HttpClient,
     env: &EnvConfig,
-    endpoint: &str,
+    base_url: &str,
     api_key: &str,
     spec: &ModelSpec,
     user_content: &Value,
@@ -2598,7 +2554,7 @@ async fn send_vision_ocr_with_effort_fallback(
     match send_vision_ocr_once(
         http,
         env,
-        endpoint,
+        base_url,
         api_key,
         &spec.model,
         spec.effort.as_deref(),
@@ -2613,7 +2569,7 @@ async fn send_vision_ocr_with_effort_fallback(
             send_vision_ocr_once(
                 http,
                 env,
-                endpoint,
+                base_url,
                 api_key,
                 &spec.model,
                 None,
@@ -2672,7 +2628,6 @@ pub async fn ocr_pdf_via_llm_responses(
         return Err(anyhow!("LLM Vision OCR requires OPENAI_API_KEY"));
     };
 
-    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
     let safe_pdf_name = if filename.trim().is_empty() {
         "document.pdf".to_string()
     } else if filename.trim().to_lowercase().ends_with(".pdf") {
@@ -2721,7 +2676,7 @@ pub async fn ocr_pdf_via_llm_responses(
         match send_vision_ocr_with_effort_fallback(
             http,
             env,
-            &endpoint,
+            base_url,
             api_key,
             spec,
             &input_file_content,
@@ -2751,7 +2706,7 @@ pub async fn ocr_pdf_via_llm_responses(
                         match send_vision_ocr_with_effort_fallback(
                             http,
                             env,
-                            &endpoint,
+                            base_url,
                             api_key,
                             spec,
                             img_content,

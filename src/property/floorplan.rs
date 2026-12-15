@@ -5,8 +5,10 @@
 //! pure Rust, renders PDFs via `pdftoppm -r 180`, converts JPEG/WebP via `tesseract ... pdf` ->
 //! `pdftoppm -r 180` when those system CLIs are available, and degrades gracefully when absent.
 
-use crate::ai::llm::{extract_response_text, resolve_llm_spec_for_call, LlmCacheBackend};
-use crate::guardrails::{scrub_sensitive_text, IMMUTABLE_SYSTEM_PREAMBLE};
+use crate::ai::llm::{
+    resolve_llm_spec_for_call, responses_json, LlmCacheBackend, LlmCallOptions, LlmInput,
+};
+use crate::guardrails::IMMUTABLE_SYSTEM_PREAMBLE;
 use crate::shared::{EnvConfig, HttpClient};
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
@@ -517,8 +519,10 @@ pub fn decode_png_rgb(bytes: &[u8]) -> Result<RgbImage> {
             if len < 13 {
                 return Err(anyhow!("invalid PNG IHDR"));
             }
-            width = u32::from_be_bytes([chunk_data[0], chunk_data[1], chunk_data[2], chunk_data[3]]);
-            height = u32::from_be_bytes([chunk_data[4], chunk_data[5], chunk_data[6], chunk_data[7]]);
+            width =
+                u32::from_be_bytes([chunk_data[0], chunk_data[1], chunk_data[2], chunk_data[3]]);
+            height =
+                u32::from_be_bytes([chunk_data[4], chunk_data[5], chunk_data[6], chunk_data[7]]);
             bit_depth = chunk_data[8];
             color_type = chunk_data[9];
             let compression = chunk_data[10];
@@ -604,7 +608,11 @@ pub fn decode_png_rgb(bytes: &[u8]) -> Result<RgbImage> {
             0 => cur_row.copy_from_slice(src),
             1 => {
                 for i in 0..scanline_bytes {
-                    let left = if i >= bpp_filter { cur_row[i - bpp_filter] } else { 0 };
+                    let left = if i >= bpp_filter {
+                        cur_row[i - bpp_filter]
+                    } else {
+                        0
+                    };
                     cur_row[i] = src[i].wrapping_add(left);
                 }
             }
@@ -626,9 +634,17 @@ pub fn decode_png_rgb(bytes: &[u8]) -> Result<RgbImage> {
             }
             4 => {
                 for i in 0..scanline_bytes {
-                    let left = if i >= bpp_filter { cur_row[i - bpp_filter] } else { 0 };
+                    let left = if i >= bpp_filter {
+                        cur_row[i - bpp_filter]
+                    } else {
+                        0
+                    };
                     let up = prev_row[i];
-                    let up_left = if i >= bpp_filter { prev_row[i - bpp_filter] } else { 0 };
+                    let up_left = if i >= bpp_filter {
+                        prev_row[i - bpp_filter]
+                    } else {
+                        0
+                    };
                     cur_row[i] = src[i].wrapping_add(paeth_predictor(left, up, up_left));
                 }
             }
@@ -725,17 +741,17 @@ pub fn decode_png_rgb(bytes: &[u8]) -> Result<RgbImage> {
                     row_dst[x * 3 + 2] = blend_white(b_col, a);
                 }
             }
-            _ => return Err(anyhow!("unsupported PNG color/depth ({color_type}, {bit_depth})")),
+            _ => {
+                return Err(anyhow!(
+                    "unsupported PNG color/depth ({color_type}, {bit_depth})"
+                ))
+            }
         }
 
         std::mem::swap(&mut prev_row, &mut cur_row);
     }
 
-    Ok(RgbImage {
-        width,
-        height,
-        rgb,
-    })
+    Ok(RgbImage { width, height, rgb })
 }
 
 /// Encodes an [`RgbImage`] into a valid PNG byte buffer using pure-Rust deflate (`flate2`).
@@ -832,7 +848,10 @@ fn run_command_with_timeout(
         }
     }
 
-    let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing stdout"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("missing stdout"))?;
     let reader_handle = std::thread::spawn(move || -> Result<Vec<u8>> {
         let mut buf = Vec::new();
         stdout.take(max_stdout).read_to_end(&mut buf)?;
@@ -911,8 +930,8 @@ fn render_pdf_page1_ppm(pdf_path: &Path, cfg: &FloorPlanOcrConfig) -> Result<Rgb
         cfg.timeout,
         1024 * 1024,
     )?;
-    let ppm_path = find_first_ppm_in_dir(&tmp.dir)
-        .ok_or_else(|| anyhow!("pdftoppm produced no PPM file"))?;
+    let ppm_path =
+        find_first_ppm_in_dir(&tmp.dir).ok_or_else(|| anyhow!("pdftoppm produced no PPM file"))?;
     let ppm_bytes = std::fs::read(ppm_path)?;
     parse_netpbm_rgb(&ppm_bytes)
 }
@@ -1098,9 +1117,8 @@ static RE_DIM_METRIC: Lazy<Regex> = Lazy::new(|| {
         .unwrap()
 });
 
-static RE_DIM_CM: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(\d{2,4})\s*cm\b\s*[x×*]\s*(\d{2,4})\s*cm\b").unwrap()
-});
+static RE_DIM_CM: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)(\d{2,4})\s*cm\b\s*[x×*]\s*(\d{2,4})\s*cm\b").unwrap());
 
 /// Parses architectural room dimension strings (`12' x 11'`, `14'-6" x 10'-2"`, `3.8m x 3.2m`, `380cm x 320cm`).
 pub fn parse_architectural_dimensions(raw: &str) -> Option<ParsedDimension> {
@@ -1111,9 +1129,15 @@ pub fn parse_architectural_dimensions(raw: &str) -> Option<ParsedDimension> {
         .replace(['“', '”', '″'], "\"");
     if let Some(caps) = RE_DIM_FEET_IN.captures(&cleaned) {
         let f1: f64 = caps[1].parse().ok()?;
-        let i1: f64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+        let i1: f64 = caps
+            .get(2)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(0.0);
         let f2: f64 = caps[3].parse().ok()?;
-        let i2: f64 = caps.get(4).and_then(|m| m.as_str().parse().ok()).unwrap_or(0.0);
+        let i2: f64 = caps
+            .get(4)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(0.0);
         if i1 >= 12.0 || i2 >= 12.0 {
             return None;
         }
@@ -1169,7 +1193,9 @@ pub fn classify_room_label(raw: &str) -> Option<(String, String)> {
 
     // Reject pure dimension lines
     if parse_architectural_dimensions(&clean).is_some()
-        && !low.chars().any(|c| c.is_ascii_alphabetic() && c != 'x' && c != 'm' && c != 'f' && c != 't')
+        && !low
+            .chars()
+            .any(|c| c.is_ascii_alphabetic() && c != 'x' && c != 'm' && c != 'f' && c != 't')
     {
         return None;
     }
@@ -1260,7 +1286,12 @@ pub fn classify_room_label(raw: &str) -> Option<(String, String)> {
     if has_word("garage") || has_word("carport") {
         return Some(("Garage".to_string(), "garage".to_string()));
     }
-    if has_word("foyer") || has_word("entry") || has_word("entryway") || has_word("hallway") || has_word("hall") {
+    if has_word("foyer")
+        || has_word("entry")
+        || has_word("entryway")
+        || has_word("hallway")
+        || has_word("hall")
+    {
         let lbl = if has_word("foyer") {
             "Foyer"
         } else if has_word("entry") || has_word("entryway") {
@@ -1350,7 +1381,9 @@ struct OcrLineGroup {
 
 /// Groups OCR word boxes into room seeds (`PRIMARY BEDROOM`, `LIVING ROOM`, `KITCHEN`, etc.)
 /// and binds adjacent architectural dimension strings (`12' x 11'`, `14'-6" x 10'-2"`, `3.8m x 3.2m`).
-pub fn group_ocr_words_into_seeds(words: &[OcrWordBox]) -> (Vec<OcrRoomSeed>, Vec<ParsedDimension>) {
+pub fn group_ocr_words_into_seeds(
+    words: &[OcrWordBox],
+) -> (Vec<OcrRoomSeed>, Vec<ParsedDimension>) {
     if words.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -1377,7 +1410,8 @@ pub fn group_ocr_words_into_seeds(words: &[OcrWordBox]) -> (Vec<OcrRoomSeed>, Ve
                 && w.par_num == last.par_num
                 && w.line_num == last.line_num
                 && (w.center_uv[1] - last.center_uv[1]).abs() <= 0.035;
-            let same_y = (w.center_uv[1] - last.center_uv[1]).abs() <= w_h.max(last.bbox_uv[3] - last.bbox_uv[1]) * 0.75;
+            let same_y = (w.center_uv[1] - last.center_uv[1]).abs()
+                <= w_h.max(last.bbox_uv[3] - last.bbox_uv[1]) * 0.75;
             let close_x = (w.bbox_uv[0] - last.bbox_uv[2]).abs() <= w_h * 3.5;
             if (same_tess_line || same_y) && close_x {
                 line.push(w.clone());
@@ -1666,10 +1700,14 @@ fn suppress_text_and_micro_blobs(
     let ocr_rects: Vec<(usize, usize, usize, usize)> = ocr_words
         .iter()
         .map(|wb| {
-            let x0 = ((wb.bbox_uv[0] * w as f64).floor() as isize - 2).clamp(0, w as isize - 1) as usize;
-            let y0 = ((wb.bbox_uv[1] * h as f64).floor() as isize - 2).clamp(0, h as isize - 1) as usize;
-            let x1 = ((wb.bbox_uv[2] * w as f64).ceil() as isize + 2).clamp(0, w as isize - 1) as usize;
-            let y1 = ((wb.bbox_uv[3] * h as f64).ceil() as isize + 2).clamp(0, h as isize - 1) as usize;
+            let x0 =
+                ((wb.bbox_uv[0] * w as f64).floor() as isize - 2).clamp(0, w as isize - 1) as usize;
+            let y0 =
+                ((wb.bbox_uv[1] * h as f64).floor() as isize - 2).clamp(0, h as isize - 1) as usize;
+            let x1 =
+                ((wb.bbox_uv[2] * w as f64).ceil() as isize + 2).clamp(0, w as isize - 1) as usize;
+            let y1 =
+                ((wb.bbox_uv[3] * h as f64).ceil() as isize + 2).clamp(0, h as isize - 1) as usize;
             (x0, y0, x1, y1)
         })
         .collect();
@@ -1931,7 +1969,7 @@ fn extract_region_polygon_uv(region_mask: &[bool], w: usize, h: usize) -> Vec<[f
     // Encode a vertex (vx, vy) as `vy * (w + 1) + vx`.
     let stride = w + 1;
     let mut adj: HashMap<usize, Vec<(usize, u8)>> = HashMap::new(); // vertex -> [(next_vertex, dir)]
-    // Directions: 0=Right (+x), 1=Down (+y), 2=Left (-x), 3=Up (-y)
+                                                                    // Directions: 0=Right (+x), 1=Down (+y), 2=Left (-x), 3=Up (-y)
     let mut add_edge = |vx0: usize, vy0: usize, vx1: usize, vy1: usize, dir: u8| {
         let a = vy0 * stride + vx0;
         let b = vy1 * stride + vx1;
@@ -2132,7 +2170,10 @@ fn extract_wall_segments(
                     continue;
                 }
                 let nbrs = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
-                let a: u8 = nbrs.windows(2).map(|win| u8::from(win[0] == 0 && win[1] == 1)).sum();
+                let a: u8 = nbrs
+                    .windows(2)
+                    .map(|win| u8::from(win[0] == 0 && win[1] == 1))
+                    .sum();
                 if a != 1 {
                     continue;
                 }
@@ -2205,10 +2246,8 @@ fn extract_wall_segments(
             let mut prev = start;
             let mut cur = nxt;
             while !is_node[cur] {
-                let nexts: Vec<usize> = neighbors8(cur)
-                    .into_iter()
-                    .filter(|&n| n != prev)
-                    .collect();
+                let nexts: Vec<usize> =
+                    neighbors8(cur).into_iter().filter(|&n| n != prev).collect();
                 let Some(next_px) = nexts.into_iter().next() else {
                     break;
                 };
@@ -2276,8 +2315,14 @@ fn extract_wall_segments(
         let thickness_uv = ((med_half_px * 2.0) / max_dim).clamp(0.004, 0.04);
 
         for seg in ls.0.windows(2) {
-            let a = [round4(seg[0].x.clamp(0.0, 1.0)), round4(seg[0].y.clamp(0.0, 1.0))];
-            let b = [round4(seg[1].x.clamp(0.0, 1.0)), round4(seg[1].y.clamp(0.0, 1.0))];
+            let a = [
+                round4(seg[0].x.clamp(0.0, 1.0)),
+                round4(seg[0].y.clamp(0.0, 1.0)),
+            ];
+            let b = [
+                round4(seg[1].x.clamp(0.0, 1.0)),
+                round4(seg[1].y.clamp(0.0, 1.0)),
+            ];
             let du = b[0] - a[0];
             let dv = b[1] - a[1];
             let len_uv = (du * du + dv * dv).sqrt();
@@ -2484,77 +2529,82 @@ pub fn segment_floorplan_raster(
         let cid = cid_zero + 1;
         let comp_seeds = seeds_by_comp.get(&cid);
 
-        let sub_regions: Vec<(String, String, Option<String>, Option<(f64, f64)>, Vec<usize>)> =
-            match comp_seeds {
-                None => {
-                    let lbl = format!("Room {unlabeled_counter}");
-                    unlabeled_counter += 1;
-                    vec![(lbl, "room".to_string(), None, None, pixels.clone())]
+        let sub_regions: Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<(f64, f64)>,
+            Vec<usize>,
+        )> = match comp_seeds {
+            None => {
+                let lbl = format!("Room {unlabeled_counter}");
+                unlabeled_counter += 1;
+                vec![(lbl, "room".to_string(), None, None, pixels.clone())]
+            }
+            Some(list) if list.len() == 1 => {
+                let (s, _) = list[0];
+                let dim_pair = s.width_meters.zip(s.height_meters);
+                vec![(
+                    s.label.clone(),
+                    s.room_type.clone(),
+                    s.dimensions_text.clone(),
+                    dim_pair,
+                    pixels.clone(),
+                )]
+            }
+            Some(list) => {
+                // Multi-source BFS geodesic distance inside component `cid`
+                let mut owner = vec![usize::MAX; w * h];
+                let mut bfs = VecDeque::new();
+                for (local_i, &(_, seed_px)) in list.iter().enumerate() {
+                    owner[seed_px] = local_i;
+                    bfs.push_back(seed_px);
                 }
-                Some(list) if list.len() == 1 => {
-                    let (s, _) = list[0];
-                    let dim_pair = s.width_meters.zip(s.height_meters);
-                    vec![(
-                        s.label.clone(),
-                        s.room_type.clone(),
-                        s.dimensions_text.clone(),
-                        dim_pair,
-                        pixels.clone(),
-                    )]
-                }
-                Some(list) => {
-                    // Multi-source BFS geodesic distance inside component `cid`
-                    let mut owner = vec![usize::MAX; w * h];
-                    let mut bfs = VecDeque::new();
-                    for (local_i, &(_, seed_px)) in list.iter().enumerate() {
-                        owner[seed_px] = local_i;
-                        bfs.push_back(seed_px);
-                    }
-                    while let Some(idx) = bfs.pop_front() {
-                        let own = owner[idx];
-                        let x = idx % w;
-                        let y = idx / w;
-                        for (nx, ny) in [
-                            (x.wrapping_sub(1), y),
-                            (x + 1, y),
-                            (x, y.wrapping_sub(1)),
-                            (x, y + 1),
-                        ] {
-                            if nx < w && ny < h {
-                                let nidx = ny * w + nx;
-                                if final_comp_id[nidx] == cid && owner[nidx] == usize::MAX {
-                                    owner[nidx] = own;
-                                    bfs.push_back(nidx);
-                                }
+                while let Some(idx) = bfs.pop_front() {
+                    let own = owner[idx];
+                    let x = idx % w;
+                    let y = idx / w;
+                    for (nx, ny) in [
+                        (x.wrapping_sub(1), y),
+                        (x + 1, y),
+                        (x, y.wrapping_sub(1)),
+                        (x, y + 1),
+                    ] {
+                        if nx < w && ny < h {
+                            let nidx = ny * w + nx;
+                            if final_comp_id[nidx] == cid && owner[nidx] == usize::MAX {
+                                owner[nidx] = own;
+                                bfs.push_back(nidx);
                             }
                         }
                     }
-                    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
-                    for &p in pixels {
-                        let o = owner[p];
-                        if o < list.len() {
-                            buckets[o].push(p);
-                        }
-                    }
-                    list.iter()
-                        .enumerate()
-                        .filter_map(|(i, (s, _))| {
-                            let b = std::mem::take(&mut buckets[i]);
-                            if b.is_empty() {
-                                None
-                            } else {
-                                Some((
-                                    s.label.clone(),
-                                    s.room_type.clone(),
-                                    s.dimensions_text.clone(),
-                                    s.width_meters.zip(s.height_meters),
-                                    b,
-                                ))
-                            }
-                        })
-                        .collect()
                 }
-            };
+                let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
+                for &p in pixels {
+                    let o = owner[p];
+                    if o < list.len() {
+                        buckets[o].push(p);
+                    }
+                }
+                list.iter()
+                    .enumerate()
+                    .filter_map(|(i, (s, _))| {
+                        let b = std::mem::take(&mut buckets[i]);
+                        if b.is_empty() {
+                            None
+                        } else {
+                            Some((
+                                s.label.clone(),
+                                s.room_type.clone(),
+                                s.dimensions_text.clone(),
+                                s.width_meters.zip(s.height_meters),
+                                b,
+                            ))
+                        }
+                    })
+                    .collect()
+            }
+        };
 
         for (label, room_type, dimensions_text, dim_pair, sub_px) in sub_regions {
             let rid_num = rooms.len() + 1;
@@ -2640,13 +2690,8 @@ pub fn segment_floorplan_raster(
     let walls = extract_wall_segments(&wall_mask, &exterior, w, h);
 
     // Scale calibration: OCR dimensions -> estimated sqft -> schematic
-    let (meters_per_uv_x, meters_per_uv_y, scale_confidence) = calibrate_scale(
-        img.width,
-        img.height,
-        &rooms,
-        &room_seed_dims,
-        report_sqft,
-    );
+    let (meters_per_uv_x, meters_per_uv_y, scale_confidence) =
+        calibrate_scale(img.width, img.height, &rooms, &room_seed_dims, report_sqft);
 
     let labeled_rooms_count = rooms.iter().filter(|r| r.room_type != "room").count();
     let analysis_method = if !ocr_words.is_empty() && (!rooms.is_empty() || !walls.is_empty()) {
@@ -2748,7 +2793,10 @@ fn extract_doorways_from_bridges(
             let b = probe_room(0, 1);
             (
                 [round4(min_x as f64 / wf), round4((cy as f64 + 0.5) / hf)],
-                [round4((max_x + 1) as f64 / wf), round4((cy as f64 + 0.5) / hf)],
+                [
+                    round4((max_x + 1) as f64 / wf),
+                    round4((cy as f64 + 0.5) / hf),
+                ],
                 a,
                 b,
             )
@@ -2758,7 +2806,10 @@ fn extract_doorways_from_bridges(
             let b = probe_room(1, 0);
             (
                 [round4((cx as f64 + 0.5) / wf), round4(min_y as f64 / hf)],
-                [round4((cx as f64 + 0.5) / wf), round4((max_y + 1) as f64 / hf)],
+                [
+                    round4((cx as f64 + 0.5) / wf),
+                    round4((max_y + 1) as f64 / hf),
+                ],
                 a,
                 b,
             )
@@ -2836,11 +2887,12 @@ pub fn calibrate_scale(
         let du_world_ratio = du * aspect / dv;
         let dim_ratio_ab = w_m / h_m;
         let dim_ratio_ba = h_m / w_m;
-        let (dx_m, dy_m) = if (du_world_ratio - dim_ratio_ab).abs() <= (du_world_ratio - dim_ratio_ba).abs() {
-            (*w_m, *h_m)
-        } else {
-            (*h_m, *w_m)
-        };
+        let (dx_m, dy_m) =
+            if (du_world_ratio - dim_ratio_ab).abs() <= (du_world_ratio - dim_ratio_ba).abs() {
+                (*w_m, *h_m)
+            } else {
+                (*h_m, *w_m)
+            };
         let y_scale_1 = dx_m / (du * aspect);
         let y_scale_2 = dy_m / dv;
         let y_scale = (y_scale_1 + y_scale_2) * 0.5;
@@ -2863,12 +2915,11 @@ pub fn calibrate_scale(
     if let Some(sqft) = report_sqft.filter(|s| s.is_finite() && (120.0..=50_000.0).contains(s)) {
         let mut total_uv_area = 0.0f64;
         for r in rooms {
-            if r.polygon_uv.len() >= 3 && !matches!(r.room_type.as_str(), "patio" | "balcony" | "garage") {
-                let mut coords: Vec<Coord<f64>> = r
-                    .polygon_uv
-                    .iter()
-                    .map(|&[x, y]| Coord { x, y })
-                    .collect();
+            if r.polygon_uv.len() >= 3
+                && !matches!(r.room_type.as_str(), "patio" | "balcony" | "garage")
+            {
+                let mut coords: Vec<Coord<f64>> =
+                    r.polygon_uv.iter().map(|&[x, y]| Coord { x, y }).collect();
                 coords.push(coords[0]);
                 total_uv_area += GeoPolygon::new(LineString::from(coords), vec![]).unsigned_area();
             }
@@ -2903,7 +2954,10 @@ pub fn analyze_floorplan_bytes_programmatic(
     let img = decode_floorplan_image(bytes, ocr_cfg)?;
     let ocr_words = run_tesseract_tsv_on_ppm(&img, ocr_cfg);
     let mut parsed = segment_floorplan_raster(&img, &ocr_words, report_sqft);
-    if let (Some(wh), Some(hh)) = (width_hint.filter(|&v| v > 0), height_hint.filter(|&v| v > 0)) {
+    if let (Some(wh), Some(hh)) = (
+        width_hint.filter(|&v| v > 0),
+        height_hint.filter(|&v| v > 0),
+    ) {
         parsed.width_px = wh;
         parsed.height_px = hh;
         // Recompute scale with original image aspect if needed
@@ -2975,108 +3029,28 @@ async fn call_responses_json_schema(
             return Ok(hit);
         }
     }
-    let base_url = env
-        .llm_base_url()
-        .ok_or_else(|| anyhow!("missing LLM base URL"))?;
-    let api_key = env
-        .llm_api_key()
-        .ok_or_else(|| anyhow!("missing LLM API key"))?;
-    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
-    let call_spec = resolve_llm_spec_for_call(
-        env,
-        Some("floorplan_photo_mapper_ai"),
-        Some(task_name),
-        Some("extraction_fast"),
-    );
+    let mut opts = LlmCallOptions::new(
+        "report_synthesis",
+        schema_name,
+        instructions,
+        LlmInput::RawItems(vec![json!({
+            "role": "user",
+            "content": content_items
+        })]),
+        schema,
+    )
+    .with_extension_id("floorplan_photo_mapper_ai")
+    .with_task(task_name)
+    .with_profile("extraction_fast");
+    opts.fallback_max_output_tokens = Some(2200);
+    opts.timeout_ms = Some(45_000);
+    opts.use_cache = false;
 
-    let mut errors = Vec::new();
-    for spec in &call_spec.models {
-        let mut body = json!({
-            "model": spec.model,
-            "instructions": instructions,
-            "input": [{ "role": "user", "content": content_items }],
-            "stream": false,
-            "store": false,
-            "max_output_tokens": call_spec.max_output_tokens.unwrap_or(2200),
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": schema_name,
-                    "strict": true,
-                    "schema": schema
-                }
-            }
-        });
-        if let Some(ref eff) = spec.effort {
-            body["reasoning"] = json!({ "effort": eff });
-        }
-
-        let resp = match http
-            .raw()
-            .post(&endpoint)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .timeout(Duration::from_millis(45_000))
-            .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: network error {e}", spec.model)));
-                continue;
-            }
-        };
-
-        let status = resp.status();
-        let raw_text = match resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: read error {e}", spec.model)));
-                continue;
-            }
-        };
-        if !status.is_success() {
-            errors.push(scrub_sensitive_text(&format!(
-                "{}: HTTP {}",
-                spec.model,
-                status.as_u16()
-            )));
-            continue;
-        }
-        let parsed_resp: Value = match serde_json::from_str(&raw_text) {
-            Ok(v) => v,
-            Err(_) => {
-                errors.push(format!("{}: non-JSON response", spec.model));
-                continue;
-            }
-        };
-        let txt = match extract_response_text(&parsed_resp) {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(format!("{}: {e}", spec.model));
-                continue;
-            }
-        };
-        let out: Value = match serde_json::from_str(txt.trim()) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(format!("{}: json_schema payload parse failed: {e}", spec.model));
-                continue;
-            }
-        };
-
-        if let Some(c) = cache {
-            c.set(cache_key, out.clone()).await;
-        }
-        return Ok(out);
+    let res = responses_json(http, env, opts).await?;
+    if let Some(c) = cache {
+        c.set(cache_key, res.data.clone()).await;
     }
-
-    Err(anyhow!(
-        "{}",
-        scrub_sensitive_text(&errors.join(" | "))
-    ))
+    Ok(res.data)
 }
 
 /// Calls LLM Vision ONLY when programmatic OCR + segmentation yielded `< 2` labeled rooms.
@@ -3110,7 +3084,11 @@ pub async fn augment_floorplan_via_llm(
     let existing_json = serde_json::to_string(&parsed.rooms).unwrap_or_default();
     let cache_key = format!(
         "fp-plan-v1:{}",
-        sha256_hex(&[fp_hash.as_bytes(), existing_json.as_bytes(), primary_model.as_bytes()])
+        sha256_hex(&[
+            fp_hash.as_bytes(),
+            existing_json.as_bytes(),
+            primary_model.as_bytes()
+        ])
     );
 
     let instructions = format!(
@@ -3198,8 +3176,16 @@ pub async fn augment_floorplan_via_llm(
             .filter(|s| !s.is_empty())
             .unwrap_or("room")
             .to_ascii_lowercase();
-        let cu = item.pointer("/centroidUv/0").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
-        let cv = item.pointer("/centroidUv/1").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+        let cu = item
+            .pointer("/centroidUv/0")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
+        let cv = item
+            .pointer("/centroidUv/1")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
         let poly: Vec<[f64; 2]> = item
             .get("polygonUv")
             .and_then(Value::as_array)
@@ -3283,16 +3269,29 @@ pub async fn augment_floorplan_via_llm(
     parsed.meters_per_uv_x = mx;
     parsed.meters_per_uv_y = my;
     parsed.scale_confidence = sc;
-    parsed.labeled_rooms_count = parsed.rooms.iter().filter(|r| r.room_type != "room").count();
+    parsed.labeled_rooms_count = parsed
+        .rooms
+        .iter()
+        .filter(|r| r.room_type != "room")
+        .count();
 
     Ok(true)
 }
 
-fn is_exterior_or_amenity_descriptor(photo: &PhotoCandidateDescriptor, rooms: &[FloorPlanRoom]) -> bool {
-    if photo.is_auto_aerial || matches!(photo.category.as_str(), "aerial" | "parcel" | "street" | "floorplan") {
+fn is_exterior_or_amenity_descriptor(
+    photo: &PhotoCandidateDescriptor,
+    rooms: &[FloorPlanRoom],
+) -> bool {
+    if photo.is_auto_aerial
+        || matches!(
+            photo.category.as_str(),
+            "aerial" | "parcel" | "street" | "floorplan"
+        )
+    {
         return true;
     }
-    let hay = format!("{} {} {}", photo.room_tag, photo.caption, photo.filename).to_ascii_lowercase();
+    let hay =
+        format!("{} {} {}", photo.room_tag, photo.caption, photo.filename).to_ascii_lowercase();
     if hay.contains("community")
         || hay.contains("clubhouse")
         || hay.contains("pool")
@@ -3313,7 +3312,8 @@ fn is_exterior_or_amenity_descriptor(photo: &PhotoCandidateDescriptor, rooms: &[
         return true;
     }
     if photo.category == "exterior" {
-        let mentions_attached_room = (hay.contains("patio") && rooms.iter().any(|r| r.room_type == "patio"))
+        let mentions_attached_room = (hay.contains("patio")
+            && rooms.iter().any(|r| r.room_type == "patio"))
             || (hay.contains("balcony") && rooms.iter().any(|r| r.room_type == "balcony"))
             || (hay.contains("garage") && rooms.iter().any(|r| r.room_type == "garage"));
         return !mentions_attached_room;
@@ -3321,11 +3321,16 @@ fn is_exterior_or_amenity_descriptor(photo: &PhotoCandidateDescriptor, rooms: &[
     false
 }
 
-fn infer_look_yaw_for_room(room: &FloorPlanRoom, doorways: &[FloorPlanDoorway], rooms: &[FloorPlanRoom]) -> (Option<[f64; 2]>, f64, Vec<String>) {
+fn infer_look_yaw_for_room(
+    room: &FloorPlanRoom,
+    doorways: &[FloorPlanDoorway],
+    rooms: &[FloorPlanRoom],
+) -> (Option<[f64; 2]>, f64, Vec<String>) {
     let mut visible = vec![room.id.clone()];
     // Aim camera from slightly inside the room toward connected doorway or opposite room centroid
     let connected_door = doorways.iter().find(|d| {
-        d.room_a.as_deref() == Some(room.id.as_str()) || d.room_b.as_deref() == Some(room.id.as_str())
+        d.room_a.as_deref() == Some(room.id.as_str())
+            || d.room_b.as_deref() == Some(room.id.as_str())
     });
     if let Some(d) = connected_door {
         if let Some(other_id) = if d.room_a.as_deref() == Some(room.id.as_str()) {
@@ -3337,7 +3342,10 @@ fn infer_look_yaw_for_room(room: &FloorPlanRoom, doorways: &[FloorPlanDoorway], 
                 visible.push(other_id.clone());
             }
         }
-        let door_mid = [(d.start_uv[0] + d.end_uv[0]) * 0.5, (d.start_uv[1] + d.end_uv[1]) * 0.5];
+        let door_mid = [
+            (d.start_uv[0] + d.end_uv[0]) * 0.5,
+            (d.start_uv[1] + d.end_uv[1]) * 0.5,
+        ];
         let du = door_mid[0] - room.centroid_uv[0];
         let dv = door_mid[1] - room.centroid_uv[1];
         let yaw = du.atan2(-dv).to_degrees().rem_euclid(360.0);
@@ -3345,8 +3353,10 @@ fn infer_look_yaw_for_room(room: &FloorPlanRoom, doorways: &[FloorPlanDoorway], 
     }
     // Check adjacent open-concept room (closest centroid among different rooms)
     if let Some(adj) = rooms.iter().filter(|r| r.id != room.id).min_by(|a, b| {
-        let da = (a.centroid_uv[0] - room.centroid_uv[0]).powi(2) + (a.centroid_uv[1] - room.centroid_uv[1]).powi(2);
-        let db = (b.centroid_uv[0] - room.centroid_uv[0]).powi(2) + (b.centroid_uv[1] - room.centroid_uv[1]).powi(2);
+        let da = (a.centroid_uv[0] - room.centroid_uv[0]).powi(2)
+            + (a.centroid_uv[1] - room.centroid_uv[1]).powi(2);
+        let db = (b.centroid_uv[0] - room.centroid_uv[0]).powi(2)
+            + (b.centroid_uv[1] - room.centroid_uv[1]).powi(2);
         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
     }) {
         let du = adj.centroid_uv[0] - room.centroid_uv[0];
@@ -3375,12 +3385,17 @@ pub fn map_photos_programmatic(
         let mut scored: Vec<(&FloorPlanRoom, f64)> = Vec::new();
         for r in rooms {
             let rlabel = r.label.to_ascii_lowercase();
-            let conf = if !rlabel.is_empty() && !rlabel.starts_with("room ") && hay.contains(&rlabel) {
+            let conf = if !rlabel.is_empty()
+                && !rlabel.starts_with("room ")
+                && hay.contains(&rlabel)
+            {
                 0.90
             } else {
                 match r.room_type.as_str() {
                     "primary_bedroom" => {
-                        if (hay.contains("primary") || hay.contains("master")) && hay.contains("bed") {
+                        if (hay.contains("primary") || hay.contains("master"))
+                            && hay.contains("bed")
+                        {
                             0.88
                         } else if hay.contains("bedroom") || hay.contains("suite") {
                             0.62
@@ -3389,7 +3404,9 @@ pub fn map_photos_programmatic(
                         }
                     }
                     "bedroom" => {
-                        if (hay.contains("primary") || hay.contains("master")) && hay.contains("bed") {
+                        if (hay.contains("primary") || hay.contains("master"))
+                            && hay.contains("bed")
+                        {
                             0.0
                         } else if hay.contains("bedroom") || hay.contains("guest room") {
                             0.78
@@ -3398,14 +3415,22 @@ pub fn map_photos_programmatic(
                         }
                     }
                     "kitchen" => {
-                        if hay.contains("kitchen") || hay.contains("island") || hay.contains("cabinets") || hay.contains("range") {
+                        if hay.contains("kitchen")
+                            || hay.contains("island")
+                            || hay.contains("cabinets")
+                            || hay.contains("range")
+                        {
                             0.86
                         } else {
                             0.0
                         }
                     }
                     "living_room" => {
-                        if hay.contains("living") || hay.contains("great room") || hay.contains("family room") || hay.contains("fireplace") {
+                        if hay.contains("living")
+                            || hay.contains("great room")
+                            || hay.contains("family room")
+                            || hay.contains("fireplace")
+                        {
                             0.85
                         } else {
                             0.0
@@ -3419,29 +3444,92 @@ pub fn map_photos_programmatic(
                         }
                     }
                     "primary_bath" => {
-                        if (hay.contains("primary") || hay.contains("master") || hay.contains("ensuite")) && hay.contains("bath") {
+                        if (hay.contains("primary")
+                            || hay.contains("master")
+                            || hay.contains("ensuite"))
+                            && hay.contains("bath")
+                        {
                             0.86
-                        } else if hay.contains("bath") || hay.contains("shower") || hay.contains("vanity") {
+                        } else if hay.contains("bath")
+                            || hay.contains("shower")
+                            || hay.contains("vanity")
+                        {
                             0.64
                         } else {
                             0.0
                         }
                     }
                     "bathroom" => {
-                        if hay.contains("bath") || hay.contains("shower") || hay.contains("vanity") || hay.contains("tub") {
+                        if hay.contains("bath")
+                            || hay.contains("shower")
+                            || hay.contains("vanity")
+                            || hay.contains("tub")
+                        {
                             0.80
                         } else {
                             0.0
                         }
                     }
-                    "patio" => if hay.contains("patio") || hay.contains("deck") || hay.contains("terrace") { 0.82 } else { 0.0 },
-                    "balcony" => if hay.contains("balcony") { 0.82 } else { 0.0 },
-                    "laundry" => if hay.contains("laundry") || hay.contains("washer") || hay.contains("utility") { 0.82 } else { 0.0 },
-                    "closet" => if hay.contains("closet") || hay.contains("wardrobe") { 0.78 } else { 0.0 },
-                    "garage" => if hay.contains("garage") { 0.82 } else { 0.0 },
-                    "hallway" => if hay.contains("foyer") || hay.contains("entry") || hay.contains("hall") { 0.76 } else { 0.0 },
-                    "office" => if hay.contains("office") || hay.contains("study") { 0.80 } else { 0.0 },
-                    "den" => if hay.contains("den") || hay.contains("loft") { 0.80 } else { 0.0 },
+                    "patio" => {
+                        if hay.contains("patio") || hay.contains("deck") || hay.contains("terrace")
+                        {
+                            0.82
+                        } else {
+                            0.0
+                        }
+                    }
+                    "balcony" => {
+                        if hay.contains("balcony") {
+                            0.82
+                        } else {
+                            0.0
+                        }
+                    }
+                    "laundry" => {
+                        if hay.contains("laundry")
+                            || hay.contains("washer")
+                            || hay.contains("utility")
+                        {
+                            0.82
+                        } else {
+                            0.0
+                        }
+                    }
+                    "closet" => {
+                        if hay.contains("closet") || hay.contains("wardrobe") {
+                            0.78
+                        } else {
+                            0.0
+                        }
+                    }
+                    "garage" => {
+                        if hay.contains("garage") {
+                            0.82
+                        } else {
+                            0.0
+                        }
+                    }
+                    "hallway" => {
+                        if hay.contains("foyer") || hay.contains("entry") || hay.contains("hall") {
+                            0.76
+                        } else {
+                            0.0
+                        }
+                    }
+                    "office" => {
+                        if hay.contains("office") || hay.contains("study") {
+                            0.80
+                        } else {
+                            0.0
+                        }
+                    }
+                    "den" => {
+                        if hay.contains("den") || hay.contains("loft") {
+                            0.80
+                        } else {
+                            0.0
+                        }
+                    }
                     _ => 0.0,
                 }
             };
@@ -3458,7 +3546,8 @@ pub fn map_photos_programmatic(
             && scored[0].1 < 0.85;
 
         if let Some((best_room, conf)) = best_opt.filter(|&(_, c)| c >= 0.60 && !ambiguous_tie) {
-            let (cam_uv, yaw_deg, visible_room_ids) = infer_look_yaw_for_room(best_room, doorways, rooms);
+            let (cam_uv, yaw_deg, visible_room_ids) =
+                infer_look_yaw_for_room(best_room, doorways, rooms);
             out.push(FloorPlanPhotoPlacement {
                 media_id: p.media_id.clone(),
                 primary_room_id: Some(best_room.id.clone()),
@@ -3470,7 +3559,9 @@ pub fn map_photos_programmatic(
                 source: "programmatic".to_string(),
             });
         } else {
-            let low_conf = best_opt.map(|(_, c)| if ambiguous_tie { c.min(0.45) } else { c }).unwrap_or(0.0);
+            let low_conf = best_opt
+                .map(|(_, c)| if ambiguous_tie { c.min(0.45) } else { c })
+                .unwrap_or(0.0);
             out.push(FloorPlanPhotoPlacement {
                 media_id: p.media_id.clone(),
                 primary_room_id: None,
@@ -3598,7 +3689,8 @@ pub async fn map_photos_to_floorplan_rooms(
             let Some(ref raw_b) = p.image_bytes else {
                 continue;
             };
-            let Some(p_data_url) = prepare_llm_input_image_data_url(raw_b, Some(&p.mime_type)) else {
+            let Some(p_data_url) = prepare_llm_input_image_data_url(raw_b, Some(&p.mime_type))
+            else {
                 no_bytes_candidates.push((*p).clone());
                 continue;
             };
@@ -3661,7 +3753,10 @@ pub async fn map_photos_to_floorplan_rooms(
                         if !valid_chunk_ids.contains(mid) {
                             continue;
                         }
-                        let scene_cls = row.get("sceneClass").and_then(Value::as_str).unwrap_or("interior_room");
+                        let scene_cls = row
+                            .get("sceneClass")
+                            .and_then(Value::as_str)
+                            .unwrap_or("interior_room");
                         if matches!(scene_cls, "exterior_building" | "community_amenity") {
                             continue;
                         }
@@ -3706,8 +3801,16 @@ pub async fn map_photos_to_floorplan_rooms(
                             if !vis.contains(&prim) {
                                 vis.insert(0, prim.clone());
                             }
-                            let cu = row.pointer("/cameraUv/0").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
-                            let cv = row.pointer("/cameraUv/1").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+                            let cu = row
+                                .pointer("/cameraUv/0")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.5)
+                                .clamp(0.0, 1.0);
+                            let cv = row
+                                .pointer("/cameraUv/1")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.5)
+                                .clamp(0.0, 1.0);
                             let yaw = row
                                 .get("yawDeg")
                                 .and_then(Value::as_f64)
@@ -3742,7 +3845,8 @@ pub async fn map_photos_to_floorplan_rooms(
                             .and_then(Value::as_array)
                             .is_some_and(|arr| {
                                 arr.iter().any(|r| {
-                                    r.get("mediaId").and_then(Value::as_str) == Some(p.media_id.as_str())
+                                    r.get("mediaId").and_then(Value::as_str)
+                                        == Some(p.media_id.as_str())
                                 })
                             });
                         if !omitted_as_ext {
@@ -3760,7 +3864,9 @@ pub async fn map_photos_to_floorplan_rooms(
     }
 
     for prog in map_photos_programmatic(&no_bytes_candidates, rooms, doorways) {
-        placements_by_id.entry(prog.media_id.clone()).or_insert(prog);
+        placements_by_id
+            .entry(prog.media_id.clone())
+            .or_insert(prog);
     }
 
     // Preserve original photo ordering
