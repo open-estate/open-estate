@@ -5,8 +5,8 @@
 //! pure Rust, renders PDFs via `pdftoppm -r 180`, converts JPEG/WebP via `tesseract ... pdf` ->
 //! `pdftoppm -r 180` when those system CLIs are available, and degrades gracefully when absent.
 
-use crate::ai::llm::{extract_response_text, resolve_llm_spec_for_call, LlmCacheBackend};
-use crate::guardrails::{scrub_sensitive_text, IMMUTABLE_SYSTEM_PREAMBLE};
+use crate::ai::llm::{resolve_llm_spec_for_call, responses_json, LlmCacheBackend, LlmCallOptions, LlmInput};
+use crate::guardrails::IMMUTABLE_SYSTEM_PREAMBLE;
 use crate::shared::{EnvConfig, HttpClient};
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64_STD, Engine as _};
@@ -2975,108 +2975,28 @@ async fn call_responses_json_schema(
             return Ok(hit);
         }
     }
-    let base_url = env
-        .llm_base_url()
-        .ok_or_else(|| anyhow!("missing LLM base URL"))?;
-    let api_key = env
-        .llm_api_key()
-        .ok_or_else(|| anyhow!("missing LLM API key"))?;
-    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
-    let call_spec = resolve_llm_spec_for_call(
-        env,
-        Some("floorplan_photo_mapper_ai"),
-        Some(task_name),
-        Some("extraction_fast"),
-    );
+    let mut opts = LlmCallOptions::new(
+        "report_synthesis",
+        schema_name,
+        instructions,
+        LlmInput::RawItems(vec![json!({
+            "role": "user",
+            "content": content_items
+        })]),
+        schema,
+    )
+    .with_extension_id("floorplan_photo_mapper_ai")
+    .with_task(task_name)
+    .with_profile("extraction_fast");
+    opts.max_output_tokens = Some(2200);
+    opts.timeout_ms = Some(45_000);
+    opts.use_cache = false;
 
-    let mut errors = Vec::new();
-    for spec in &call_spec.models {
-        let mut body = json!({
-            "model": spec.model,
-            "instructions": instructions,
-            "input": [{ "role": "user", "content": content_items }],
-            "stream": false,
-            "store": false,
-            "max_output_tokens": call_spec.max_output_tokens.unwrap_or(2200),
-            "text": {
-                "format": {
-                    "type": "json_schema",
-                    "name": schema_name,
-                    "strict": true,
-                    "schema": schema
-                }
-            }
-        });
-        if let Some(ref eff) = spec.effort {
-            body["reasoning"] = json!({ "effort": eff });
-        }
-
-        let resp = match http
-            .raw()
-            .post(&endpoint)
-            .header("Authorization", format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .timeout(Duration::from_millis(45_000))
-            .json(&body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: network error {e}", spec.model)));
-                continue;
-            }
-        };
-
-        let status = resp.status();
-        let raw_text = match resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(scrub_sensitive_text(&format!("{}: read error {e}", spec.model)));
-                continue;
-            }
-        };
-        if !status.is_success() {
-            errors.push(scrub_sensitive_text(&format!(
-                "{}: HTTP {}",
-                spec.model,
-                status.as_u16()
-            )));
-            continue;
-        }
-        let parsed_resp: Value = match serde_json::from_str(&raw_text) {
-            Ok(v) => v,
-            Err(_) => {
-                errors.push(format!("{}: non-JSON response", spec.model));
-                continue;
-            }
-        };
-        let txt = match extract_response_text(&parsed_resp) {
-            Ok(t) => t,
-            Err(e) => {
-                errors.push(format!("{}: {e}", spec.model));
-                continue;
-            }
-        };
-        let out: Value = match serde_json::from_str(txt.trim()) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(format!("{}: json_schema payload parse failed: {e}", spec.model));
-                continue;
-            }
-        };
-
-        if let Some(c) = cache {
-            c.set(cache_key, out.clone()).await;
-        }
-        return Ok(out);
+    let res = responses_json(http, env, opts).await?;
+    if let Some(c) = cache {
+        c.set(cache_key, res.data.clone()).await;
     }
-
-    Err(anyhow!(
-        "{}",
-        scrub_sensitive_text(&errors.join(" | "))
-    ))
+    Ok(res.data)
 }
 
 /// Calls LLM Vision ONLY when programmatic OCR + segmentation yielded `< 2` labeled rooms.

@@ -1340,7 +1340,6 @@ async fn call_responses_once(
     timeout_ms: u64,
     max_output_tokens: Option<u32>,
 ) -> Result<SingleCallOutput, LlmError> {
-    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
     let mut body = json!({
         "model": model,
         "instructions": guarded_instructions,
@@ -1363,74 +1362,25 @@ async fn call_responses_once(
         body["max_output_tokens"] = json!(max_tok);
     }
 
-    let resp = http
-        .raw()
-        .post(&endpoint)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .timeout(Duration::from_millis(timeout_ms))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| {
-            let code = if e.is_timeout() { "timeout" } else { "network" };
-            LlmError {
-                code: code.to_string(),
-                message: scrub_sensitive_text(&format!("upstream {code} error: {e}")),
-                status: None,
-                retryable: true,
-                unsupported_effort: false,
-            }
-        })?;
-
-    let status = resp.status();
-    let raw_text = resp.text().await.map_err(|e| LlmError {
-        code: "network".to_string(),
-        message: scrub_sensitive_text(&format!("response read error: {e}")),
-        status: Some(status.as_u16()),
-        retryable: true,
-        unsupported_effort: false,
-    })?;
-
-    if !status.is_success() {
-        let parsed_msg = serde_json::from_str::<Value>(&raw_text)
-            .ok()
-            .and_then(|j| {
-                j.get("error")
-                    .and_then(|er| {
-                        er.get("message")
-                            .or_else(|| er.get("type"))
-                            .and_then(|m| m.as_str())
-                    })
-                    .or_else(|| j.get("detail").and_then(|d| d.as_str()))
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| raw_text.chars().take(240).collect());
-
-        let low = parsed_msg.to_lowercase();
-        let unsupported_effort = (status.as_u16() == 400 || status.as_u16() == 422)
+    let j = super::responses_sdk::execute_responses_via_sdk(
+        http, base_url, api_key, &body, timeout_ms,
+    )
+    .await
+    .map_err(|err| {
+        let low = err.message.to_lowercase();
+        let unsupported_effort = matches!(err.status, Some(400 | 422))
             && effort.is_some()
             && (low.contains("reasoning")
                 || low.contains("effort")
                 || low.contains("unsupported")
                 || low.contains("unknown parameter"));
-        let retryable = status.as_u16() == 429 || status.is_server_error();
-        return Err(LlmError {
-            code: "http".to_string(),
-            message: scrub_sensitive_text(&format!("HTTP {}: {}", status.as_u16(), parsed_msg)),
-            status: Some(status.as_u16()),
-            retryable,
+        LlmError {
+            code: err.code.to_string(),
+            message: err.message,
+            status: err.status,
+            retryable: err.retryable,
             unsupported_effort,
-        });
-    }
-
-    let j: Value = serde_json::from_str(&raw_text).map_err(|_| LlmError {
-        code: "bad_response".to_string(),
-        message: format!("non-JSON upstream response ({} bytes)", raw_text.len()),
-        status: Some(status.as_u16()),
-        retryable: true,
-        unsupported_effort: false,
+        }
     })?;
 
     if let Some(err_obj) = j.get("error").filter(|v| !v.is_null()) {

@@ -25,6 +25,8 @@ futures = "0.3"
 
 # HTTP Client, URL & Exponential Backoff Retries (MIT / Apache-2.0)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "stream", "socks"] }
+reqwest_013 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "json"] }
+async-openai = { version = "0.41.3", default-features = false, features = ["rustls", "responses", "byot", "middleware"] }
 url = "2.5"
 urlencoding = "2"
 backon = "1.6"
