@@ -475,6 +475,9 @@ fn sdk_never_logs_secrets_in_tracing_and_validates_urls_and_error_caps() {
                 "https://example.com\u{00a0}/v1",
                 "https://example.com\u{0085}/v1",
                 "https://@example.com/v1",
+                "https:@example.com/v1",
+                "https:/@example.com/v1",
+                "https:///example.com/v1",
                 " https://example.com/v1",
             ] {
                 let err = execute_responses_via_sdk(&http, bad_url, secret, &payload, 3_000)

@@ -391,14 +391,27 @@ pub(crate) async fn execute_responses_via_sdk(
         });
     }
     let clean_base = base_url.trim_end_matches('/');
-    let authority_part = clean_base
-        .split("://")
-        .nth(1)
-        .unwrap_or("")
-        .split('/')
-        .next()
-        .unwrap_or("");
-    if clean_base.contains(['?', '#', '\\']) || authority_part.contains('@') {
+    let after_scheme = clean_base
+        .get(..7)
+        .filter(|s| s.eq_ignore_ascii_case("http://"))
+        .map(|_| &clean_base[7..])
+        .or_else(|| {
+            clean_base
+                .get(..8)
+                .filter(|s| s.eq_ignore_ascii_case("https://"))
+                .map(|_| &clean_base[8..])
+        })
+        .ok_or_else(|| SdkResponsesError {
+            code: "bad_config",
+            status: None,
+            message: "LLM base URL must start with http:// or https://".to_string(),
+            retryable: false,
+        })?;
+    let authority_part = after_scheme.split('/').next().unwrap_or("");
+    if authority_part.is_empty()
+        || clean_base.contains(['?', '#', '\\'])
+        || authority_part.contains('@')
+    {
         return Err(SdkResponsesError {
             code: "bad_config",
             status: None,
